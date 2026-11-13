@@ -4,6 +4,7 @@
 #include "phare_mpi.hpp" // IWYU pragma: keep
 
 #include "amr/messengers/messenger_info.hpp"
+#include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 
 #include <SAMRAI/hier/PatchLevel.h>
 #include <SAMRAI/hier/PatchHierarchy.h>
@@ -133,6 +134,12 @@ namespace amr
         // once the hierarchy settles (onHierarchyChanged), so this one is built for the fill
         virtual void fillIonMomentGhosts(hierarchy_ptr const& hierarchy, IonsT& ions,
                                          level_t& level, double const fillTime)
+            = 0;
+
+        // apply the particle boundary conditions that act at this moment of the step
+        virtual void applyParticleBoundaryConditions(IonsT& ions, level_t& level,
+                                                     double const time,
+                                                     core::ParticleBoundaryStage const stage)
             = 0;
 
 
