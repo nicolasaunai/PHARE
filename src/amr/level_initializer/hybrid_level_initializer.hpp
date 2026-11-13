@@ -179,6 +179,12 @@ namespace solver
             if (!isRootLevel(levelNumber))
                 messenger.depositLevelGhostParticlesOld(ions, level);
 
+            // add what the physical faces give to the moments (the stock beyond an inflow or
+            // open face, the mirror of a reflective face), as the solver does after each push.
+            // Root level only, it does nothing on the other levels.
+            messenger.applyParticleBoundaryConditions(ions, level, time,
+                                                      core::ParticleBoundaryStage::Moments);
+
             // nodes on ghost box overlaps lack the neighbours' contributions: += them
             messenger.fillFluxBorders(ions, level, time);
             messenger.fillDensityBorders(ions, level, time);
