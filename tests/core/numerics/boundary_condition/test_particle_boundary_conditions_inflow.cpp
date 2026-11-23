@@ -8,8 +8,15 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
+#include <limits>
+#include <map>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 using namespace PHARE::core;
 
@@ -280,6 +287,201 @@ TEST_F(InflowMoments2D, predictedMomentsNeedsAPredictedRefillAtTheSameTime)
     apply(ParticleBoundaryStage::PredictedRefill, arrays, moments, time - 0.01);
     EXPECT_THROW(apply(ParticleBoundaryStage::PredictedMoments, arrays, moments),
                  std::runtime_error);
+}
+
+
+// C1: what each stage puts where, counted.
+//
+//     Init             stock = cells(ghost box) x ppc particles, ppc in each cell, weight n / ppc
+//     PredictedRefill  the real stock is not touched (bit for bit)
+//     Refill x K       still one stock: the box never holds two
+//     Moments          sum of rho = n x (cells in front of the patch), sum of F = that x V
+TEST_F(InflowMoments2D, initDrawsPpcParticlesOfWeightNOverPpcInEachCellOfTheBox)
+{
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+    apply(ParticleBoundaryStage::Init, arrays, moments);
+
+    EXPECT_EQ(ghostBox.size() * ppc, arrays.stock.size());
+    EXPECT_EQ(0u, arrays.domain.size());
+    EXPECT_EQ(0u, arrays.patchGhost.size());
+
+    std::map<std::array<int, 2>, std::size_t> perCell;
+    for (auto const& p : arrays.stock)
+    {
+        EXPECT_DOUBLE_EQ(density / ppc, p.weight);
+        EXPECT_TRUE(isIn(p.iCell, ghostBox));
+        ++perCell[p.iCell];
+    }
+    EXPECT_EQ(ghostBox.size(), perCell.size());
+    for (auto const& [cell, count] : perCell)
+        EXPECT_EQ(ppc, count);
+}
+
+TEST_F(InflowMoments2D, predictedRefillDoesNotTouchTheRealStock)
+{
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+    apply(ParticleBoundaryStage::Init, arrays, moments, time - 0.01);
+    std::vector<ParticleArrayT::value_type> const before(arrays.stock.begin(), arrays.stock.end());
+
+    apply(ParticleBoundaryStage::PredictedRefill, arrays, moments);
+
+    ASSERT_EQ(before.size(), arrays.stock.size());
+    for (std::size_t i = 0; i < before.size(); ++i)
+        EXPECT_EQ(before[i], arrays.stock[i]) << "particle " << i;
+    EXPECT_EQ(0u, arrays.domain.size());
+}
+
+TEST_F(InflowMoments2D, refillKeepsOneStockStepAfterStep)
+{
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+    double const dt = 0.01;
+    apply(ParticleBoundaryStage::Init, arrays, moments, 0.);
+    for (std::size_t step = 1; step <= 10; ++step)
+    {
+        double const t = step * dt;
+        if (step % 2) // with and without a PredictedRefill before
+            apply(ParticleBoundaryStage::PredictedRefill, arrays, moments, t);
+        apply(ParticleBoundaryStage::Refill, arrays, moments, t);
+        EXPECT_EQ(ghostBox.size() * ppc, arrays.stock.size()) << "step " << step;
+    }
+}
+
+TEST_F(InflowMoments2D, momentsDepositsTheDensityAndTheFluxOfTheWind)
+{
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+    apply(ParticleBoundaryStage::Init, arrays, moments);
+    apply(ParticleBoundaryStage::Moments, arrays, moments);
+
+    // the weights of a particle sum to 1 over the nodes: the sum over the nodes is the sum over
+    // the particles deposited (the cells in front of the patch only)
+    auto const sum = [](auto const& field) {
+        double s = 0.;
+        for (std::size_t i = 0; i < field.size(); ++i)
+            s += field.data()[i];
+        return s;
+    };
+    double const cells = nCellsY2D;
+    EXPECT_NEAR(density * cells, sum(moments.rho), 1e-10);
+
+    // exact, no noise: the deposit is the sum of w v over the particles in front of the patch.
+    // A particle lost, counted twice or deposited with a wrong weight shows at 1e-10.
+    auto const ownBox = frontOfOwnCells(ghostBox, layout.AMRBox());
+    std::array<double, 3> wv{0., 0., 0.};
+    std::size_t deposited = 0;
+    for (auto const& p : arrays.stock)
+        if (isIn(p.iCell, ownBox))
+        {
+            ++deposited;
+            for (std::size_t c = 0; c < 3; ++c)
+                wv[c] += p.weight * p.v[c];
+        }
+    ASSERT_EQ(ownBox.size() * ppc, deposited);
+    for (std::size_t c = 0; c < 3; ++c)
+        EXPECT_NEAR(wv[c], sum(moments.F[c]), 1e-10) << "component " << c;
+
+    // statistical: those particles are a Maxwellian of mean V = (1, 0, 0), vth = 0.3. The sum of
+    // F is n cells <v>, and <v> over N = 400 particles has the noise vth / sqrt(N) = 0.015, so
+    // sigma(sum F) = n cells 0.015 = 0.24. Bound: 3 sigma.
+    double const sigma = density * cells * 0.3 / std::sqrt(static_cast<double>(deposited));
+    EXPECT_NEAR(density * cells * 1., sum(moments.F[0]), 3. * sigma);
+    EXPECT_NEAR(0., sum(moments.F[1]), 3. * sigma);
+    EXPECT_NEAR(0., sum(moments.F[2]), 3. * sigma);
+}
+
+
+// C3: the draws are keyed. Same key, same particles; change one part of the key (time,
+// population, level, seed) and the particles change.
+namespace
+{
+template<typename Layout>
+std::vector<ParticleArray<2>::value_type> drawOnce(double const time, std::string const& name,
+                                                   std::size_t const seed, Layout const& layout,
+                                                   Box<int, 2> const& ghostBox)
+{
+    using InflowT = ParticleBoundaryConditionInflow<ParticleArray<2>, Field2D, GridLayout2D>;
+    InflowT inflow{2., {1., 0., 0.}, {.3, .3, .3}, ParticleBoundaryInfo{name, 20, seed}};
+    auto const box = grow(layout.AMRBox(), 2);
+    ParticleArray<2> domain{box}, patchGhost{box}, stock{box};
+    Grid2D rho{"rho", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho)};
+    UsableTensorField<2, 1> F{"F", layout, HybridQuantity::Vector::V};
+    InflowT::data_type data{domain, patchGhost, stock, *(&rho), F};
+    inflow.apply(ParticleBoundaryStage::Init, data, BoundaryLocation::XLower, ghostBox, layout,
+                 time);
+    return {stock.begin(), stock.end()};
+}
+
+std::size_t countSame(auto const& a, auto const& b)
+{
+    std::size_t same = 0;
+    for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+        same += (a[i].delta == b[i].delta and a[i].v == b[i].v);
+    return same;
+}
+} // namespace
+
+TEST(InflowKeyedDraws, sameKeySameParticlesAnyOtherKeyOtherParticles)
+{
+    GridLayout2D const level0{{0.1, 0.1}, {nCellsX2D, nCellsY2D}, {0.0, 0.0}};
+    GridLayout2D const level1{
+        {0.1, 0.1}, {nCellsX2D, nCellsY2D}, {0.0, 0.0}, level0.AMRBox(), /*level*/ 1};
+    Box<int, 2> const ghostBox{{-1, -1}, {-1, static_cast<int>(nCellsY2D)}};
+
+    auto const ref = drawOnce(0.5, "protons", 42, level0, ghostBox);
+    ASSERT_EQ(ghostBox.size() * 20, ref.size());
+
+    auto const again = drawOnce(0.5, "protons", 42, level0, ghostBox);
+    ASSERT_EQ(ref.size(), again.size());
+    for (std::size_t i = 0; i < ref.size(); ++i)
+        EXPECT_EQ(ref[i], again[i]);
+
+    EXPECT_EQ(0u, countSame(ref, drawOnce(0.51, "protons", 42, level0, ghostBox))) << "time";
+    EXPECT_EQ(0u, countSame(ref, drawOnce(0.5, "alphas", 42, level0, ghostBox))) << "population";
+    EXPECT_EQ(0u, countSame(ref, drawOnce(0.5, "protons", 43, level0, ghostBox))) << "seed";
+    EXPECT_EQ(0u, countSame(ref, drawOnce(0.5, "protons", 42, level1, ghostBox))) << "level";
+}
+
+
+// B3: the constructor refuses a wind that has no meaning. pyphare already refuses these, but a
+// dict written by hand (or a future caller) reaches the C++ directly: negative weights or NaN
+// velocities would then run silently.
+TEST(InflowConstructor, refusesAWindWithoutMeaning)
+{
+    using InflowT  = ParticleBoundaryConditionInflow<ParticleArray<2>, Field2D, GridLayout2D>;
+    auto const pop = ParticleBoundaryInfo{"protons", 10, 42};
+    double const nan = std::numeric_limits<double>::quiet_NaN();
+    double const inf = std::numeric_limits<double>::infinity();
+    std::array<double, 3> const V{1., 0., 0.}, vth{.3, .3, .3};
+
+    EXPECT_NO_THROW((InflowT{1., V, vth, pop}));
+    EXPECT_NO_THROW((InflowT{1., V, {0., 0., 0.}, pop})); // a cold beam is fine
+
+    for (double const n : {0., -1., nan, inf})
+        EXPECT_THROW((InflowT{n, V, vth, pop}), std::runtime_error) << "density " << n;
+    for (double const t : {-0.1, nan, inf})
+        EXPECT_THROW((InflowT{1., V, {.3, t, .3}, pop}), std::runtime_error) << "vth " << t;
+    for (double const v : {nan, inf})
+        EXPECT_THROW((InflowT{1., {1., 0., v}, vth, pop}), std::runtime_error) << "velocity " << v;
+}
+
+TEST(InflowConstructor, theMessageNamesThePopulationAndTheValue)
+{
+    using InflowT = ParticleBoundaryConditionInflow<ParticleArray<2>, Field2D, GridLayout2D>;
+    try
+    {
+        InflowT{-2., {1., 0., 0.}, {.3, .3, .3}, ParticleBoundaryInfo{"alphas", 10, 42}};
+        FAIL() << "no throw";
+    }
+    catch (std::runtime_error const& e)
+    {
+        std::string const what = e.what();
+        EXPECT_NE(std::string::npos, what.find("alphas")) << what;
+        EXPECT_NE(std::string::npos, what.find("density")) << what;
+        EXPECT_NE(std::string::npos, what.find("-2")) << what;
+    }
 }
 
 

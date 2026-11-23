@@ -28,17 +28,20 @@ namespace PHARE::core
 enum class Basis { Magnetic, Cartesian };
 
 
+/**
+ * @brief Draw a velocity from a Maxwellian of bulk velocity @p V and thermal velocity @p Vth.
+ *
+ * A component with no thermal velocity (a cold beam) is V exactly: std::normal_distribution
+ * requires a standard deviation > 0 (undefined behaviour otherwise), so it is not called then.
+ * The other components are drawn as before, one distribution each, so a seeded run with Vth > 0
+ * gives the same particles.
+ */
 template<typename Generator>
 void maxwellianVelocity(std::array<double, 3> const& V, std::array<double, 3> const& Vth,
                         Generator& generator, std::array<double, 3>& partVelocity)
 {
-    std::normal_distribution<> maxwellX(V[0], Vth[0]);
-    std::normal_distribution<> maxwellY(V[1], Vth[1]);
-    std::normal_distribution<> maxwellZ(V[2], Vth[2]);
-
-    partVelocity[0] = maxwellX(generator);
-    partVelocity[1] = maxwellY(generator);
-    partVelocity[2] = maxwellZ(generator);
+    for (std::size_t c = 0; c < 3; ++c)
+        partVelocity[c] = Vth[c] > 0. ? std::normal_distribution<>(V[c], Vth[c])(generator) : V[c];
 }
 
 

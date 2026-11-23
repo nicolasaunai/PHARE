@@ -347,6 +347,10 @@ private:
                     throw std::runtime_error(std::string{"BoundaryFactory: HybridInflow requires '"}
                                              + key + "'.");
 
+            // first: windChargeVelocity skips an unknown name, and with a typo as the only wind
+            // population it would only say "no positive charge density", without the name
+            refuse_unknown_wind_populations_(data["populations"], quantities);
+
             auto const v = windChargeVelocity(data["populations"], quantities.populations);
             auto const B = initializer::parseDimXYZType<double, 3>(data, "B");
 
@@ -379,6 +383,20 @@ private:
         }
     }
 
+    /** @brief A typo in a wind population name would silently give no wind: refuse it, naming
+     *  it. pyphare refuses it first (boundary.check_wind_populations_exist); this is the safety
+     *  net for a dict written by hand. */
+    static void refuse_unknown_wind_populations_(initializer::PHAREDict const& windPopulations,
+                                                 _model_menu_type const& quantities)
+    {
+        auto const& pops = quantities.populations;
+        for (auto const& [name, _] : windPopulations)
+            if (std::none_of(pops.begin(), pops.end(),
+                             [&](auto const& pop) { return pop.name == name; }))
+                throw std::runtime_error("BoundaryFactory: HybridInflow lists population '" + name
+                                         + "', which the model does not have.");
+    }
+
     /** @brief Particle conditions of a hybrid inflow face: Inflow for the populations of the
      *  wind, Open for the others. See register_hybrid_inflow_conditions_. */
     static void register_hybrid_inflow_particles_(boundary_ptr_type& boundary,
@@ -387,14 +405,8 @@ private:
     {
         if constexpr (!std::is_void_v<ParticleArrayT>)
         {
+            // the wind names were checked by register_hybrid_inflow_conditions_, which calls this
             auto const& pops = quantities.populations;
-
-            // a typo in a population name would silently give no wind: refuse it
-            for (auto const& [name, _] : windPopulations)
-                if (std::none_of(pops.begin(), pops.end(),
-                                 [&](auto const& pop) { return pop.name == name; }))
-                    throw std::runtime_error("BoundaryFactory: HybridInflow lists population '"
-                                             + name + "', which the model does not have.");
 
             for (auto const& pop : pops)
             {

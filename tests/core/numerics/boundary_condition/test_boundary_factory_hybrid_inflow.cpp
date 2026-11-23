@@ -200,6 +200,49 @@ TEST(HybridInflowFactory, refusesAWindPopulationTheModelDoesNotHave)
 }
 
 
+// B5: the typo is the only wind population. The message must name it (found in a run: the
+// charge-weighted velocity was computed first, found no charge, and said so, without the name).
+TEST(HybridInflowFactory, aTypoAloneIsNamedInTheMessage)
+{
+    PHAREDict dict;
+    dict["type"] = static_cast<int>(BoundaryType::HybridInflow);
+    addVector(dict, "B", faceB);
+    addPopulation(dict, "protns", 1.0, protonV, protonVth);
+    try
+    {
+        create(dict);
+        FAIL() << "no throw";
+    }
+    catch (std::runtime_error const& e)
+    {
+        EXPECT_NE(std::string::npos, std::string{e.what()}.find("protns")) << e.what();
+    }
+}
+
+
+// B3: a dict written by hand reaches the C++ without the pyphare checks. A negative density (the
+// sum q n stays positive here, so the charge-weighted velocity alone does not see it) or a
+// negative thermal velocity must stop the run.
+TEST(HybridInflowFactory, refusesAWindWithoutMeaning)
+{
+    {
+        PHAREDict dict;
+        dict["type"] = static_cast<int>(BoundaryType::HybridInflow);
+        addVector(dict, "B", faceB);
+        addPopulation(dict, "protons", protonN, protonV, protonVth);
+        addPopulation(dict, "alpha", -0.04, alphaV, alphaVth);
+        EXPECT_THROW(create(dict), std::runtime_error) << "negative density";
+    }
+    {
+        PHAREDict dict;
+        dict["type"] = static_cast<int>(BoundaryType::HybridInflow);
+        addVector(dict, "B", faceB);
+        addPopulation(dict, "protons", protonN, protonV, {0.1, -0.1, 0.1});
+        EXPECT_THROW(create(dict), std::runtime_error) << "negative vth";
+    }
+}
+
+
 TEST(HybridInflowFactory, refusesAMissingKey)
 {
     for (auto const key : {"B", "populations"})

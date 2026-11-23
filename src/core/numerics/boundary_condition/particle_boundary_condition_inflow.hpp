@@ -11,10 +11,13 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <ranges>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace PHARE::core
@@ -83,6 +86,27 @@ public:
         if (nbrParticlesPerCell_ == 0)
             throw std::runtime_error("Inflow boundary: population '" + population.name
                                      + "' has no particles per cell.");
+
+        // pyphare refuses these too, but a dict written by hand reaches this point directly:
+        // a negative weight or a NaN velocity would run silently
+        auto const refuse = [&](std::string const& what, double const value) {
+            std::ostringstream message;
+            message << "Inflow boundary: population '" << population.name << "': " << what
+                    << ", got " << value << ".";
+            throw std::runtime_error(message.str());
+        };
+        if (!std::isfinite(density_) or !(density_ > 0.))
+            refuse("the density must be a finite positive number", density_);
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            if (!std::isfinite(velocity_[c]))
+                refuse("the velocity must be finite (component " + std::to_string(c) + ")",
+                       velocity_[c]);
+            if (!std::isfinite(thermalVelocity_[c]) or thermalVelocity_[c] < 0.)
+                refuse("the thermal velocity must be finite and not negative (component "
+                           + std::to_string(c) + ")",
+                       thermalVelocity_[c]);
+        }
     }
 
     NO_DISCARD double density() const { return density_; }
