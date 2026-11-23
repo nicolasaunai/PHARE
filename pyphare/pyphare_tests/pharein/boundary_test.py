@@ -1,4 +1,5 @@
 import unittest
+import warnings
 
 from pyphare.pharein import boundary
 
@@ -186,7 +187,7 @@ class TestBoundaryStructural(unittest.TestCase):
 
     def test_hybrid_inflow_population_velocity_must_enter(self):
         pops = {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3], "velocity": -1.0}}
-        with self.assertRaisesRegex(ValueError, "must point into the domain"):
+        with self.assertRaisesRegex(ValueError, "must not point out of the box"):
             self._resolve_hybrid(self._without_face_velocity(pops))
 
     def test_hybrid_inflow_velocity_must_enter(self):
@@ -348,6 +349,195 @@ class TestInflowOutflowData(unittest.TestCase):
                 xlower={"type": "open", "density": 1.0},
                 xupper={"type": "open"},
             )
+
+
+class TestHybridInflowInputs(unittest.TestCase):
+    """What a user may give a hybrid-inflow face (decisions of 2026-11-23).
+
+    normal velocity of the wind   V_n > 0   a wind
+                                  V_n = 0   a thermal source (only the thermal motion enters)
+                                  V_n < 0   refused: the wind must not point out of the box
+    """
+
+    faces = ("xlower", "xupper", "ylower", "yupper")
+
+    def _opposite(self, location):
+        return location[0] + ("upper" if location.endswith("lower") else "lower")
+
+    def _resolve(self, location, **bc_overrides):
+        bc = {
+            "type": "hybrid-inflow",
+            "velocity": 1.0,
+            "B": [1.0, 0.0, 0.0],
+            "populations": {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
+        }
+        bc.update(bc_overrides)
+        return boundary.resolve_boundaries(
+            2,
+            domain_boundaries={location: bc, self._opposite(location): {"type": "open"}},
+            model_options=["HybridModel"],
+        )[1][location]
+
+    def _velocity(self, location, normal, along):
+        v = [0.0, 0.0, 0.0]
+        axis = "xyz".index(location[0])
+        v[axis] = normal
+        v[1 - axis] = along
+        return v
+
+    def test_scalar_velocity_points_inward_on_every_face(self):
+        for location in self.faces:
+            with self.subTest(location=location):
+                bc = self._resolve(location, velocity=2.0)
+                sign = 1.0 if location.endswith("lower") else -1.0
+                self.assertEqual(sign * 2.0, bc.velocity["xyz".index(location[0])])
+
+    def test_zero_normal_velocity_is_a_thermal_source(self):
+        for location in self.faces:
+            for velocity in (0.0, self._velocity(location, 0.0, 0.0), self._velocity(location, 0.0, 0.7)):
+                with self.subTest(location=location, velocity=velocity):
+                    bc = self._resolve(location, velocity=velocity)
+                    self.assertEqual(0.0, bc.velocity["xyz".index(location[0])])
+
+    def test_zero_population_velocity_accepted(self):
+        pops = {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3], "velocity": [0.0, 0.5, 0.0]}}
+        bc = self._resolve("xlower", velocity=None, populations=pops)
+        self.assertEqual((0.0, 0.5, 0.0), bc.populations["protons"]["velocity"])
+
+    def test_outward_velocity_rejected_on_every_face(self):
+        for location in self.faces:
+            outward = self._velocity(location, -0.1 if location.endswith("lower") else 0.1, 0.0)
+            with self.subTest(location=location, velocity=outward):
+                with self.assertRaisesRegex(ValueError, "must not point out of the box"):
+                    self._resolve(location, velocity=outward)
+                with self.assertRaisesRegex(ValueError, "must not point out of the box"):
+                    self._resolve(location, velocity=-1.0)  # a negative scalar
+                pops = {"protons": {"density": 1.0, "vth": [0.3] * 3, "velocity": outward}}
+                with self.assertRaisesRegex(ValueError, "must not point out of the box"):
+                    self._resolve(location, velocity=None, populations=pops)
+
+    def test_super_magnetofast_inflow_still_needs_an_entering_velocity(self):
+        # MHD: unchanged, the wind must enter
+        for velocity in (0.0, [0.0, 1.0, 0.0]):
+            with self.subTest(velocity=velocity):
+                with self.assertRaises(ValueError):
+                    boundary.resolve_boundaries(
+                        1,
+                        domain_boundaries={
+                            "xlower": {
+                                "type": "super-magnetofast-inflow",
+                                "velocity": velocity,
+                                "density": 1.0,
+                                "pressure": 1.0,
+                                "B": [1.0, 0.0, 0.0],
+                            },
+                            "xupper": {"type": "open"},
+                        },
+                        model_options=["MHDModel"],
+                    )
+
+    def test_missing_density_rejected(self):
+        with self.assertRaisesRegex(KeyError, "density"):
+            self._resolve("xlower", populations={"protons": {"vth": [0.3] * 3}})
+
+    def test_density_must_be_positive_and_finite(self):
+        for density in (0.0, -1.0, float("nan"), float("inf"), "1.0"):
+            with self.subTest(density=density):
+                with self.assertRaises(ValueError):
+                    self._resolve(
+                        "xlower", populations={"protons": {"density": density, "vth": [0.3] * 3}}
+                    )
+
+    def test_cold_wind_accepted(self):
+        bc = self._resolve("xlower", populations={"protons": {"density": 1.0, "vth": [0.0] * 3}})
+        self.assertEqual((0.0, 0.0, 0.0), bc.populations["protons"]["vth"])
+
+    def test_vth_must_be_finite(self):
+        for vth in ([0.3, float("nan"), 0.3], [0.3, float("inf"), 0.3], [0.3, 0.3]):
+            with self.subTest(vth=vth):
+                with self.assertRaises(ValueError):
+                    self._resolve("xlower", populations={"protons": {"density": 1.0, "vth": vth}})
+
+
+class TestGhostLayerCrossing(unittest.TestCase):
+    """A particle must not cross more than the particle ghost layer in one step
+    (decision of 2026-11-23: a warning, the run goes on with a too low flux).
+
+        (|V_n| + 3 vth_n) dt  <=  w dx        w: 1 cell at order 1, 2 at orders 2 and 3
+    """
+
+    def test_particle_ghost_width(self):
+        self.assertEqual(1, boundary.particle_ghost_width(1))
+        self.assertEqual(2, boundary.particle_ghost_width(2))
+        self.assertEqual(2, boundary.particle_ghost_width(3))
+
+    def _check(self, speed, vth, interp_order=1):
+        return boundary.warn_if_particles_cross_the_ghost_layer(
+            location="xlower",
+            population="protons",
+            normal_speed=speed,
+            normal_vth=vth,
+            time_step=0.01,
+            dl=0.1,
+            interp_order=interp_order,
+        )
+
+    def test_no_warning_below_the_limit(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertFalse(self._check(5.0, 1.0))  # (5 + 3) 0.01 = 0.08 <= 0.1
+            self.assertFalse(self._check(-5.0, 1.0))  # the sign of V_n does not matter
+            self.assertFalse(self._check(15.0, 1.0, interp_order=2))  # 0.18 <= 0.2
+
+    def test_warning_names_the_face_the_population_the_value_and_the_limit(self):
+        with self.assertWarns(UserWarning) as caught:
+            self.assertTrue(self._check(9.0, 1.0))  # 0.12 > 0.1
+        message = str(caught.warning)
+        for part in ("xlower", "protons", "0.12", "0.1", "too low"):
+            self.assertIn(part, message)
+
+
+class TestHybridInflowSimulationChecks(unittest.TestCase):
+    """Checks that need the whole Simulation: time step, mesh, interpolation order."""
+
+    def setUp(self):
+        from pyphare.pharein import global_vars
+
+        global_vars.sim = None
+
+    def tearDown(self):
+        from pyphare.pharein import global_vars
+
+        global_vars.sim = None
+
+    def _simulation(self, velocity, vth, time_step=0.01, interp_order=1):
+        from pyphare.pharein import simulation
+
+        return simulation.Simulation(
+            time_step=time_step,
+            final_time=10 * time_step,
+            cells=(20, 20),
+            dl=(0.1, 0.1),
+            interp_order=interp_order,
+            domain_boundaries={
+                "xlower": {
+                    "type": "hybrid-inflow",
+                    "velocity": velocity,
+                    "B": [1.0, 0.0, 0.0],
+                    "populations": {"protons": {"density": 1.0, "vth": [vth] * 3}},
+                },
+                "xupper": {"type": "open"},
+            },
+        )
+
+    def test_a_too_fast_wind_warns_at_setup(self):
+        with self.assertWarnsRegex(UserWarning, "xlower.*protons"):
+            self._simulation(velocity=9.0, vth=1.0)
+
+    def test_a_slow_wind_does_not_warn(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self._simulation(velocity=5.0, vth=1.0)
 
 
 class TestBoundaryTypeEnum(unittest.TestCase):

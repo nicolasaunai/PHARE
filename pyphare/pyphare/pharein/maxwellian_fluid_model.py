@@ -7,6 +7,7 @@ from pyphare.core import phare_utilities
 from pyphare.core.box import Box
 from pyphare.core.gridlayout import HybridGridLayoutFor
 from pyphare.pharein import global_vars
+from pyphare.pharein.boundary import check_inflow_normal_b, check_wind_populations_exist
 
 
 class MaxwellianFluidModel:
@@ -130,6 +131,11 @@ class MaxwellianFluidModel:
         self.populations = list(kwargs.keys())
         for population in self.populations:
             self.add_population(population, **kwargs[population])
+
+        # a hybrid inflow face: its B_n must be the initial B_n at the face, and its wind
+        # populations must be populations of this model
+        check_inflow_normal_b(global_vars.sim, [bx, by, bz])
+        check_wind_populations_exist(global_vars.sim, self.populations)
 
         should_validate = not any(
             [global_vars.sim.dry_run, global_vars.sim.is_from_restart()]

@@ -95,13 +95,16 @@ def _normalize_inflow_vector(location, key, vec, ndim):
     )
 
 
-def _normalize_inflow_velocity(location, velocity, ndim):
+def _normalize_inflow_velocity(location, velocity, ndim, thermal_source=False):
     """Return velocity as a (vx, vy, vz) tuple of floats.
 
     A scalar constant is interpreted as the inward-normal speed: it is stored with a
     positive sign for lower boundaries (flow enters in the +direction) and a
     negative sign for upper boundaries (flow enters in the -direction).
-    In both forms, the normal component must point into the domain.
+
+    The normal component must point into the domain. With thermal_source (hybrid-inflow),
+    a zero normal component is accepted too: only the thermal motion of the particles then
+    carries them in. Only a velocity pointing out of the box is refused.
     """
     normal_idx = _BOUNDARY_NORMAL_INDEX[location[0]]
     side = location[1:]
@@ -112,13 +115,87 @@ def _normalize_inflow_velocity(location, velocity, ndim):
         v = tuple(v)
     else:
         v = _normalize_inflow_vector(location, "velocity", velocity, ndim)
-    if not sign * v[normal_idx] > 0:
+    inward = sign * v[normal_idx]
+    if thermal_source:
+        if inward < 0:
+            raise ValueError(
+                f"'velocity' at inflow boundary '{location}': the wind must not point out of "
+                f"the box, i.e. its {location[0]} component must be "
+                f"{'>= 0' if sign > 0 else '<= 0'} (0 is a thermal source), got {velocity!r}"
+            )
+    elif not inward > 0:
         raise ValueError(
             f"'velocity' at inflow boundary '{location}' must point into the domain, i.e. "
             f"have a {'positive' if sign > 0 else 'negative'} {location[0]} component "
             f"(or be a positive scalar), got {velocity!r}"
         )
     return v
+
+
+def particle_ghost_width(interp_order):
+    """Cells of the particle ghost layer (GridLayout::ghostWidthForParticles): 1 at order 1,
+    2 at orders 2 and 3. It is the thickness of the stock beyond a hybrid inflow face."""
+    return interp_order // 2 + 1 if interp_order % 2 == 0 else (interp_order + 1) // 2
+
+
+def warn_if_particles_cross_the_ghost_layer(
+    location,
+    population,
+    normal_speed,
+    normal_vth,
+    time_step,
+    dl,
+    interp_order,
+    boundary_kind="inflow",
+    nbr_vth=3.0,
+):
+    """Warn when a particle of the boundary's plasma may cross more than the particle ghost
+    layer in one time step:
+
+        (|V_n| + nbr_vth * vth_n) * dt  >  w * dx        w = particle_ghost_width(interp_order)
+
+    Beyond a face the particles come from a layer w cells thick. A faster particle, which
+    should come from further away, is missing: the flux through the face is too low.
+    Returns True if it warned. Meant for any face that draws or keeps particles beyond it
+    (hybrid inflow, open).
+    """
+    import warnings
+
+    distance = (abs(normal_speed) + nbr_vth * normal_vth) * time_step
+    layer = particle_ghost_width(interp_order) * dl
+    if distance <= layer:
+        return False
+    warnings.warn(
+        f"{boundary_kind} boundary '{location}', population '{population}': in one time step "
+        f"a particle moves up to (|V_n| + {nbr_vth:g} vth_n) dt = {distance:.6g}, more than the "
+        f"particle ghost layer ({particle_ghost_width(interp_order)} cell(s) = {layer:.6g}). "
+        f"The faster particles are missing beyond the face: the flux through it will be too "
+        f"low. Use a smaller time step, a larger cell, or a higher interpolation order.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return True
+
+
+def check_ghost_layer_crossing(boundaries, time_step, dl, interp_order):
+    """warn_if_particles_cross_the_ghost_layer for every population of every hybrid inflow
+    face. Nothing to check without a fixed time step (adaptive time stepping)."""
+    if time_step is None:
+        return
+    for location, bc in boundaries.items():
+        if not isinstance(bc, HybridInflowBoundary):
+            continue
+        normal = _BOUNDARY_NORMAL_INDEX[location[0]]
+        for name, pop in bc.populations.items():
+            warn_if_particles_cross_the_ghost_layer(
+                location,
+                name,
+                pop["velocity"][normal],
+                pop["vth"][normal],
+                time_step,
+                dl[normal],
+                interp_order,
+            )
 
 
 @dataclass
@@ -197,7 +274,7 @@ def _normalize_inflow_population(location, name, pop, face_velocity, ndim):
         ),
         "velocity": face_velocity
         if velocity is None
-        else _normalize_inflow_velocity(location, velocity, ndim),
+        else _normalize_inflow_velocity(location, velocity, ndim, thermal_source=True),
         "vth": _normalize_thermal_velocity(location, pop["vth"], ndim),
     }
 
@@ -233,7 +310,9 @@ class HybridInflowBoundary(Boundary):
 
     def __post_init__(self, location, ndim):
         if self.velocity is not None:
-            self.velocity = _normalize_inflow_velocity(location, self.velocity, ndim)
+            self.velocity = _normalize_inflow_velocity(
+                location, self.velocity, ndim, thermal_source=True
+            )
         self.B = _normalize_inflow_vector(location, "B", self.B, ndim)
 
         if not isinstance(self.populations, dict) or not self.populations:
@@ -367,6 +446,64 @@ def resolve_boundaries(ndim, **kwargs):
             resolved[location] = ctor(**params)
 
     return periodicities, resolved
+
+
+def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
+    """On every inflow face (super-magnetofast-inflow, hybrid-inflow), the initial normal
+    magnetic field must equal the normal component of the boundary B, at every cell centre of
+    the face. The face keeps the normal B of the initial state (its ghosts are filled
+    divergence-free): a different B_n in the inflow would be a jump of B_n, so div B != 0.
+
+    b_functions: the initial (bx, by, bz) functions of the model. Raises ValueError.
+    """
+    import numpy as np
+
+    domain = sim.simulation_domain()
+    for location, bc in sim.domain_boundaries.items():
+        if not isinstance(bc, (SuperMagnetofastInflowBoundary, HybridInflowBoundary)):
+            continue
+
+        normal = "xyz".index(location[0])
+        face = 0.0 if location[1:] == "lower" else domain[normal]
+        axes = [
+            (
+                np.array([face])
+                if idir == normal
+                else (np.arange(sim.cells[idir]) + 0.5) * sim.dl[idir]
+            )
+            for idir in range(sim.ndim)
+        ]
+        coords = [c.ravel() for c in np.meshgrid(*axes, indexing="ij")]
+        bn = np.broadcast_to(
+            np.asarray(b_functions[normal](*coords), dtype=float), coords[0].shape
+        )
+
+        expected = bc.B[normal]
+        scale = np.linalg.norm(bc.B) or 1.0
+        deviation = np.abs(bn - expected)
+        if not np.all(deviation <= rtol * scale):
+            raise ValueError(
+                f"the initial {'xyz'[normal]} magnetic field on the inflow boundary "
+                f"'{location}' must equal the boundary value B[{normal}]={expected}, since "
+                f"the normal magnetic field stays at its initial value on an inflow face; "
+                f"max deviation {np.max(deviation)}"
+            )
+
+
+def check_wind_populations_exist(sim, model_populations):
+    """Every population listed in the 'populations' of a hybrid-inflow face must be a population
+    of the model. Called when the model is declared (the boundaries are read before the model
+    exists). A typo would otherwise reach C++, which refuses it too (safety net for dicts written
+    by hand). Raises ValueError naming the face, the name and the model's populations."""
+    for location, bc in sim.domain_boundaries.items():
+        if not isinstance(bc, HybridInflowBoundary):
+            continue
+        for name in bc.populations:
+            if name not in model_populations:
+                raise ValueError(
+                    f"{location} hybrid-inflow lists population '{name}', which the model does "
+                    f"not have (model populations: {', '.join(model_populations)})."
+                )
 
 
 def _add_inflow_vector(dp, bc_path, key, vec):

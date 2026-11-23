@@ -771,6 +771,12 @@ def checker(func):
         kwargs["periodicities"], kwargs["domain_boundaries"] = boundary.resolve_boundaries(
             ndim, **kwargs
         )
+        boundary.check_ghost_layer_crossing(
+            kwargs["domain_boundaries"],
+            getattr(time_stepper, "time_step", None),
+            dl,
+            kwargs["interp_order"],
+        )
 
         kwargs["refined_particle_nbr"] = check_refined_particle_nbr(ndim, **kwargs)
 
