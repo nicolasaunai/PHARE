@@ -32,3 +32,22 @@ add_executable(${target} test_updater_inflow_flux.cpp)
 target_include_directories(${target} PRIVATE ${GTEST_INCLUDE_DIRS})
 target_link_libraries(${target} PRIVATE phare_core phare_simulator ${GTEST_LIBS})
 add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})
+
+
+# the inflow face with the real updater: 4 faces x orders 1, 2, 3; patch layout; clean ghosts
+foreach(name inflow-faces inflow-layout)
+  string(REPLACE "-" "_" file ${name})
+  set(target test-updater-${name})
+  add_executable(${target} test_updater_${file}.cpp)
+  target_include_directories(${target} PRIVATE ${GTEST_INCLUDE_DIRS} ${PHARE_PROJECT_DIR})
+  target_link_libraries(${target} PRIVATE phare_core phare_simulator ${GTEST_LIBS})
+  add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+
+# known gaps of the inflow face: right physics, red today, apart from the tests that must pass
+set(target test-updater-inflow-known-gaps)
+add_executable(${target} test_updater_inflow_known_gaps.cpp)
+target_include_directories(${target} PRIVATE ${GTEST_INCLUDE_DIRS} ${PHARE_PROJECT_DIR})
+target_link_libraries(${target} PRIVATE phare_core phare_simulator ${GTEST_LIBS})
+add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(${target} PROPERTIES LABELS "inflow_known_gaps")

@@ -10,5 +10,29 @@ endif()
 if(HighFive AND testMPI)
 
   ## These test use dump diagnostics so require HighFive!
-  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d inflow_steady_2d.py ${CMAKE_CURRENT_BINARY_DIR})
+  set(dir ${CMAKE_CURRENT_BINARY_DIR})
+
+  # steady wind next to the face: x-lower at order 1 (the reference), then the variants
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d inflow_steady_2d.py ${dir})
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_o2 inflow_steady_2d.py ${dir} --order 2)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_o3 inflow_steady_2d.py ${dir} --order 3)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_ylower inflow_steady_2d.py ${dir} --face ylower)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_ylower_o2 inflow_steady_2d.py ${dir} --face ylower --order 2)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_ylower_o3 inflow_steady_2d.py ${dir} --face ylower --order 3)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_oblique inflow_steady_2d.py ${dir} --oblique --final-time 0.6)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_lb inflow_steady_2d.py ${dir} --lb)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_no_seed inflow_steady_2d.py ${dir} --no-seed)
+
+  # particle budget of a closed box (2 thermal-source faces), long run, restart, a typo in a population name
+  phare_mpi_python3_exec(11 4 hybrid_inflow_budget_2d inflow_budget_2d.py ${dir})
+  phare_mpi_python3_exec(11 4 hybrid_inflow_long_2d inflow_budget_2d.py ${dir} --long)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d inflow_restart_2d.py ${dir})
+  phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_periodic inflow_restart_2d.py ${dir} --periodic)
+  phare_mpi_python3_exec(11 1 hybrid_inflow_bad_population inflow_bad_population.py ${dir})
+
+  # known gaps: right physics, red today
+  phare_mpi_python3_exec(11 4 hybrid_inflow_known_gaps_corner inflow_known_gaps_2d.py ${dir} --case corner)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_known_gaps_amr inflow_known_gaps_2d.py ${dir} --case amr)
+  phare_test_labels(hybrid_inflow_known_gaps_corner inflow_known_gaps)
+  phare_test_labels(hybrid_inflow_known_gaps_amr inflow_known_gaps)
 endif()

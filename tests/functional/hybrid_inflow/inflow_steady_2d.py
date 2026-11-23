@@ -2,28 +2,43 @@
 """
 Hybrid inflow, steady state. 2D, root level only (no AMR), run with MPI.
 
-The domain holds a uniform plasma flowing along B: n = 1, V = (V0, 0, 0), B = (1, 0, 0).
-V is parallel to B, so E = -V x B = 0 and the uniform flow is an exact steady state.
-The x-lower face injects the same plasma (hybrid-inflow); the x-upper face is open.
-y is periodic. Patches of 16 cells: two patches touch the inflow face, so the seam between
-them is crossed by the stock particles too.
+The domain holds a uniform plasma flowing along B: n = 1, V = V0 b, B = |B| b, the wind has
+the same plasma. V is parallel to B, so E = -V x B = 0 and the uniform flow is an exact steady
+state. The inflow face injects the wind (hybrid-inflow); the opposite face is open; the other
+direction is periodic. Patches of 16 cells: two patches touch the inflow face, so the seam
+between them is crossed by the stock particles too.
 
         y ┤ periodic
           │ ─► n = 1, V0 ─►  ─►  ─►  ─►
  inflow   │                              open
           │ ─►  ─►  ─►  ─►  ─►  ─►  ─►
           └──────────────────────────── x
-            checked: the 6 nodes next to the face, and the mean over the left half
+            checked: the 6 nodes next to the face, and the mean over the half next to it
 
 If the inflow lets in the right plasma, the density and the bulk velocity stay at their
 initial values next to the face, for the whole run. Too few particles (wrong flux) or too many
-(a stock particle counted twice at a seam) show as a density step at the face.
+(a stock particle counted twice at a seam) show as a density step at the face. div B must stay
+at round-off everywhere, the face cells included.
 
-The x-upper side is not checked: on this branch the particle part of the open rule is not
-written yet, so the density drops there. The left half is far enough from it for the run time.
+The open side is not checked: on this branch the particle part of the open rule is not
+written yet, so the density drops there. The half next to the inflow face is far enough from it.
 
-Usage:  mpirun -n 4 python3 inflow_steady_2d.py
+Options (each one is a separate ctest):
+    --order 1|2|3          interpolation order (A8; the stock is 1 cell thick at order 1, 2 above)
+    --face xlower|ylower   which face injects (A8)
+    --oblique              B = (1, 0.5) along the normal and the face, V parallel to B (A7)
+    --lb                   load balancing every 20 steps: root patches move between ranks, the
+                           stock of a moved patch is drawn again (C6)
+    --no-seed              no seed: each rank draws its own key base. Counts must stay right on
+                           average, the run is just not reproducible (C7)
+    --final-time T         stop at T (default 2). The oblique case runs to 0.6: with an oblique
+                           B the open face (no particle rule on this branch, n drops to 0.4
+                           there) blows up at t = 1.15 (kaa, 2026-11-23), far from the inflow face
+
+Usage:  mpirun -n 4 python3 inflow_steady_2d.py [options]
 """
+
+import argparse
 
 import numpy as np
 
@@ -31,147 +46,174 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
 
+from inflow_common import max_div_b, profile_along
+
 ph.NO_GUI()
 
 V0 = 0.5
 VTH = 0.3
-CELLS = (40, 32)
-DL = (0.2, 0.2)
+NCELLS_NORMAL = 40
+NCELLS_ALONG = 32
+DL = 0.2
 PPC = 100
-DIAG_DIR = "phare_outputs/hybrid_inflow_steady_2d"
 TIME_STEP = 0.005
 FINAL_TIME = 2.0
 DUMP_EVERY = 40  # steps
 
 NODES_CHECKED = 6
 
-# noise of a mean over y: about 1 / sqrt(PPC * CELLS[1]) = 0.018 on n, VTH times that on V.
-# The bounds are about 4 times the noise (a run on kaa, 2026-11-17: |n - 1| <= 0.025).
+# noise of a mean over the face: about 1 / sqrt(PPC * NCELLS_ALONG) = 0.018 on n, VTH times that
+# on V. The bounds are about 4 times the noise (a run on kaa, 2026-11-17: |n - 1| <= 0.025).
 N_TOLERANCE = 0.08
 V_TOLERANCE = 0.03
-MEAN_N_TOLERANCE = 0.02  # mean over 20 x nodes: about 4 times less noise
+MEAN_N_TOLERANCE = 0.02  # mean over 20 nodes: about 4 times less noise
+DIVB_TOLERANCE = 1e-10  # round-off: |B| ~ 1, dx = 0.2, a few hundred steps
 
 
-def config():
+def parse():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--order", type=int, default=1, choices=(1, 2, 3))
+    parser.add_argument("--face", default="xlower", choices=("xlower", "ylower"))
+    parser.add_argument("--oblique", action="store_true")
+    parser.add_argument("--lb", action="store_true")
+    parser.add_argument("--no-seed", action="store_true")
+    parser.add_argument("--final-time", type=float, default=FINAL_TIME)
+    return parser.parse_args()
+
+
+def setup(args):
+    normal = "xy".index(args.face[0])
+    along = 1 - normal
+
+    b = np.zeros(3)
+    b[normal] = 1.0
+    if args.oblique:
+        b[along] = 0.5
+    B = b.copy()  # |B_n| = 1
+    V = V0 * b  # V parallel to B, normal part V0
+
+    cells = [0, 0]
+    cells[normal] = NCELLS_NORMAL
+    cells[along] = NCELLS_ALONG
+
+    tag = f"{args.face}_o{args.order}" + "".join(
+        f"_{k}" for k in ("oblique", "lb", "no_seed") if getattr(args, k)
+    )
+    diag_dir = f"phare_outputs/hybrid_inflow_steady_2d_{tag}"
+    opposite = args.face[0] + "upper"
+
+    kwargs = {}
+    if args.lb:
+        kwargs = dict(refinement="tagging", max_nbr_levels=1)
+
     sim = ph.Simulation(
         smallest_patch_size=16,
         largest_patch_size=16,
         time_step=TIME_STEP,
-        final_time=FINAL_TIME,
-        cells=CELLS,
-        dl=DL,
-        interp_order=1,
+        final_time=args.final_time,
+        cells=tuple(cells),
+        dl=(DL, DL),
+        interp_order=args.order,
         hyper_resistivity=0.01,
         domain_boundaries={
-            "xlower": {
+            args.face: {
                 "type": "hybrid-inflow",
-                "velocity": [V0, 0.0, 0.0],
-                "B": [1.0, 0.0, 0.0],
-                "populations": {"protons": {"density": 1.0, "vth": [VTH, VTH, VTH]}},
+                "velocity": list(V),
+                "B": list(B),
+                "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},
             },
-            "xupper": {"type": "open"},
+            opposite: {"type": "open"},
         },
-        diag_options={
-            "format": "phareh5",
-            "options": {"dir": DIAG_DIR, "mode": "overwrite"},
-        },
+        diag_options={"format": "phareh5", "options": {"dir": diag_dir, "mode": "overwrite"}},
+        **kwargs,
     )
+    if args.lb:
+        ph.LoadBalancer(mode="nppc", tol=0.0, on_init=True, every=20)
 
-    def one(x, y):
-        return 1.0
+    def const(c):
+        return lambda x, y: c + 0.0 * x
 
-    def zero(x, y):
-        return 0.0
+    protons = {
+        "charge": 1,
+        "density": const(1.0),
+        "vbulkx": const(V[0]),
+        "vbulky": const(V[1]),
+        "vbulkz": const(V[2]),
+        "vthx": const(VTH),
+        "vthy": const(VTH),
+        "vthz": const(VTH),
+        "nbr_part_per_cell": PPC,
+    }
+    if not args.no_seed:
+        protons["init"] = {"seed": 12334}
 
-    def vx(x, y):
-        return V0
-
-    def vth(x, y):
-        return VTH
-
-    ph.MaxwellianFluidModel(
-        bx=one,
-        by=zero,
-        bz=zero,
-        protons={
-            "charge": 1,
-            "density": one,
-            "vbulkx": vx,
-            "vbulky": zero,
-            "vbulkz": zero,
-            "vthx": vth,
-            "vthy": vth,
-            "vthz": vth,
-            "nbr_part_per_cell": PPC,
-            "init": {"seed": 12334},
-        },
-    )
+    ph.MaxwellianFluidModel(bx=const(B[0]), by=const(B[1]), bz=const(B[2]), protons=protons)
     ph.ElectronModel(closure="isothermal", Te=0.1)
 
-    n_dumps = int(round(FINAL_TIME / (TIME_STEP * DUMP_EVERY))) + 1
-    timestamps = TIME_STEP * DUMP_EVERY * np.arange(n_dumps)
+    n_dumps = int(round(args.final_time / (TIME_STEP * DUMP_EVERY))) + 1
+    timestamps = np.round(TIME_STEP * DUMP_EVERY * np.arange(n_dumps), 10)
     for quantity in ["E", "B"]:
         ph.ElectromagDiagnostics(quantity=quantity, write_timestamps=timestamps)
     for quantity in ["charge_density", "bulkVelocity"]:
         ph.FluidDiagnostics(quantity=quantity, write_timestamps=timestamps)
 
-    return sim, timestamps
+    return sim, timestamps, diag_dir, normal, V
 
 
-def profile_over_y(hier, name):
-    """Mean over y of a primal quantity, on each x node of the domain (level 0)."""
-    sums, counts = {}, {}
-    for patch in hier.level(0).patches:
-        values = np.asarray(patch.patch_datas[name][patch.box])  # domain nodes, +1 per direction
-        x0 = patch.box.lower[0]
-        for ix in range(values.shape[0]):
-            i = x0 + ix
-            # the last y node is the first one of the next patch (or the periodic image)
-            sums[i] = sums.get(i, 0.0) + float(np.sum(values[ix, :-1]))
-            counts[i] = counts.get(i, 0) + values.shape[1] - 1
-    nodes = np.array(sorted(sums))
-    return np.array([sums[i] / counts[i] for i in nodes])
-
-
-def check(timestamps):
+def check(timestamps, diag_dir, normal, V):
     from pyphare.pharesee.run import Run
 
-    run = Run(DIAG_DIR)
-    print("\nmean over y, at the x nodes next to the inflow face (node 0 is on the face)")
-    print("   t     n: " + "  ".join(f"x{i:<4d}" for i in range(NODES_CHECKED)) + "   Vx: worst")
+    run = Run(diag_dir)
+    print(f"\n[{diag_dir}] mean over the face, at the nodes next to it (node 0 is on the face)")
+    print("   t     n: " + "  ".join(f"#{i:<4d}" for i in range(NODES_CHECKED)) + "   V: worst")
 
     failures = []
+    worst_n = worst_v = worst_divb = 0.0
     for t in timestamps:
-        n = profile_over_y(run.GetNi(t), "value")
-        vx = profile_over_y(run.GetVi(t), "x")
-        near_n, near_vx = n[:NODES_CHECKED], vx[:NODES_CHECKED]
-        left = n[: len(n) // 2]
+        _, n = profile_along(run.GetNi(t), "value", normal)
+        Vhier = run.GetVi(t)
+        near_n = n[:NODES_CHECKED]
+        half = n[: len(n) // 2]
+        worst_vt = 0.0
+        for c, comp in enumerate("xyz"):
+            _, vc = profile_along(Vhier, comp, normal)
+            worst_vt = max(worst_vt, float(np.max(np.abs(vc[:NODES_CHECKED] - V[c]))))
+        divb = max_div_b(run, t)
 
-        worst_vx = float(np.max(np.abs(near_vx - V0)))
+        worst_n = max(worst_n, float(np.max(np.abs(near_n - 1.0))))
+        worst_v = max(worst_v, worst_vt)
+        worst_divb = max(worst_divb, divb)
         print(
             f"{t:6.3f}     "
             + "  ".join(f"{v:5.3f}" for v in near_n)
-            + f"   {worst_vx:.3f}   mean n (left half) {left.mean():.4f}"
+            + f"   {worst_vt:.3f}   mean n (half) {half.mean():.4f}   max|divB| {divb:.2e}"
         )
 
-        if not np.all(np.isfinite(n)) or not np.all(np.isfinite(vx)):
-            failures.append(f"t={t}: non-finite n or Vx")
+        if not np.all(np.isfinite(n)):
+            failures.append(f"t={t}: non-finite n")
             continue
         if np.max(np.abs(near_n - 1.0)) > N_TOLERANCE:
             failures.append(f"t={t}: n next to the face = {near_n}, expected 1 +- {N_TOLERANCE}")
-        if worst_vx > V_TOLERANCE:
-            failures.append(f"t={t}: Vx next to the face = {near_vx}, expected {V0} +- {V_TOLERANCE}")
-        if abs(left.mean() - 1.0) > MEAN_N_TOLERANCE:
-            failures.append(f"t={t}: mean n over the left half = {left.mean()}, expected 1")
+        if worst_vt > V_TOLERANCE:
+            failures.append(f"t={t}: V next to the face off by {worst_vt} > {V_TOLERANCE}")
+        if abs(half.mean() - 1.0) > MEAN_N_TOLERANCE:
+            failures.append(f"t={t}: mean n over the half next to the face = {half.mean()}")
+        if divb > DIVB_TOLERANCE:
+            failures.append(f"t={t}: max |div B| = {divb} > {DIVB_TOLERANCE}")
 
+    print(
+        f"[measured] steady {diag_dir}: worst |n-1| near face {worst_n:.4f} (<= {N_TOLERANCE}), "
+        f"worst |V-V0| {worst_v:.4f} (<= {V_TOLERANCE}), max|divB| {worst_divb:.2e}"
+    )
     assert not failures, "the inflow does not hold the steady state:\n" + "\n".join(failures)
 
 
 def main():
-    sim, timestamps = config()
+    args = parse()
+    sim, timestamps, diag_dir, normal, V = setup(args)
     Simulator(sim).run()
     if cpp.mpi_rank() == 0:
-        check(timestamps)
+        check(timestamps, diag_dir, normal, V)
 
 
 if __name__ == "__main__":
