@@ -72,7 +72,7 @@ def corner_setup():
         hyper_resistivity=0.01,
         domain_boundaries={
             "ylower": {
-                "type": "hybrid-inflow",
+                "type": "super-magnetofast-hybrid-inflow",
                 "velocity": [0.0, V0, 0.0],
                 "B": [0.0, 1.0, 0.0],
                 "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},
@@ -171,7 +171,7 @@ def amr_setup():
         tagging_threshold=0.05,
         domain_boundaries={
             "xlower": {
-                "type": "hybrid-inflow",
+                "type": "super-magnetofast-hybrid-inflow",
                 "velocity": [V0, 0.0, 0.0],
                 "B": [1.0, 0.0, 0.0],
                 "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},

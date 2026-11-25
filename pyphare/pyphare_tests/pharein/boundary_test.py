@@ -89,7 +89,7 @@ class TestBoundaryStructural(unittest.TestCase):
 
     def _hybrid_inflow(self, **overrides):
         bc = {
-            "type": "hybrid-inflow",
+            "type": "super-magnetofast-hybrid-inflow",
             "velocity": 2.0,
             "B": [1.0, 0.0, 0.0],
             "populations": {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
@@ -107,7 +107,7 @@ class TestBoundaryStructural(unittest.TestCase):
     def test_hybrid_inflow_resolved(self):
         resolved = self._resolve_hybrid(self._hybrid_inflow())
         bc = resolved["xlower"]
-        self.assertIsInstance(bc, boundary.HybridInflowBoundary)
+        self.assertIsInstance(bc, boundary.SuperMagnetofastHybridInflowBoundary)
         self.assertEqual((2.0, 0.0, 0.0), bc.velocity)
         self.assertEqual((1.0, 0.0, 0.0), bc.B)
         protons = bc.populations["protons"]
@@ -351,8 +351,8 @@ class TestInflowOutflowData(unittest.TestCase):
             )
 
 
-class TestHybridInflowInputs(unittest.TestCase):
-    """What a user may give a hybrid-inflow face (decisions of 2026-11-23).
+class TestSuperMagnetofastHybridInflowInputs(unittest.TestCase):
+    """What a user may give a super-magnetofast-hybrid-inflow face (decisions of 2026-11-23).
 
     normal velocity of the wind   V_n > 0   a wind
                                   V_n = 0   a thermal source (only the thermal motion enters)
@@ -366,7 +366,7 @@ class TestHybridInflowInputs(unittest.TestCase):
 
     def _resolve(self, location, **bc_overrides):
         bc = {
-            "type": "hybrid-inflow",
+            "type": "super-magnetofast-hybrid-inflow",
             "velocity": 1.0,
             "B": [1.0, 0.0, 0.0],
             "populations": {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
@@ -497,7 +497,7 @@ class TestGhostLayerCrossing(unittest.TestCase):
             self.assertIn(part, message)
 
 
-class TestHybridInflowSimulationChecks(unittest.TestCase):
+class TestSuperMagnetofastHybridInflowSimulationChecks(unittest.TestCase):
     """Checks that need the whole Simulation: time step, mesh, interpolation order."""
 
     def setUp(self):
@@ -521,7 +521,7 @@ class TestHybridInflowSimulationChecks(unittest.TestCase):
             interp_order=interp_order,
             domain_boundaries={
                 "xlower": {
-                    "type": "hybrid-inflow",
+                    "type": "super-magnetofast-hybrid-inflow",
                     "velocity": velocity,
                     "B": [1.0, 0.0, 0.0],
                     "populations": {"protons": {"density": 1.0, "vth": [vth] * 3}},

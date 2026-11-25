@@ -93,8 +93,8 @@ public:
                 register_inflow_conditions_(boundary, dict, quantities, gamma);
                 break;
             case BoundaryType::Open: register_open_conditions_(boundary, quantities); break;
-            case BoundaryType::HybridInflow:
-                register_hybrid_inflow_conditions_(boundary, dict, quantities);
+            case BoundaryType::SuperMagnetofastHybridInflow:
+                register_super_magnetofast_hybrid_inflow_conditions_(boundary, dict, quantities);
                 break;
             default: throw std::runtime_error("Boundary type not implemented.");
         }
@@ -317,7 +317,12 @@ private:
         }
     }
 
-    /** @brief Register boundary conditions to make a hybrid inflow boundary.
+    /** @brief Register boundary conditions to make a super-magnetofast hybrid inflow boundary.
+     *
+     *  Super-magnetofast: the field conditions are those of SuperMagnetofastInflow (MHD), right
+     *  only while the wind is faster than the fast wave. With a slower wind, B piles up against
+     *  the fixed ghost B. Only these field conditions depend on that: the particles
+     *  (register_hybrid_inflow_particles_) do not, and a sub-fast type would reuse them.
      *
      *  The magnetic field is imposed through the motional electric field E = -v x B on the
      *  boundary, and its ghosts are filled with the inflow B by a divergence-free transverse
@@ -333,19 +338,21 @@ private:
      *  not be drawn at this face, but their particles may still leave through it.
      *  The ion moments are not imposed: the particles give them.
      */
-    static void register_hybrid_inflow_conditions_(boundary_ptr_type& boundary,
-                                                   initializer::PHAREDict const& data,
-                                                   _model_menu_type const& quantities)
+    static void
+    register_super_magnetofast_hybrid_inflow_conditions_(boundary_ptr_type& boundary,
+                                                         initializer::PHAREDict const& data,
+                                                         _model_menu_type const& quantities)
     {
         if constexpr (!IsHybridQuantity<physical_quantity_type>)
-            throw std::runtime_error(
-                "HybridInflow boundary type is only supported by the hybrid model.");
+            throw std::runtime_error("SuperMagnetofastHybridInflow boundary type is only supported "
+                                     "by the hybrid model.");
         else
         {
             for (auto const key : {"B", "populations"})
                 if (!data.contains(key))
-                    throw std::runtime_error(std::string{"BoundaryFactory: HybridInflow requires '"}
-                                             + key + "'.");
+                    throw std::runtime_error(
+                        std::string{"BoundaryFactory: SuperMagnetofastHybridInflow requires '"}
+                        + key + "'.");
 
             // first: windChargeVelocity skips an unknown name, and with a typo as the only wind
             // population it would only say "no positive charge density", without the name
@@ -393,19 +400,21 @@ private:
         for (auto const& [name, _] : windPopulations)
             if (std::none_of(pops.begin(), pops.end(),
                              [&](auto const& pop) { return pop.name == name; }))
-                throw std::runtime_error("BoundaryFactory: HybridInflow lists population '" + name
-                                         + "', which the model does not have.");
+                throw std::runtime_error(
+                    "BoundaryFactory: SuperMagnetofastHybridInflow lists population '" + name
+                    + "', which the model does not have.");
     }
 
     /** @brief Particle conditions of a hybrid inflow face: Inflow for the populations of the
-     *  wind, Open for the others. See register_hybrid_inflow_conditions_. */
+     *  wind, Open for the others. See register_super_magnetofast_hybrid_inflow_conditions_. */
     static void register_hybrid_inflow_particles_(boundary_ptr_type& boundary,
                                                   initializer::PHAREDict const& windPopulations,
                                                   _model_menu_type const& quantities)
     {
         if constexpr (!std::is_void_v<ParticleArrayT>)
         {
-            // the wind names were checked by register_hybrid_inflow_conditions_, which calls this
+            // the wind names were checked by
+            // register_super_magnetofast_hybrid_inflow_conditions_, which calls this
             auto const& pops = quantities.populations;
 
             for (auto const& pop : pops)

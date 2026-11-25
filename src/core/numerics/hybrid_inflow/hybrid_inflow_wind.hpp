@@ -44,7 +44,7 @@ inline std::array<double, 3> windChargeVelocity(initializer::PHAREDict const& wi
                 qnv[d] += qw * v[d];
         }
     if (!(qn > 0.))
-        throw std::runtime_error("BoundaryFactory: HybridInflow: the wind has no positive charge "
+        throw std::runtime_error("BoundaryFactory: hybrid inflow: the wind has no positive charge "
                                  "density (sum of charge x density), cannot compute its velocity.");
     for (auto& c : qnv)
         c /= qn;
