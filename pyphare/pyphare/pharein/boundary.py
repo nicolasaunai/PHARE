@@ -5,7 +5,7 @@ Boundary-condition resolution and validation for pharein.Simulation.
   {"xlower": {"type": "open"}, "xupper": {"type": "super-magnetofast-inflow", "density": ..., ...}}
 
 Each type lists the models that support it (attribute 'models'): super-magnetofast-inflow is MHD
-only, hybrid-inflow is hybrid only, open and reflective are both.
+only, super-magnetofast-hybrid-inflow is hybrid only, open and reflective are both.
 
 Each location dict holds the boundary type and, at the same level, the parameters of that type.
 
@@ -102,9 +102,10 @@ def _normalize_inflow_velocity(location, velocity, ndim, thermal_source=False):
     positive sign for lower boundaries (flow enters in the +direction) and a
     negative sign for upper boundaries (flow enters in the -direction).
 
-    The normal component must point into the domain. With thermal_source (hybrid-inflow),
-    a zero normal component is accepted too: only the thermal motion of the particles then
-    carries them in. Only a velocity pointing out of the box is refused.
+    The normal component must point into the domain. With thermal_source
+    (super-magnetofast-hybrid-inflow), a zero normal component is accepted too: only the
+    thermal motion of the particles then carries them in. Only a velocity pointing out of the
+    box is refused.
     """
     normal_idx = _BOUNDARY_NORMAL_INDEX[location[0]]
     side = location[1:]
@@ -183,7 +184,7 @@ def check_ghost_layer_crossing(boundaries, time_step, dl, interp_order):
     if time_step is None:
         return
     for location, bc in boundaries.items():
-        if not isinstance(bc, HybridInflowBoundary):
+        if not isinstance(bc, SuperMagnetofastHybridInflowBoundary):
             continue
         normal = _BOUNDARY_NORMAL_INDEX[location[0]]
         for name, pop in bc.populations.items():
@@ -242,8 +243,8 @@ def _normalize_inflow_population(location, name, pop, face_velocity, ndim):
     """Return the wind of one population as a dict {density, velocity, vth}.
 
     'density' and 'vth' are required. 'velocity' is the population's own velocity; without it,
-    the population moves with the face velocity (HybridInflowBoundary checks that one of the
-    two is given).
+    the population moves with the face velocity (SuperMagnetofastHybridInflowBoundary checks
+    that one of the two is given).
     """
     if not isinstance(name, str):
         raise TypeError(
@@ -280,7 +281,7 @@ def _normalize_inflow_population(location, name, pop, face_velocity, ndim):
 
 
 @dataclass
-class HybridInflowBoundary(Boundary):
+class SuperMagnetofastHybridInflowBoundary(Boundary):
     """Inflow of a drifting Maxwellian plasma into a hybrid simulation.
 
     'populations' gives the wind of each population that enters through the face, for
@@ -296,11 +297,16 @@ class HybridInflowBoundary(Boundary):
     of the wind populations (computed in C++, where the charges are known): the electron
     velocity of Ohm's law in a uniform wind. With the face velocity, V_q is that velocity.
 
+    Super-magnetofast: these are the field conditions of super-magnetofast-inflow (MHD). They
+    are right only while the wind is faster than the fast wave. A slower wind piles B up
+    against the fixed ghost B and the run blows up. Only the field conditions depend on that;
+    the particle inflow does not.
+
     Populations that are not listed do not enter: for them the face is open, their
     particles leave freely.
     """
 
-    type = "hybrid-inflow"
+    type = "super-magnetofast-hybrid-inflow"
     models = frozenset({"HybridModel"})
     B: object
     populations: object
@@ -449,9 +455,9 @@ def resolve_boundaries(ndim, **kwargs):
 
 
 def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
-    """On every inflow face (super-magnetofast-inflow, hybrid-inflow), the initial normal
-    magnetic field must equal the normal component of the boundary B, at every cell centre of
-    the face. The face keeps the normal B of the initial state (its ghosts are filled
+    """On every inflow face (super-magnetofast-inflow, super-magnetofast-hybrid-inflow), the
+    initial normal magnetic field must equal the normal component of the boundary B, at every
+    cell centre of the face. The face keeps the normal B of the initial state (its ghosts are filled
     divergence-free): a different B_n in the inflow would be a jump of B_n, so div B != 0.
 
     b_functions: the initial (bx, by, bz) functions of the model. Raises ValueError.
@@ -460,7 +466,9 @@ def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
 
     domain = sim.simulation_domain()
     for location, bc in sim.domain_boundaries.items():
-        if not isinstance(bc, (SuperMagnetofastInflowBoundary, HybridInflowBoundary)):
+        if not isinstance(
+            bc, (SuperMagnetofastInflowBoundary, SuperMagnetofastHybridInflowBoundary)
+        ):
             continue
 
         normal = "xyz".index(location[0])
@@ -491,18 +499,20 @@ def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
 
 
 def check_wind_populations_exist(sim, model_populations):
-    """Every population listed in the 'populations' of a hybrid-inflow face must be a population
-    of the model. Called when the model is declared (the boundaries are read before the model
-    exists). A typo would otherwise reach C++, which refuses it too (safety net for dicts written
-    by hand). Raises ValueError naming the face, the name and the model's populations."""
+    """Every population listed in the 'populations' of a super-magnetofast-hybrid-inflow face
+    must be a population of the model. Called when the model is declared (the boundaries are
+    read before the model exists). A typo would otherwise reach C++, which refuses it too
+    (safety net for dicts written by hand). Raises ValueError naming the face, the name and the
+    model's populations."""
     for location, bc in sim.domain_boundaries.items():
-        if not isinstance(bc, HybridInflowBoundary):
+        if not isinstance(bc, SuperMagnetofastHybridInflowBoundary):
             continue
         for name in bc.populations:
             if name not in model_populations:
                 raise ValueError(
-                    f"{location} hybrid-inflow lists population '{name}', which the model does "
-                    f"not have (model populations: {', '.join(model_populations)})."
+                    f"{location} super-magnetofast-hybrid-inflow lists population '{name}', "
+                    f"which the model does not have "
+                    f"(model populations: {', '.join(model_populations)})."
                 )
 
 

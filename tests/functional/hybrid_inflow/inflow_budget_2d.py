@@ -10,8 +10,8 @@ level, MPI.
           │                              │
           └────────────────────────────── x
 
-Both x faces are hybrid-inflow faces with no normal velocity (thermal sources, allowed since
-2026-11-23), with the plasma of the box. Through each face:
+Both x faces are super-magnetofast-hybrid-inflow faces with no normal velocity (thermal
+sources, allowed since 2026-11-23), with the plasma of the box. Through each face:
 
     in   the wind, moving in:          n vth / sqrt(2 pi)  per unit time and length
     out  the box, moving out (erased): n vth / sqrt(2 pi)  as long as the plasma is the wind
@@ -71,7 +71,7 @@ def setup(args):
 
     def face():
         return {
-            "type": "hybrid-inflow",
+            "type": "super-magnetofast-hybrid-inflow",
             "velocity": [0.0, 0.0, 0.0],
             "B": list(B),
             "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},

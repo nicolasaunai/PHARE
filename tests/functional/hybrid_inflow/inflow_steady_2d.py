@@ -4,9 +4,9 @@ Hybrid inflow, steady state. 2D, root level only (no AMR), run with MPI.
 
 The domain holds a uniform plasma flowing along B: n = 1, V = V0 b, B = |B| b, the wind has
 the same plasma. V is parallel to B, so E = -V x B = 0 and the uniform flow is an exact steady
-state. The inflow face injects the wind (hybrid-inflow); the opposite face is open; the other
-direction is periodic. Patches of 16 cells: two patches touch the inflow face, so the seam
-between them is crossed by the stock particles too.
+state. The inflow face injects the wind (super-magnetofast-hybrid-inflow); the opposite face is
+open; the other direction is periodic. Patches of 16 cells: two patches touch the inflow face,
+so the seam between them is crossed by the stock particles too.
 
         y ┤ periodic
           │ ─► n = 1, V0 ─►  ─►  ─►  ─►
@@ -117,7 +117,7 @@ def setup(args):
         hyper_resistivity=0.01,
         domain_boundaries={
             args.face: {
-                "type": "hybrid-inflow",
+                "type": "super-magnetofast-hybrid-inflow",
                 "velocity": list(V),
                 "B": list(B),
                 "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},

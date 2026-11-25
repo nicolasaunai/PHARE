@@ -686,7 +686,7 @@ class TestTaggingPopulateDict(unittest.TestCase):
             dl=(0.1, 0.1),
             domain_boundaries={
                 location: {
-                    "type": "hybrid-inflow",
+                    "type": "super-magnetofast-hybrid-inflow",
                     "velocity": 1.0,
                     "B": list(B),
                     "populations": {"protons": {"density": 1.0, "vth": [0.1] * 3}},
@@ -736,7 +736,7 @@ class TestTaggingPopulateDict(unittest.TestCase):
 
         def face(pops):
             return {
-                "type": "hybrid-inflow",
+                "type": "super-magnetofast-hybrid-inflow",
                 "velocity": 0.0,  # thermal source: both x faces may be inflow faces
                 "B": [1.0, 0.0, 0.0],
                 "populations": {name: {"density": 1.0, "vth": [0.1] * 3} for name in pops},
@@ -768,19 +768,24 @@ class TestTaggingPopulateDict(unittest.TestCase):
         self._two_face_sim(["protns"], ["protons"])
         with self.assertRaisesRegex(
             ValueError,
-            r"xlower hybrid-inflow lists population 'protns', which the model does not have "
+            r"xlower super-magnetofast-hybrid-inflow lists population 'protns', "
+            r"which the model does not have "
             r"\(model populations: protons, alphas\)",
         ):
             self._protons_and_alphas()
 
     def test_hybrid_inflow_typo_among_valid_names_rejected(self):
         self._two_face_sim(["protons", "alphs"], ["protons"])
-        with self.assertRaisesRegex(ValueError, r"xlower hybrid-inflow lists population 'alphs'"):
+        with self.assertRaisesRegex(
+            ValueError, r"xlower super-magnetofast-hybrid-inflow lists population 'alphs'"
+        ):
             self._protons_and_alphas()
 
     def test_hybrid_inflow_every_face_checked(self):
         self._two_face_sim(["protons"], ["protons", "alpha"])
-        with self.assertRaisesRegex(ValueError, r"xupper hybrid-inflow lists population 'alpha'"):
+        with self.assertRaisesRegex(
+            ValueError, r"xupper super-magnetofast-hybrid-inflow lists population 'alpha'"
+        ):
             self._protons_and_alphas()
 
 

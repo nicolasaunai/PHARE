@@ -29,7 +29,7 @@ def config():
         interp_order=1,
         domain_boundaries={
             "xlower": {
-                "type": "hybrid-inflow",
+                "type": "super-magnetofast-hybrid-inflow",
                 "velocity": [0.5, 0.0, 0.0],
                 "B": [1.0, 0.0, 0.0],
                 "populations": {"protns": {"density": 1.0, "vth": [0.3] * 3}},
@@ -50,7 +50,8 @@ def config():
 
 
 EXPECTED = (
-    "xlower hybrid-inflow lists population 'protns', which the model does not have "
+    "xlower super-magnetofast-hybrid-inflow lists population 'protns', "
+    "which the model does not have "
     "(model populations: protons)."
 )
 

@@ -7,7 +7,8 @@
 //     particles   a population listed in "populations" -> Inflow, with its own n, V, vth
 //                 a population not listed               -> Open
 //
-// The dict is built as pyphare/pharein/boundary.py writes it (HybridInflowBoundary.populate_dict).
+// The dict is built as pyphare/pharein/boundary.py writes it (SuperMagnetofastHybridInflowBoundary
+// .populate_dict).
 
 #include "core/boundary/boundary_factory.hpp"
 #include "core/data/particles/particle_array.hpp"
@@ -78,7 +79,7 @@ void addPopulation(PHAREDict& dict, std::string const& name, double const densit
 PHAREDict inflowDict()
 {
     PHAREDict dict;
-    dict["type"] = static_cast<int>(BoundaryType::HybridInflow);
+    dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
     addVector(dict, "B", faceB); // pyphare writes no face velocity: one per population
     addPopulation(dict, "protons", protonN, protonV, protonVth);
     addPopulation(dict, "alpha", alphaN, alphaV, alphaVth);
@@ -111,11 +112,11 @@ std::array<double, 3> motionalE(std::array<double, 3> const& v, std::array<doubl
 
 
 
-TEST(HybridInflowFactory, registersTheFieldConditions)
+TEST(SuperMagnetofastHybridInflowFactory, registersTheFieldConditions)
 {
     auto boundary = create(inflowDict());
     ASSERT_NE(boundary, nullptr);
-    EXPECT_EQ(BoundaryType::HybridInflow, boundary->getType());
+    EXPECT_EQ(BoundaryType::SuperMagnetofastHybridInflow, boundary->getType());
 
     auto rho = boundary->getFieldCondition(Scalar::rho);
     auto B   = boundary->getFieldCondition(Vector::B);
@@ -129,7 +130,7 @@ TEST(HybridInflowFactory, registersTheFieldConditions)
 }
 
 
-TEST(HybridInflowFactory, imposesTheMotionalElectricFieldInTheGhosts)
+TEST(SuperMagnetofastHybridInflowFactory, imposesTheMotionalElectricFieldInTheGhosts)
 {
     auto boundary = create(inflowDict());
     auto bc       = boundary->getFieldCondition(Vector::E);
@@ -154,7 +155,7 @@ TEST(HybridInflowFactory, imposesTheMotionalElectricFieldInTheGhosts)
 }
 
 
-TEST(HybridInflowFactory, windPopulationsGetInflowWithTheirOwnPlasma)
+TEST(SuperMagnetofastHybridInflowFactory, windPopulationsGetInflowWithTheirOwnPlasma)
 {
     auto boundary = create(inflowDict());
 
@@ -183,7 +184,7 @@ TEST(HybridInflowFactory, windPopulationsGetInflowWithTheirOwnPlasma)
 }
 
 
-TEST(HybridInflowFactory, populationsNotInTheWindGetOpen)
+TEST(SuperMagnetofastHybridInflowFactory, populationsNotInTheWindGetOpen)
 {
     auto boundary = create(inflowDict());
     auto bc       = boundary->getParticleCondition("beam");
@@ -192,7 +193,7 @@ TEST(HybridInflowFactory, populationsNotInTheWindGetOpen)
 }
 
 
-TEST(HybridInflowFactory, refusesAWindPopulationTheModelDoesNotHave)
+TEST(SuperMagnetofastHybridInflowFactory, refusesAWindPopulationTheModelDoesNotHave)
 {
     auto dict = inflowDict();
     addPopulation(dict, "protns", 1.0, protonV, protonVth); // a typo
@@ -202,10 +203,10 @@ TEST(HybridInflowFactory, refusesAWindPopulationTheModelDoesNotHave)
 
 // B5: the typo is the only wind population. The message must name it (found in a run: the
 // charge-weighted velocity was computed first, found no charge, and said so, without the name).
-TEST(HybridInflowFactory, aTypoAloneIsNamedInTheMessage)
+TEST(SuperMagnetofastHybridInflowFactory, aTypoAloneIsNamedInTheMessage)
 {
     PHAREDict dict;
-    dict["type"] = static_cast<int>(BoundaryType::HybridInflow);
+    dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
     addVector(dict, "B", faceB);
     addPopulation(dict, "protns", 1.0, protonV, protonVth);
     try
@@ -223,11 +224,11 @@ TEST(HybridInflowFactory, aTypoAloneIsNamedInTheMessage)
 // B3: a dict written by hand reaches the C++ without the pyphare checks. A negative density (the
 // sum q n stays positive here, so the charge-weighted velocity alone does not see it) or a
 // negative thermal velocity must stop the run.
-TEST(HybridInflowFactory, refusesAWindWithoutMeaning)
+TEST(SuperMagnetofastHybridInflowFactory, refusesAWindWithoutMeaning)
 {
     {
         PHAREDict dict;
-        dict["type"] = static_cast<int>(BoundaryType::HybridInflow);
+        dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
         addVector(dict, "B", faceB);
         addPopulation(dict, "protons", protonN, protonV, protonVth);
         addPopulation(dict, "alpha", -0.04, alphaV, alphaVth);
@@ -235,7 +236,7 @@ TEST(HybridInflowFactory, refusesAWindWithoutMeaning)
     }
     {
         PHAREDict dict;
-        dict["type"] = static_cast<int>(BoundaryType::HybridInflow);
+        dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
         addVector(dict, "B", faceB);
         addPopulation(dict, "protons", protonN, protonV, {0.1, -0.1, 0.1});
         EXPECT_THROW(create(dict), std::runtime_error) << "negative vth";
@@ -243,12 +244,12 @@ TEST(HybridInflowFactory, refusesAWindWithoutMeaning)
 }
 
 
-TEST(HybridInflowFactory, refusesAMissingKey)
+TEST(SuperMagnetofastHybridInflowFactory, refusesAMissingKey)
 {
     for (auto const key : {"B", "populations"})
     {
         PHAREDict dict;
-        dict["type"] = static_cast<int>(BoundaryType::HybridInflow);
+        dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
         if (std::string{key} != "B")
             addVector(dict, "B", faceB);
         if (std::string{key} != "populations")
