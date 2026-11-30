@@ -184,8 +184,9 @@ private:
     {
         if constexpr (IsHybridQuantity<physical_quantity_type>)
         {
-            // Zero-gradient B and E: the particles kept beyond the face are pushed with the field
-            // just inside. The ion moments are not read in the physical ghost cells.
+            // Zero-gradient B and E. Particles: outflow, the updater erases those that cross the
+            // face, nothing is kept beyond it. The ion moments are not read in the physical
+            // ghost cells.
             register_hybrid_fields_<FieldBoundaryConditionType::DivergenceFreeTransverseNeumann,
                                     FieldBoundaryConditionType::Neumann>(boundary, quantities);
             register_particles_<ParticleBoundaryConditionType::Outflow>(boundary, quantities);
