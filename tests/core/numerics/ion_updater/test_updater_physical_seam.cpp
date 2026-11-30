@@ -139,7 +139,8 @@ struct Patch
         // same-level neighbour. Nothing beyond the physical face.
         , boxing{layout,
                  {box, *(grow(box, GridLayout::options.particle_ghost_width) * neighbour)},
-                 {}}
+                 {},
+                 true} // root level: levelGhost is the stock
     {
         E.set_on(em.E);
         B.set_on(em.B);

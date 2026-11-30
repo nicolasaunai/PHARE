@@ -129,6 +129,9 @@ struct UpdaterSelectionBoxing
     std::vector<Box_t> const nonLevelGhostBox;
     // domain cells owned by an overlapping same-level patch, usually empty
     std::vector<Box_t> const nonOwnedBoxes{};
+    // true on the root level: there, levelGhostParticles is the stock beyond the physical faces,
+    // not particles split from a coarser level (see inLevelGhostLayer)
+    bool const levelGhostIsStock = false;
     Box_t const domainBox = layout.AMRBox();
     Box_t const ghostBox  = grow(domainBox, partGhostWidth);
 
@@ -164,11 +167,21 @@ struct UpdaterSelectionBoxing
               });
           };
 
-    // ghost cells outside the level: cells of a same-level neighbour's domain are excluded, a
-    // level ghost particle entering one is that neighbour's (it holds its own copy)
+    // the level ghost particles to keep after the real push.
+    // Refined level: the ghost cells outside the level. Cells of a same-level neighbour's domain
+    // are excluded: a level ghost particle entering one is that neighbour's (it holds its own
+    // copy, split from the same coarse particle).
+    // Root level: the ghost cells outside the domain, so a stock particle entering a same-level
+    // neighbour's cells (a "stray") is kept. Not every stock has a copy on the neighbour (an
+    // open face's leaver, a Daughton draw): the face condition decides at the Leavers moment
+    // whether to erase the stray (inflow: the neighbour drew the same particle) or to hand it
+    // to the neighbour.
     Selector_t const inLevelGhostLayer
-        = [ghostBox = ghostBox, nonLevelGhostBox = nonLevelGhostBox](auto& particleRange) {
+        = [ghostBox = ghostBox, domainBox = domainBox, nonLevelGhostBox = nonLevelGhostBox,
+           levelGhostIsStock = levelGhostIsStock](auto& particleRange) {
               return particleRange.array().partition(particleRange, [&](auto const& cell) {
+                  if (levelGhostIsStock)
+                      return isIn(cell, ghostBox) and !isIn(cell, domainBox);
                   return isIn(cell, ghostBox) and !isIn(cell, nonLevelGhostBox);
               });
           };
