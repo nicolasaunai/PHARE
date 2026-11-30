@@ -549,5 +549,113 @@ class TestBoundaryTypeEnum(unittest.TestCase):
             self.assertIn(boundary.boundary_type_enum_member(boundary_type), members)
 
 
+class TestDampingLayer(unittest.TestCase):
+    """'damping_layer' of a hybrid open face: Ohm's law raises η and ν near the face."""
+
+    @staticmethod
+    def _resolve(layer, model="HybridModel", location="xupper"):
+        other = "xlower" if location == "xupper" else "xupper"
+        return boundary.resolve_boundaries(
+            2,
+            domain_boundaries={
+                location: {"type": "open", "damping_layer": layer},
+                other: {"type": "open"},
+            },
+            model_options=[model],
+        )[1]
+
+    def test_open_face_takes_a_layer_and_fills_the_defaults(self):
+        resolved = self._resolve({"thickness": 10, "nu_max": 0.1})
+        self.assertEqual(
+            {"thickness": 10, "eta_max": 0.0, "nu_max": 0.1},
+            resolved["xupper"].damping_layer,
+        )
+        self.assertIsNone(resolved["xlower"].damping_layer)
+
+    def test_layer_rejected_by_mhd_model(self):
+        with self.assertRaises(ValueError):
+            self._resolve({"thickness": 10, "eta_max": 0.1}, model="MHDModel")
+
+    def test_bad_layers_rejected(self):
+        bad = [
+            ({"eta_max": 0.1}, KeyError),  # no thickness
+            ({"thickness": 0, "eta_max": 0.1}, ValueError),
+            ({"thickness": 2.5, "eta_max": 0.1}, ValueError),  # whole cells only
+            ({"thickness": True, "eta_max": 0.1}, ValueError),
+            ({"thickness": 4, "eta_max": -0.1}, ValueError),
+            ({"thickness": 4, "nu_max": float("inf")}, ValueError),
+            ({"thickness": 4}, ValueError),  # damps nothing
+            ({"thickness": 4, "eta_max": 0.1, "factor": 10}, ValueError),  # unknown key
+            ([4, 0.1], TypeError),
+        ]
+        for layer, error in bad:
+            with self.subTest(layer=layer):
+                with self.assertRaises(error):
+                    self._resolve(layer)
+
+    def test_layers_for_ohm_are_lengths_from_the_domain_origin(self):
+        from types import SimpleNamespace
+
+        resolved = self._resolve({"thickness": 10, "eta_max": 0.2, "nu_max": 0.3})
+        resolved["xlower"] = boundary.OpenBoundary(
+            damping_layer={"thickness": 4, "nu_max": 0.5}, location="xlower"
+        )
+        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        layers = sorted(boundary.damping_layers(sim), key=lambda l: l["lower"])
+        upper, lower = layers
+        self.assertEqual(
+            {
+                "direction": 0,
+                "lower": False,
+                "face": 8.0,
+                "thickness": 2.0,
+                "eta_max": 0.2,
+                "nu_max": 0.3,
+            },
+            upper,
+        )
+        self.assertEqual(
+            {
+                "direction": 0,
+                "lower": True,
+                "face": 0.0,
+                "thickness": 0.8,
+                "eta_max": 0.0,
+                "nu_max": 0.5,
+            },
+            lower,
+        )
+
+    def test_layer_thicker_than_the_domain_rejected(self):
+        from types import SimpleNamespace
+
+        resolved = self._resolve({"thickness": 50, "eta_max": 0.2})
+        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        with self.assertRaises(ValueError):
+            boundary.damping_layers(sim)
+
+    def test_unstable_layer_warns(self):
+        def warned(layer, dt, dl, eta=0.0, nu=0.01):
+            resolved = self._resolve(layer)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                out = boundary.warn_if_damping_layer_unstable(resolved, dt, dl, eta, nu)
+            self.assertEqual(
+                out, any("damping layer at 'xupper'" in str(w.message) for w in caught)
+            )
+            return out
+
+        # ν: dx 0.2, dt 0.005, 2D: 0.1 * 0.005 * 200² = 20 > 2
+        self.assertTrue(warned({"thickness": 10, "nu_max": 0.09}, 0.005, [0.2, 0.2]))
+        # ν: dx 1, dt 0.1 (Daughton T6): 0.1 * 0.1 * 8² = 0.64, fine
+        self.assertFalse(warned({"thickness": 5, "nu_max": 0.09}, 0.1, [1.0, 1.0]))
+        # η: the run that blew up in 40 iterations: 0.5 * 0.005 / 0.04 = 0.0625 > 0.003
+        self.assertTrue(warned({"thickness": 10, "eta_max": 0.5}, 0.005, [0.2, 0.2]))
+        # η: the stable layer run of kaa: 0.05 * 0.005 / 0.04 = 0.00625 > 0.003 (conservative)
+        self.assertTrue(warned({"thickness": 10, "eta_max": 0.05}, 0.005, [0.2, 0.2]))
+        # η: 0.5 at dt 0.0001: 0.00125, fine
+        self.assertFalse(warned({"thickness": 10, "eta_max": 0.5}, 0.0001, [0.2, 0.2]))
+
+
 if __name__ == "__main__":
     unittest.main()

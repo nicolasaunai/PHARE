@@ -1,4 +1,5 @@
 from .dict_populator import DictPopulator
+from ..boundary import damping_layers
 
 
 def populateDict(sim):
@@ -14,10 +15,26 @@ def populateDict(sim):
     dp.add_double("simulation/algo/ohm/resistivity", sim.resistivity)
     dp.add_double("simulation/algo/ohm/hyper_resistivity", sim.hyper_resistivity)
     dp.add_enum_int("simulation/algo/ohm/hyper_mode", "HyperMode", sim.hyper_mode)
+    _populate_damping_layers(dp, sim)
 
     _populate_populations(dp, sim)
     _populate_electromagnetic(dp, sim)
     _populate_electrons(dp, sim)
+
+
+def _populate_damping_layers(dp, sim):
+    """Layers near the faces where Ohm's law raises the resistivity and the hyper-resistivity
+    (see boundary.normalize_damping_layer). Nothing is written when no face asks for one."""
+    layers = damping_layers(sim)
+    if not layers:
+        return
+    path = "simulation/algo/ohm/damping_layers"
+    dp.add_size_t(f"{path}/count", len(layers))
+    for i, layer in enumerate(layers):
+        dp.add_int(f"{path}/{i}/direction", layer["direction"])
+        dp.add_bool(f"{path}/{i}/lower", layer["lower"])
+        for key in ("face", "thickness", "eta_max", "nu_max"):
+            dp.add_double(f"{path}/{i}/{key}", layer[key])
 
 
 def _populate_populations(dp, sim):

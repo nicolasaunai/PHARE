@@ -15,6 +15,7 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <stdexcept>
 #include <variant>
 
 using namespace PHARE::core;
@@ -554,6 +555,214 @@ TYPED_TEST(OhmTest, ThatElectricFieldIsThePressureTermWhenNothingElseActs)
         auto& Ec   = this->Enew(c);
         auto& term = this->pressureTerm(c);
         layout.evalOnBox(Ec, [&](auto const&... ijk) { EXPECT_EQ(Ec(ijk...), term(ijk...)); });
+    }
+}
+
+// ---------------------------------------------------------------- damping layer near a face
+//
+// The layouts span x in [0, 5] (50 cells of 0.1). Layer on the x-upper face: L = 1 (10 cells).
+
+namespace
+{
+PHARE::initializer::PHAREDict layerDict(double eta, double nu, double etaMax, double nuMax,
+                                        bool withLayer = true)
+{
+    PHARE::initializer::PHAREDict dict;
+    dict["resistivity"]       = eta;
+    dict["hyper_resistivity"] = nu;
+    if (withLayer)
+    {
+        auto& layers             = dict["damping_layers"];
+        layers["count"]          = std::size_t{1};
+        layers["0"]["direction"] = 0;
+        layers["0"]["lower"]     = false;
+        layers["0"]["face"]      = 5.0;
+        layers["0"]["thickness"] = 1.0;
+        layers["0"]["eta_max"]   = etaMax;
+        layers["0"]["nu_max"]    = nuMax;
+    }
+    return dict;
+}
+
+double expectedRamp(double x) // x-upper face at 5, L = 1
+{
+    double const d = 5.0 - x;
+    if (d >= 1.0)
+        return 0.;
+    double const r = d <= 0. ? 1. : 1. - d;
+    return r * r;
+}
+} // namespace
+
+
+TEST(DampingLayer, rampIsQuadraticFromTheInnerEdgeToTheFace)
+{
+    DampingLayer const upper{0, false, 5.0, 1.0, 1.0, 0.0};
+    EXPECT_DOUBLE_EQ(0.0, upper.ramp(3.0));  // far inside
+    EXPECT_DOUBLE_EQ(0.0, upper.ramp(4.0));  // inner edge
+    EXPECT_DOUBLE_EQ(0.25, upper.ramp(4.5)); // half way: (1/2)^2
+    EXPECT_DOUBLE_EQ(1.0, upper.ramp(5.0));  // face
+    EXPECT_DOUBLE_EQ(1.0, upper.ramp(5.1));  // beyond the face (ghost)
+
+    DampingLayer const lower{1, true, 0.0, 2.0, 0.0, 1.0};
+    EXPECT_DOUBLE_EQ(1.0, lower.ramp(0.0));
+    EXPECT_DOUBLE_EQ(0.5625, lower.ramp(0.5)); // (1 - 0.25)^2
+    EXPECT_DOUBLE_EQ(0.0, lower.ramp(2.0));
+}
+
+
+TYPED_TEST(OhmTest, ThatOhmInfoReadsTheDampingLayers)
+{
+    auto const info = OhmInfo::FROM(layerDict(0., 0., 0.3, 0.7));
+    ASSERT_EQ(1u, info.layers.size());
+    auto const& l = info.layers[0];
+    EXPECT_EQ(0u, l.direction);
+    EXPECT_FALSE(l.lower);
+    EXPECT_EQ(5.0, l.face);
+    EXPECT_EQ(1.0, l.thickness);
+    EXPECT_EQ(0.3, l.eta_max);
+    EXPECT_EQ(0.7, l.nu_max);
+    // a layer alone makes Ohm resistive / hyper-resistive
+    EXPECT_TRUE(info.isResistive);
+    EXPECT_TRUE(info.isHyperResistive);
+    EXPECT_FALSE(OhmInfo::FROM(layerDict(0., 0., 0., 0., false)).hasLayers());
+}
+
+
+// V = B = 0, no pressure term, J = (0, 0, 1): E_z = η(x) J_z at every E_z point
+TYPED_TEST(OhmTest, ThatTheLayerAddsEtaJNearTheFace)
+{
+    using Ohm_t    = TestFixture::Ohm_t;
+    auto& layout   = this->layout;
+    auto const set = [&](auto& f, double v) {
+        layout.evalOnGhostBox(f, [&](auto const&... i) { f(i...) = v; });
+    };
+    for (auto* vf : {&this->V, &this->B, &this->J, &this->pressureTerm})
+        for (auto const c : {Component::X, Component::Y, Component::Z})
+            set((*vf)(c), 0.);
+    set(this->J(Component::Z), 1.);
+
+    double const eta = 0.01, etaMax = 0.4;
+    Ohm_t{OhmInfo::FROM(layerDict(eta, 0., etaMax, 0.)),
+          layout}(this->n, this->V, this->pressureTerm, this->B, this->J, this->Enew);
+
+    auto& Ez        = this->Enew(Component::Z);
+    std::size_t hit = 0;
+    layout.evalOnBox(Ez, [&](auto const&... ijk) {
+        auto const x
+            = layout.fieldNodeCoordinates(Ez, layout.localToAMR(Point{ijk...}.as_signed()))[0];
+        EXPECT_NEAR(eta + etaMax * expectedRamp(x), Ez(ijk...), 1e-14) << "x = " << x;
+        hit += expectedRamp(x) > 0.;
+    });
+    EXPECT_GT(hit, 0u); // some E_z points are in the layer
+}
+
+
+// V = B = 0, no pressure term, J_z = x^2 (its discrete laplacian is exactly 2), η = 0:
+// E_z = -ν(x) 2 at every E_z point (constant hyper mode)
+TYPED_TEST(OhmTest, ThatTheLayerAddsNuLaplacianJNearTheFace)
+{
+    using Ohm_t  = TestFixture::Ohm_t;
+    auto& layout = this->layout;
+    for (auto* vf : {&this->V, &this->B, &this->J, &this->pressureTerm})
+        for (auto const c : {Component::X, Component::Y, Component::Z})
+        {
+            auto& f = (*vf)(c);
+            layout.evalOnGhostBox(f, [&](auto const&... i) { f(i...) = 0.; });
+        }
+    auto& Jz = this->J(Component::Z);
+    layout.evalOnGhostBox(Jz, [&](auto const&... i) {
+        auto const x
+            = layout.fieldNodeCoordinates(Jz, layout.localToAMR(Point{i...}.as_signed()))[0];
+        Jz(i...) = x * x;
+    });
+
+    double const nu = 0.001, nuMax = 0.05;
+    Ohm_t{OhmInfo::FROM(layerDict(0., nu, 0., nuMax)), layout}(this->n, this->V, this->pressureTerm,
+                                                               this->B, this->J, this->Enew);
+
+    auto& Ez = this->Enew(Component::Z);
+    layout.evalOnBox(Ez, [&](auto const&... ijk) {
+        auto const x
+            = layout.fieldNodeCoordinates(Ez, layout.localToAMR(Point{ijk...}.as_signed()))[0];
+        EXPECT_NEAR(-(nu + nuMax * expectedRamp(x)) * 2., Ez(ijk...), 1e-9) << "x = " << x;
+    });
+}
+
+
+// a layer with nothing to add gives E bit for bit as no layer: the position path changes nothing
+TYPED_TEST(OhmTest, ThatAZeroLayerGivesTheSameEAsNoLayer)
+{
+    using Ohm_t  = TestFixture::Ohm_t;
+    auto& layout = this->layout;
+    UsableVecField<TestFixture::dim> Eref{"Eref", layout, HybridQuantity::Vector::E};
+
+    Ohm_t{OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0., false)),
+          layout}(this->n, this->V, this->pressureTerm, this->B, this->J, Eref);
+    Ohm_t{OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0.)), layout}(this->n, this->V, this->pressureTerm,
+                                                               this->B, this->J, this->Enew);
+
+    for (auto const c : {Component::X, Component::Y, Component::Z})
+    {
+        auto& E = this->Enew(c);
+        auto& R = Eref(c);
+        layout.evalOnBox(E, [&](auto const&... ijk) { EXPECT_EQ(R(ijk...), E(ijk...)); });
+    }
+}
+
+
+TEST(DampingLayer, reachesOnlyWhatOverlapsIt)
+{
+    DampingLayer const upper{0, false, 5.0, 1.0, 1.0, 0.0}; // (4, 5]
+    EXPECT_TRUE(upper.reaches(3.0, 4.5));
+    EXPECT_TRUE(upper.reaches(4.9, 6.0));
+    EXPECT_FALSE(upper.reaches(0.0, 4.0)); // ends at the inner edge
+    EXPECT_FALSE(upper.reaches(5.1, 7.0)); // beyond the face
+
+    DampingLayer const lower{1, true, 0.0, 2.0, 0.0, 1.0}; // [0, 2)
+    EXPECT_TRUE(lower.reaches(-1.0, 0.0));
+    EXPECT_TRUE(lower.reaches(1.9, 3.0));
+    EXPECT_FALSE(lower.reaches(2.0, 3.0));
+}
+
+
+TEST(DampingLayer, aBadLayerIsRefused)
+{
+    auto layer = [](int direction, double thickness) {
+        PHARE::initializer::PHAREDict d;
+        d["direction"] = direction;
+        d["lower"]     = true;
+        d["face"]      = 0.0;
+        d["thickness"] = thickness;
+        d["eta_max"]   = 0.1;
+        d["nu_max"]    = 0.0;
+        return d;
+    };
+    EXPECT_NO_THROW(DampingLayer::FROM(layer(1, 1.0)));
+    EXPECT_THROW(DampingLayer::FROM(layer(3, 1.0)), std::runtime_error);
+    EXPECT_THROW(DampingLayer::FROM(layer(-1, 1.0)), std::runtime_error);
+    EXPECT_THROW(DampingLayer::FROM(layer(0, 0.0)), std::runtime_error);
+}
+
+
+// Ohm is built per patch: it keeps only the layers that reach its patch, so a patch far from
+// every face takes the constant path. A layer along a direction the simulation does not have
+// is refused.
+TYPED_TEST(OhmTest, ThatOhmKeepsOnlyTheLayersThatReachItsPatch)
+{
+    using Ohm_t = TestFixture::Ohm_t;
+    auto dict   = layerDict(0., 0., 0.4, 0.); // x-upper face at 5, L = 1: on this patch [0, 5]
+    EXPECT_TRUE(Ohm_t(OhmInfo::FROM(dict), this->layout).hasLayers());
+
+    dict["damping_layers"]["0"]["face"] = 20.0; // a face far from the patch
+    Ohm_t const far{OhmInfo::FROM(dict), this->layout};
+    EXPECT_FALSE(far.hasLayers());
+    EXPECT_FALSE(far.isResistive); // η = 0 here, the layer is elsewhere
+
+    if constexpr (TestFixture::dim < 3)
+    {
+        dict["damping_layers"]["0"]["direction"] = static_cast<int>(TestFixture::dim);
+        EXPECT_THROW(Ohm_t(OhmInfo::FROM(dict), this->layout), std::runtime_error);
     }
 }
 
