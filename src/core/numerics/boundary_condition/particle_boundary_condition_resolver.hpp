@@ -4,7 +4,7 @@
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition_inflow.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition_none.hpp"
-#include "core/numerics/boundary_condition/particle_boundary_condition_open.hpp"
+#include "core/numerics/boundary_condition/particle_boundary_condition_outflow.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition_reflective.hpp"
 
 namespace PHARE::core
@@ -28,10 +28,10 @@ struct ParticleBoundaryConditionSelector<ParticleBoundaryConditionType::Reflecti
 };
 
 template<>
-struct ParticleBoundaryConditionSelector<ParticleBoundaryConditionType::Open>
+struct ParticleBoundaryConditionSelector<ParticleBoundaryConditionType::Outflow>
 {
     template<typename ParticleArrayT, typename FieldT, typename GridLayoutT>
-    using type = ParticleBoundaryConditionOpen<ParticleArrayT, FieldT, GridLayoutT>;
+    using type = ParticleBoundaryConditionOutflow<ParticleArrayT, FieldT, GridLayoutT>;
 };
 
 template<>

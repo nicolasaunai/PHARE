@@ -5,7 +5,7 @@
 //                 E    -> Dirichlet, E = -V_q x B: B of the face, V_q the charge-weighted
 //                         velocity of the wind, sum q n V / sum q n (windChargeVelocity)
 //     particles   a population listed in "populations" -> Inflow, with its own n, V, vth
-//                 a population not listed               -> Open
+//                 a population not listed               -> Outflow
 //
 // The dict is built as pyphare/pharein/boundary.py writes it (SuperMagnetofastHybridInflowBoundary
 // .populate_dict).
@@ -189,7 +189,7 @@ TEST(SuperMagnetofastHybridInflowFactory, populationsNotInTheWindGetOpen)
     auto boundary = create(inflowDict());
     auto bc       = boundary->getParticleCondition("beam");
     ASSERT_NE(bc, nullptr);
-    EXPECT_EQ(PBC::Open, bc->getType());
+    EXPECT_EQ(PBC::Outflow, bc->getType());
 }
 
 

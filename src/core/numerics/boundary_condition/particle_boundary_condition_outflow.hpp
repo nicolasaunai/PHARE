@@ -1,5 +1,5 @@
-#ifndef PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_PARTICLE_BOUNDARY_CONDITION_OPEN_HPP
-#define PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_PARTICLE_BOUNDARY_CONDITION_OPEN_HPP
+#ifndef PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_PARTICLE_BOUNDARY_CONDITION_OUTFLOW_HPP
+#define PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_PARTICLE_BOUNDARY_CONDITION_OUTFLOW_HPP
 
 #include "core/boundary/boundary_defs.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
@@ -7,7 +7,7 @@
 namespace PHARE::core
 {
 /**
- * @brief Particle boundary condition for an open (outflow) boundary.
+ * @brief Particle boundary condition for an outflow boundary (hybrid side of the "open" type).
  *
  * Particles that leave the domain through the boundary are kept in the ghost cells beyond it, and
  * deposited there, until they leave the ghost layer.
@@ -15,14 +15,14 @@ namespace PHARE::core
  * Physics not implemented yet: the moments are chosen, the work is not written.
  */
 template<typename ParticleArrayT, typename FieldT, typename GridLayoutT>
-class ParticleBoundaryConditionOpen
+class ParticleBoundaryConditionOutflow
     : public IParticleBoundaryCondition<ParticleArrayT, FieldT, GridLayoutT>
 {
 public:
     using Super     = IParticleBoundaryCondition<ParticleArrayT, FieldT, GridLayoutT>;
     using data_type = Super::data_type;
 
-    /** @brief Open acts at PredictedMoments, Moments and Leavers. */
+    /** @brief Outflow acts at PredictedMoments, Moments and Leavers. */
     bool actsAt(ParticleBoundaryStage const stage) const override
     {
         return stage == ParticleBoundaryStage::PredictedMoments
@@ -31,7 +31,7 @@ public:
 
     ParticleBoundaryConditionType getType() const override
     {
-        return ParticleBoundaryConditionType::Open;
+        return ParticleBoundaryConditionType::Outflow;
     }
 
     void apply(ParticleBoundaryStage const stage, data_type& data,
@@ -73,4 +73,4 @@ public:
 };
 } // namespace PHARE::core
 
-#endif // PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_PARTICLE_BOUNDARY_CONDITION_OPEN_HPP
+#endif // PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_PARTICLE_BOUNDARY_CONDITION_OUTFLOW_HPP

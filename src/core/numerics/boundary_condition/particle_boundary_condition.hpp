@@ -23,7 +23,7 @@ namespace PHARE::core
 enum class ParticleBoundaryConditionType : int {
     None,
     Reflective,
-    Open,
+    Outflow,
     Inflow,
 };
 
@@ -53,7 +53,7 @@ enum class ParticleBoundaryConditionType : int {
  *
  * What each condition does:
  *
- *                     Inflow                  Open                    Reflective
+ *                     Inflow                  Outflow                 Reflective
  *     Init            draw the stock          -                       -
  *     PredictedRefill draw a temp stock at    -                       -
  *                     the new time
@@ -66,7 +66,7 @@ enum class ParticleBoundaryConditionType : int {
  *
  * The "stock" is the set of particles kept in the ghost cells beyond the face. The "strays" are
  * stock particles that the real push took into a neighbour's cells (see strayBoxes): a copy for
- * inflow (the neighbour drew the same particle), the only one for open (a leaver).
+ * inflow (the neighbour drew the same particle), the only one for outflow (a leaver).
  */
 enum class ParticleBoundaryStage : int {
     Init,
