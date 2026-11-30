@@ -168,7 +168,8 @@ private:
                     amr::to_string(patch->getGlobalId()),
                     Boxing_t{amr::layoutFromPatch<GridLayout>(*patch),
                              amr::makeNonLevelGhostBoxFor<GridLayout>(*patch, neighbors),
-                             amr::makeNonOwnedBoxesFor<GridLayout::dimension>(*patch, neighbors)});
+                             amr::makeNonOwnedBoxesFor<GridLayout::dimension>(*patch, neighbors),
+                             level->getLevelNumber() == 0});
                 !suc)
                 throw std::runtime_error("boxing map insertion failure");
     }

@@ -268,7 +268,7 @@ struct Patch
         , chargeFlux{"chargeFlux", layout, HybridQuantity::Vector::V}
         , M{"momentumTensor", layout, HybridQuantity::Tensor::M}
         , ions{dict["ions"]}
-        , boxing{layout, nonLevelGhostBoxes(box, neighbours), {}}
+        , boxing{layout, nonLevelGhostBoxes(box, neighbours), {}, true} // root level
     {
         E.set_on(em.E);
         B.set_on(em.B);

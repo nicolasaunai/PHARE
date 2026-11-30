@@ -162,7 +162,7 @@ struct Patch
         , levelGhostNew{grow(patchBox, mapMargin)}
         , pack{"protons", &domain, &patchGhost, &levelGhost, &levelGhostOld, &levelGhostNew}
         // no neighbour: nonLevelGhostBox is the patch itself
-        , boxing{layout, {patchBox}, {}}
+        , boxing{layout, {patchBox}, {}, true} // root level: levelGhost is the stock
     {
         E.set_on(em.E);
         B.set_on(em.B);
