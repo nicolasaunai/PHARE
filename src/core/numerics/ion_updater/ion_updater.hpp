@@ -170,8 +170,8 @@ struct UpdaterSelectionBoxing
     // are excluded: a level ghost particle entering one is that neighbour's (it holds its own
     // copy, split from the same coarse particle).
     // Root level: the ghost cells outside the domain, so a stock particle entering a same-level
-    // neighbour's cells (a "stray") is kept. Not every stock has a copy on the neighbour (an
-    // open face's leaver, a Daughton draw): the face condition decides at the Leavers moment
+    // neighbour's cells (a "stray") is kept. Not every stock has a copy on the neighbour (a
+    // Daughton draw): the face condition decides at the Leavers moment
     // whether to erase the stray (inflow: the neighbour drew the same particle) or to hand it
     // to the neighbour.
     Selector_t const inLevelGhostLayer

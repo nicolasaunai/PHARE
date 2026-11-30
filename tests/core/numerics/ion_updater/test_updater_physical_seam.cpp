@@ -15,8 +15,8 @@
 //
 // After the real push the updater keeps, in levelGhostParticles, a stock particle that landed in a
 // neighbour's cells (a "stray", see strayBoxes). At the Leavers moment the inflow rule erases its
-// strays (the neighbour has the same particle) and the outflow rule hands them to the neighbour
-// through patchGhostParticles (it holds the only copy).
+// strays (the neighbour has the same particle). An outflow face keeps no stock: the last test
+// checks that a domain particle crossing it near the seam is erased, by both patches.
 //
 // The test pushes with the real IonUpdater (E = B = 0, straight lines), calls the rules at the
 // Leavers moment as SolverPPC does, and stands in for the SAMRAI particle exchange: what a patch
@@ -294,27 +294,31 @@ TEST(StockParticleNearASeam, turnsBackIntoThePatchItCameFromAndIsCountedOnce)
 }
 
 
-// Outflow face: the stock is made of leavers, held by one patch only. A leaver drawn back across the
-// face into the neighbour's cells must reach the neighbour, once.
-TEST(StockParticleNearASeam, outflowLeaverEnteringTheNeighbourIsHandedToIt)
+// Outflow face: a domain particle of P crosses the face near the seam and lands in the ghost
+// cell in front of Q, [-1, 5]. That cell is in P's ghost box but beyond the physical face, so it
+// is not in P's non-level-ghost box: the updater erases it, does not send it, and Q never gets
+// it. Nothing is kept beyond the face, and the Outflow condition is never called.
+TEST(StockParticleNearASeam, outflowLeaverIsErasedAndReachesNobody)
 {
     Patch P{boxP, boxQ};
     Patch Q{boxQ, boxP};
 
-    // a leaver in P's stock, in front of P, moving back in and up: (0.3, 5.3), Q's cell [0, 5]
-    P.levelGhost.push_back(Particle_t{tracked, {-1, 4}, {0.8, 0.8}, {v, v, 0.}});
+    // (0.3, 4.8) + (-0.5, 0.5) = (-0.2, 5.3): cell [-1, 5]
+    P.domain.push_back(Particle_t{tracked, {0, 4}, {0.3, 0.8}, {-v, v, 0.}});
 
     P.push();
     Q.push();
-    EXPECT_EQ(1u, countTracked(P.levelGhost)); // the updater kept it: a stray
 
-    Outflow_t outflow;
-    P.leavers(outflow);
-    Q.leavers(outflow);
+    EXPECT_EQ(0u, countTracked(P.domain));
+    EXPECT_EQ(0u, countTracked(P.patchGhost)); // not sent to Q, not deposited
+    EXPECT_EQ(0u, countTracked(P.levelGhost)); // not kept as stock
+    EXPECT_EQ(0u, countTracked(Q.domain) + countTracked(Q.patchGhost) + countTracked(Q.levelGhost));
+    EXPECT_EQ(0u, exchanged(P, boxQ) + exchanged(Q, boxP));
 
-    EXPECT_EQ(0u, countTracked(P.levelGhost));
-    EXPECT_EQ(1u, exchanged(P, boxQ)); // the exchange gives it to Q
-    EXPECT_EQ(0u, countTracked(P.domain) + countTracked(Q.domain) + exchanged(Q, boxP));
+    Outflow_t const outflow;
+    for (auto const stage : {Stage::Init, Stage::PredictedRefill, Stage::PredictedMoments,
+                             Stage::Refill, Stage::Moments, Stage::Leavers})
+        EXPECT_FALSE(outflow.actsAt(stage));
 }
 
 

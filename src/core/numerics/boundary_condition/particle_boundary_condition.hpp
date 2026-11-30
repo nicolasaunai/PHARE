@@ -57,16 +57,16 @@ enum class ParticleBoundaryConditionType : int {
  *     Init            draw the stock          -                       -
  *     PredictedRefill draw a temp stock at    -                       -
  *                     the new time
- *     PredictedMoments deposit the temp stock (to decide)             make rho and F symmetric
+ *     PredictedMoments deposit the temp stock -                       make rho and F symmetric
  *     Refill          redraw the stock (from  -                       -
  *                     the temp stock)
- *     Moments         deposit the stock       deposit the stock       make rho and F symmetric
- *     Leavers         erase the strays        move leavers to stock   mirror leavers, give them back
- *                                             strays → patch ghosts
+ *     Moments         deposit the stock       -                       make rho and F symmetric
+ *     Leavers         erase the strays        -                       mirror leavers, give them back
  *
  * The "stock" is the set of particles kept in the ghost cells beyond the face. The "strays" are
- * stock particles that the real push took into a neighbour's cells (see strayBoxes): a copy for
- * inflow (the neighbour drew the same particle), the only one for outflow (a leaver).
+ * stock particles that the real push took into a neighbour's cells (see strayBoxes): for inflow,
+ * a copy (the neighbour drew the same particle). Outflow keeps no stock and never acts: the
+ * updater erases the particles that cross the face.
  */
 enum class ParticleBoundaryStage : int {
     Init,
@@ -240,7 +240,7 @@ struct ParticleBoundaryData
 /**
  * @brief Interface of the particle boundary conditions.
  *
- * A concrete condition (inflow, open, ...) says at which moments of the step it acts (actsAt)
+ * A concrete condition (inflow, outflow, ...) says at which moments of the step it acts (actsAt)
  * and what it does then (apply). apply is only called at the moments where actsAt is true.
  *
  * @tparam ParticleArrayT The type of the particle array.

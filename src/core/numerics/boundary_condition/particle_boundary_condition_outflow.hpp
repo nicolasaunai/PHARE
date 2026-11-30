@@ -7,12 +7,22 @@
 namespace PHARE::core
 {
 /**
- * @brief Particle boundary condition for an outflow boundary (hybrid side of the "open" type).
+ * @brief Particle boundary condition for an outflow boundary (hybrid side of the "open" type):
+ * particles leave, nothing comes back.
  *
- * Particles that leave the domain through the boundary are kept in the ghost cells beyond it, and
- * deposited there, until they leave the ghost layer.
+ * The condition itself never acts. The ion updater already does the work at the real push: a
+ * domain particle that crosses the face lands in a ghost cell beyond it, which is not in the
+ * non-level-ghost box (nothing beyond a physical face is), so it is erased with the other
+ * particles that left the domain, and it is not deposited. Nothing is kept beyond the face: the
+ * stock (levelGhostParticles) stays empty, so there is nothing to deposit, refill or hand over.
  *
- * Physics not implemented yet: the moments are chosen, the work is not written.
+ *              ghost │ domain
+ *                    │
+ *        erased  x <─┼── o     real push: the updater drops it (IonUpdater::updateAndDepositAll_)
+ *                    │
+ *
+ * Not done here (field side and moments, not decided): the face node gets only the inside half
+ * of n and F, and no resistive layer damps the waves near the face.
  */
 template<typename ParticleArrayT, typename FieldT, typename GridLayoutT>
 class ParticleBoundaryConditionOutflow
@@ -22,55 +32,22 @@ public:
     using Super     = IParticleBoundaryCondition<ParticleArrayT, FieldT, GridLayoutT>;
     using data_type = Super::data_type;
 
-    /** @brief Outflow acts at PredictedMoments, Moments and Leavers. */
-    bool actsAt(ParticleBoundaryStage const stage) const override
-    {
-        return stage == ParticleBoundaryStage::PredictedMoments
-               or stage == ParticleBoundaryStage::Moments or stage == ParticleBoundaryStage::Leavers;
-    }
+    /** @brief Never acts: the ion updater erases the leavers. */
+    bool actsAt(ParticleBoundaryStage const /*stage*/) const override { return false; }
 
     ParticleBoundaryConditionType getType() const override
     {
         return ParticleBoundaryConditionType::Outflow;
     }
 
-    void apply(ParticleBoundaryStage const stage, data_type& data,
-               BoundaryLocation const /*location*/, Box<int, Super::dimension> const& ghostBox,
-               GridLayoutT const& gridLayout, double const /*time*/) override
+    void apply(ParticleBoundaryStage const /*stage*/, data_type& /*data*/,
+               BoundaryLocation const /*location*/,
+               Box<int, Super::dimension> const& /*ghostBox*/, GridLayoutT const& /*gridLayout*/,
+               double const /*time*/) override
     {
-        switch (stage)
-        {
-            case ParticleBoundaryStage::PredictedMoments:
-                // TODO: what to deposit after the push of copies is not decided yet: the real
-                // stock has not moved, and the leavers of the copies were dropped. See the note
-                // "Issues for later - Hybrid BC", "Open BC: what to deposit during domain_only".
-                break;
-            case ParticleBoundaryStage::Moments:
-                // TODO: deposit the stock (the particles that left in earlier steps).
-                break;
-            case ParticleBoundaryStage::Leavers:
-            {
-                // strays: stock particles the real push took into a neighbour's cells. This
-                // patch holds the only copy (a leaver is not drawn), so it is handed to the
-                // neighbour: the particle exchange sends the patch ghosts in a neighbour's cells
-                // to that neighbour's domain (ParticlesData::copy_from_ghost).
-                auto& stock = data.levelGhostParticles;
-                for (auto const& strays : strayBoxes(ghostBox, gridLayout.AMRBox()))
-                {
-                    stock.export_particles(strays, data.patchGhostParticles);
-                    stock.erase_in(strays);
-                }
-                // TODO: move the particles that just left through the face from
-                // patchGhostParticles to levelGhostParticles (the stock). The strays above are
-                // in the neighbour's cells, not beyond the face, so they are not taken back.
-                break;
-            }
-            case ParticleBoundaryStage::Init:
-            case ParticleBoundaryStage::PredictedRefill:
-            case ParticleBoundaryStage::Refill: break; // open does not act then
-        }
     }
 };
+
 } // namespace PHARE::core
 
 #endif // PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_PARTICLE_BOUNDARY_CONDITION_OUTFLOW_HPP
