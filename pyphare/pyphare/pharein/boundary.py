@@ -48,9 +48,79 @@ class NoneBoundary(Boundary):
     type = "none"
 
 
+_DAMPING_LAYER_KEYS = ("thickness", "eta_max", "nu_max")
+
+
+def normalize_damping_layer(location, layer):
+    """The 'damping_layer' of a face (hybrid only), near which Ohm's law damps the waves:
+
+        {"thickness": cells, "eta_max": resistivity, "nu_max": hyper-resistivity}
+
+    'thickness' is a whole number of level-0 cells (>= 1). 'eta_max' and 'nu_max' are added to
+    the resistivity and the hyper-resistivity at the face, with the ramp max * (1 - d/L)^2 (d the
+    distance to the face, L the thickness): 0 at the inner edge, the max at the face. Each
+    defaults to 0, at least one must be > 0. Returns a dict with the three keys."""
+    if not isinstance(layer, dict):
+        raise TypeError(
+            f"'damping_layer' at '{location}' must be a dict with keys {_DAMPING_LAYER_KEYS}, "
+            f"got {layer!r}"
+        )
+    unexpected = [key for key in layer if key not in _DAMPING_LAYER_KEYS]
+    if unexpected:
+        raise ValueError(
+            f"'damping_layer' at '{location}' does not take {unexpected}; "
+            f"expected keys: {_DAMPING_LAYER_KEYS}"
+        )
+    if "thickness" not in layer:
+        raise KeyError(
+            f"'damping_layer' at '{location}' requires 'thickness' (in cells)"
+        )
+    thickness = layer["thickness"]
+    if (
+        isinstance(thickness, bool)
+        or not isinstance(thickness, numbers.Integral)
+        or thickness < 1
+    ):
+        raise ValueError(
+            f"'thickness' of the damping layer at '{location}' must be a whole number of "
+            f"cells >= 1, got {thickness!r}"
+        )
+    out = {"thickness": int(thickness)}
+    for key in ("eta_max", "nu_max"):
+        val = layer.get(key, 0.0)
+        if (
+            isinstance(val, bool)
+            or not isinstance(val, numbers.Real)
+            or not math.isfinite(val)
+            or val < 0
+        ):
+            raise ValueError(
+                f"'{key}' of the damping layer at '{location}' must be a finite number >= 0, "
+                f"got {val!r}"
+            )
+        out[key] = float(val)
+    if out["eta_max"] == 0.0 and out["nu_max"] == 0.0:
+        raise ValueError(
+            f"the damping layer at '{location}' damps nothing: give 'eta_max' and/or 'nu_max' > 0"
+        )
+    return out
+
+
 @dataclass
 class OpenBoundary(Boundary):
+    """Open face. MHD: zero-gradient. Hybrid: outflow (particles leave, nothing comes back),
+    with an optional damping layer (see normalize_damping_layer). The layer is taken by hybrid
+    open faces only (and later daughton-open); inflow and reflective faces refuse the key, and
+    in a mixed hybrid/MHD run the MHD levels ignore it."""
+
     type = "open"
+    damping_layer: object = None
+    location: InitVar[str] = None
+    ndim: InitVar[int] = None
+
+    def __post_init__(self, location, ndim):
+        if self.damping_layer is not None:
+            self.damping_layer = normalize_damping_layer(location, self.damping_layer)
 
 
 @dataclass
@@ -451,6 +521,14 @@ def resolve_boundaries(ndim, **kwargs):
         else:
             resolved[location] = ctor(**params)
 
+        # the damping layer acts in the hybrid Ohm's law only
+        if getattr(resolved[location], "damping_layer", None) is not None:
+            if "HybridModel" not in model_options:
+                raise ValueError(
+                    f"'damping_layer' at '{location}' is only supported by the HybridModel; "
+                    f"got model_options={model_options}"
+                )
+
     return periodicities, resolved
 
 
@@ -520,3 +598,90 @@ def _add_inflow_vector(dp, bc_path, key, vec):
     """Serialise a prescribed inflow 3-vector, one double per component."""
     for axis, c in zip("xyz", list(vec), strict=True):
         dp.add_double(f"{bc_path}/{key}/{axis}", c)
+
+
+def damping_layers(sim):
+    """The damping layers of the faces, as Ohm reads them: per layer the direction (0, 1, 2),
+    the side, the position of the face, the thickness (lengths: the AMR index 0 of the domain is
+    at 0, as in GridLayout::fieldNodeCoordinates), eta_max, nu_max."""
+    layers = []
+    for location, bc in (sim.domain_boundaries or {}).items():
+        layer = getattr(bc, "damping_layer", None)
+        if layer is None:
+            continue
+        d = _BOUNDARY_NORMAL_INDEX[location[0]]
+        if layer["thickness"] > sim.cells[d]:
+            raise ValueError(
+                f"the damping layer at '{location}' is {layer['thickness']} cells thick, but "
+                f"the domain has only {sim.cells[d]} cells along {location[0]}"
+            )
+        lower = location.endswith("lower")
+        layers.append(
+            {
+                "direction": d,
+                "lower": lower,
+                "face": 0.0 if lower else sim.cells[d] * sim.dl[d],
+                "thickness": layer["thickness"] * sim.dl[d],
+                "eta_max": layer["eta_max"],
+                "nu_max": layer["nu_max"],
+            }
+        )
+    return layers
+
+
+def warn_if_damping_layer_unstable(
+    boundaries, time_step, dl, eta, nu, eta_limit=0.003, nu_limit=2.0
+):
+    """Warn when η or ν at a face with a damping layer (background + layer maximum) may make the
+    run unstable on level 0.
+
+    η: measured limit, not the diffusion estimate. A uniform η blew up a 2D periodic box (dx 0.2,
+    flow along B, ppc 100) at η dt/dx² = 0.0063 and was stable at 0.0031 (kaa, 2026-11-30), 40
+    times below the explicit diffusion limit: warn above
+
+        η dt / min(dx)²  >  0.003       (one 2D data set: a rough bound)
+
+    ν: explicit hyper-diffusion estimate for a forward-Euler-like step, only a necessary
+    condition (PHARE's predictor-corrector is not forward Euler; stable at 1.6 and 2 on kaa):
+
+        ν dt (Σ 4/dx²)²  >  2
+
+    Each finer level halves dx and dt: η gets 2 times closer to its limit, ν 8 times (4 times less
+    in hyper_mode "spatial", which divides ν by 4 per level). Returns True if it warned."""
+    import warnings
+
+    if time_step is None:
+        return False
+    k2 = sum(4.0 / d**2 for d in dl)
+    warned = False
+    for location, bc in (boundaries or {}).items():
+        layer = getattr(bc, "damping_layer", None)
+        if layer is None:
+            continue
+        eta_face = eta + layer["eta_max"]
+        nu_face = nu + layer["nu_max"]
+        for name, value, number, limit, what in (
+            (
+                "η",
+                eta_face,
+                eta_face * time_step / min(dl) ** 2,
+                eta_limit,
+                "η dt/dx² above the measured limit",
+            ),
+            (
+                "ν",
+                nu_face,
+                nu_face * time_step * k2 * k2,
+                nu_limit,
+                "ν dt (Σ4/dx²)² above the explicit hyper-diffusion estimate",
+            ),
+        ):
+            if number > limit:
+                warnings.warn(
+                    f"damping layer at '{location}': {name} = {value:g} at the face gives "
+                    f"{what}: {number:.2g} > {limit:g} (dt = {time_step:g}, dl = {list(dl)}). "
+                    f"The run may blow up: lower the maximum, or dt",
+                    stacklevel=2,
+                )
+                warned = True
+    return warned
