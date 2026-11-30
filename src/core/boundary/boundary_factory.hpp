@@ -188,7 +188,7 @@ private:
             // just inside. The ion moments are not read in the physical ghost cells.
             register_hybrid_fields_<FieldBoundaryConditionType::DivergenceFreeTransverseNeumann,
                                     FieldBoundaryConditionType::Neumann>(boundary, quantities);
-            register_particles_<ParticleBoundaryConditionType::Open>(boundary, quantities);
+            register_particles_<ParticleBoundaryConditionType::Outflow>(boundary, quantities);
         }
         else if constexpr (!IsMHDQuantity<physical_quantity_type>)
             throw std::runtime_error(
@@ -332,7 +332,7 @@ private:
      *  Particles, population by population:
      *
      *      listed in data["populations"]   ->  Inflow, with its own density, velocity, vth
-     *      not listed                      ->  Open: its particles leave freely
+     *      not listed                      ->  Outflow: its particles leave freely
      *
      *  The wind is usually made of a few populations only (protons, alphas). The others must
      *  not be drawn at this face, but their particles may still leave through it.
@@ -406,7 +406,7 @@ private:
     }
 
     /** @brief Particle conditions of a hybrid inflow face: Inflow for the populations of the
-     *  wind, Open for the others. See register_super_magnetofast_hybrid_inflow_conditions_. */
+     *  wind, Outflow for the others. See register_super_magnetofast_hybrid_inflow_conditions_. */
     static void register_hybrid_inflow_particles_(boundary_ptr_type& boundary,
                                                   initializer::PHAREDict const& windPopulations,
                                                   _model_menu_type const& quantities)
@@ -430,7 +430,7 @@ private:
                 }
                 else
                     boundary->template registerParticleCondition<
-                        ParticleBoundaryConditionType::Open>(pop.name);
+                        ParticleBoundaryConditionType::Outflow>(pop.name);
             }
         }
     }

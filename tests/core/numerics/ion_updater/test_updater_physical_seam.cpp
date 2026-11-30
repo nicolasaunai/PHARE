@@ -15,7 +15,7 @@
 //
 // After the real push the updater keeps, in levelGhostParticles, a stock particle that landed in a
 // neighbour's cells (a "stray", see strayBoxes). At the Leavers moment the inflow rule erases its
-// strays (the neighbour has the same particle) and the open rule hands them to the neighbour
+// strays (the neighbour has the same particle) and the outflow rule hands them to the neighbour
 // through patchGhostParticles (it holds the only copy).
 //
 // The test pushes with the real IonUpdater (E = B = 0, straight lines), calls the rules at the
@@ -28,7 +28,7 @@
 
 #include "core/data/ions/ion_population/particle_pack.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition_inflow.hpp"
-#include "core/numerics/boundary_condition/particle_boundary_condition_open.hpp"
+#include "core/numerics/boundary_condition/particle_boundary_condition_outflow.hpp"
 #include "core/numerics/ion_updater/ion_updater.hpp"
 #include "core/utilities/box/box.hpp"
 
@@ -62,7 +62,7 @@ using Box_t         = Box<int, dim>;
 using Particle_t    = ParticleArray::value_type;
 using Field_t       = Grid::field_type;
 using Inflow_t      = ParticleBoundaryConditionInflow<ParticleArray, Field_t, GridLayout>;
-using Open_t        = ParticleBoundaryConditionOpen<ParticleArray, Field_t, GridLayout>;
+using Outflow_t     = ParticleBoundaryConditionOutflow<ParticleArray, Field_t, GridLayout>;
 using Stage         = ParticleBoundaryStage;
 
 constexpr double dx = 0.1;
@@ -294,9 +294,9 @@ TEST(StockParticleNearASeam, turnsBackIntoThePatchItCameFromAndIsCountedOnce)
 }
 
 
-// Open face: the stock is made of leavers, held by one patch only. A leaver drawn back across the
+// Outflow face: the stock is made of leavers, held by one patch only. A leaver drawn back across the
 // face into the neighbour's cells must reach the neighbour, once.
-TEST(StockParticleNearASeam, openLeaverEnteringTheNeighbourIsHandedToIt)
+TEST(StockParticleNearASeam, outflowLeaverEnteringTheNeighbourIsHandedToIt)
 {
     Patch P{boxP, boxQ};
     Patch Q{boxQ, boxP};
@@ -308,9 +308,9 @@ TEST(StockParticleNearASeam, openLeaverEnteringTheNeighbourIsHandedToIt)
     Q.push();
     EXPECT_EQ(1u, countTracked(P.levelGhost)); // the updater kept it: a stray
 
-    Open_t open;
-    P.leavers(open);
-    Q.leavers(open);
+    Outflow_t outflow;
+    P.leavers(outflow);
+    Q.leavers(outflow);
 
     EXPECT_EQ(0u, countTracked(P.levelGhost));
     EXPECT_EQ(1u, exchanged(P, boxQ)); // the exchange gives it to Q
