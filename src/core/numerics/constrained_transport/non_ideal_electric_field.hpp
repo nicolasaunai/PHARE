@@ -41,16 +41,15 @@ private:
 
 
 template<typename GridLayout>
-class NonIdealElectricField : public NonIdealInfo
+class NonIdealElectricField : NonIdealInfo // private: the kernel uses its settings, it is not one
 {
-    using Super                     = NonIdealInfo;
     constexpr static auto dimension = GridLayout::dimension;
 
 public:
-    using Info_t = Super;
+    using Info_t = NonIdealInfo;
 
     NonIdealElectricField(NonIdealInfo const& info, GridLayout const& layout)
-        : Super{info}
+        : NonIdealInfo{info}
         , layout_{layout}
     {
     }
@@ -69,13 +68,13 @@ public:
 
             layout_.evalOnBox(Ec, [&](auto&... args) { Ec(args...) = 0.; });
 
-            if (isResistive())
+            if (isResistive)
                 layout_.evalOnBox(Ec, [&](auto&... args) {
                     MeshIndex<dimension> idx{args...};
                     Ec(idx) += eta * Jc(idx);
                 });
 
-            if (isHyperResistive())
+            if (isHyperResistive)
             {
                 if (hyper_mode == HyperMode::constant)
                     hyper_loop_<component, HyperMode::constant>(Ec, Jc, B, rho);
@@ -83,7 +82,7 @@ public:
                     hyper_loop_<component, HyperMode::spatial>(Ec, Jc, B, rho);
             }
 
-            if (isHall())
+            if (isHall)
                 layout_.evalOnBox(Ec, [&](auto&... args) {
                     MeshIndex<dimension> idx{args...};
                     Ec(idx) += hall_<component>(J, B, rho, idx);
