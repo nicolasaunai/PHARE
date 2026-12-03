@@ -16,8 +16,7 @@ using namespace PHARE::core;
 template<typename T>
 bool keeps_free_buffers()
 {
-    return std::ranges::any_of(detail::scratch_pool<T>,
-                               [](auto const& buffer) { return !buffer.held && buffer.data; });
+    return !detail::free_scratch<T>.empty();
 }
 
 
@@ -220,7 +219,7 @@ TEST(Scratch, eachThreadHasItsOwnPool)
     bool otherPoolStartsEmpty = false;
     double* otherData         = nullptr;
     std::thread{[&] {
-        otherPoolStartsEmpty = detail::scratch_pool<double>.empty();
+        otherPoolStartsEmpty = detail::free_scratch<double>.empty();
         Scratch<double> other{30};
         otherData = other.data();
     }}.join();

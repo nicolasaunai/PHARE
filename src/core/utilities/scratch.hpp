@@ -3,86 +3,92 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <iterator>
-#include <memory>
+#include <new>
 #include <span>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace PHARE::core
 {
 namespace detail
 {
+    // this thread's free buffers of T; a borrowed buffer lives in its Scratch handle, not here
     template<typename T>
-    struct ScratchBuffer
-    {
-        std::unique_ptr<T[]> data;
-        std::size_t capacity = 0;
-        bool held            = false;
-    };
-
-    template<typename T>
-    inline thread_local std::vector<ScratchBuffer<T>> scratch_pool;
+    inline thread_local std::vector<std::vector<T>> free_scratch;
 } // namespace detail
 
 
-// A temporary array, rather than static vectors per class or function: size values of T of
-// unspecified content, taken from this thread's pool of T buffers and given back by the
-// destructor. It takes the first free buffer big enough, otherwise grows the first free one. Nested
-// handles get distinct buffers. A pool buffer only grows, clean_scratch<T>() frees those not held.
+// A temporary array of size values of T of unspecified content, borrowed from this thread's free
+// buffers and given back by the destructor: a free buffer big enough is reused without allocating,
+// otherwise a new one is made. A buffer only grows, clean_scratch<T>() frees the free ones.
 template<typename T>
 class Scratch
 {
+    static_assert(!std::is_same_v<T, bool>, "std::vector<bool> has no data(): use char");
+
 public:
     explicit Scratch(std::size_t const size)
-        : size_{size}
+        : buffer_{take_(size)}
+        , size_{size}
     {
-        auto& pool = detail::scratch_pool<T>;
-
-        auto it = std::ranges::find_if(pool, [size](auto const& buffer) {
-            return !buffer.held && buffer.data && buffer.capacity >= size;
-        });
-        if (it == pool.end())
-            it = std::ranges::find(pool, false, &detail::ScratchBuffer<T>::held);
-        if (it == pool.end())
-            it = pool.emplace(it);
-
-        if (!it->data || it->capacity < size)
-        {
-            it->data.reset();
-            it->data     = std::make_unique_for_overwrite<T[]>(size);
-            it->capacity = size;
-        }
-
-        it->held = true;
-        data_    = it->data.get();
-        slot_    = static_cast<std::size_t>(std::distance(pool.begin(), it));
     }
 
-    ~Scratch() { detail::scratch_pool<T>[slot_].held = false; }
+    ~Scratch()
+    {
+        try
+        {
+            detail::free_scratch<T>.push_back(std::move(buffer_));
+        }
+        catch (std::bad_alloc const&)
+        {
+            // the free list could not grow; the buffer is freed instead of kept
+        }
+    }
 
     Scratch(Scratch const&)            = delete;
     Scratch& operator=(Scratch const&) = delete;
 
-    T* data() { return data_; }
+    T* data() { return buffer_.data(); }
     std::size_t size() const { return size_; }
-    std::span<T> span() { return {data_, size_}; }
+    std::span<T> span() { return {buffer_.data(), size_}; }
 
 private:
-    T* data_;
+    // a free buffer whose size() >= size is reused as is (no allocation, no writes); otherwise one
+    // free buffer (if any) is dropped, so the list does not fill with small ones, and a new
+    // std::vector<T>(size) is made.
+    static std::vector<T> take_(std::size_t size);
+
+    std::vector<T> buffer_; // size() never shrinks: the handle exposes size_ values of it
     std::size_t size_;
-    std::size_t slot_;
 };
+
+
+template<typename T>
+std::vector<T> Scratch<T>::take_(std::size_t size)
+{
+    auto& freeList = detail::free_scratch<T>;
+
+    auto it = std::ranges::find_if(freeList,
+                                   [size](auto const& buffer) { return buffer.size() >= size; });
+    if (it != freeList.end())
+    {
+        auto buffer = std::move(*it);
+        freeList.erase(it);
+        return buffer;
+    }
+
+    if (!freeList.empty())
+        freeList.erase(freeList.begin());
+
+    return std::vector<T>(size);
+}
 
 
 template<typename... Ts>
 void clean_scratch() noexcept
 {
-    auto const clean = []<typename T>() {
-        for (auto& buffer : detail::scratch_pool<T>)
-            if (!buffer.held)
-                buffer = detail::ScratchBuffer<T>{};
-    };
-    (clean.template operator()<Ts>(), ...);
+    (detail::free_scratch<Ts>.clear(), ...);
 }
 
 } // namespace PHARE::core
