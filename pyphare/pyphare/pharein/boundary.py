@@ -669,21 +669,63 @@ def _add_inflow_vector(dp, bc_path, key, vec):
         dp.add_double(f"{bc_path}/{key}/{axis}", c)
 
 
+def check_damping_layers(boundaries, cells):
+    """Refuse a damping layer thicker than the domain, and the layers of two opposite faces that
+    overlap (together thicker than the domain along their direction): no undamped region would be
+    left, almost surely a typo."""
+    thickness = {}
+    for location, bc in (boundaries or {}).items():
+        layer = getattr(bc, "damping_layer", None)
+        if layer is None:
+            continue
+        d = _BOUNDARY_NORMAL_INDEX[location[0]]
+        if layer["thickness"] > cells[d]:
+            raise ValueError(
+                f"the damping layer at '{location}' is {layer['thickness']} cells thick, but "
+                f"the domain has only {cells[d]} cells along {location[0]}"
+            )
+        thickness[location] = layer["thickness"]
+    for axis in "xyz":
+        lower, upper = thickness.get(f"{axis}lower"), thickness.get(f"{axis}upper")
+        d = _BOUNDARY_NORMAL_INDEX[axis]
+        if lower is not None and upper is not None and lower + upper > cells[d]:
+            raise ValueError(
+                f"the damping layers at '{axis}lower' ({lower} cells) and '{axis}upper' "
+                f"({upper} cells) overlap: the domain has only {cells[d]} cells along {axis}"
+            )
+
+
+def warn_if_outflow_with_refinement(boundaries, model_options, max_nbr_levels):
+    """Warn when a hybrid run has open (outflow) faces and more than one level: the outflow
+    completes the face nodes of the moments on level 0 only, so refined patches on the face keep
+    half-empty face nodes. Returns True if it warned."""
+    import warnings
+
+    if max_nbr_levels <= 1 or "HybridModel" not in model_options:
+        return False
+    faces = [loc for loc, bc in (boundaries or {}).items() if bc.type == OpenBoundary.type]
+    if not faces:
+        return False
+    warnings.warn(
+        f"open (outflow) faces {faces} with max_nbr_levels = {max_nbr_levels}: the hybrid "
+        f"outflow completes the moments at the face nodes on level 0 only; refined patches on "
+        f"these faces keep half-empty face nodes (n and the flux about halved at the face)",
+        stacklevel=2,
+    )
+    return True
+
+
 def damping_layers(sim):
     """The damping layers of the faces, as Ohm reads them: per layer the direction (0, 1, 2),
     the side, the position of the face, the thickness (lengths: the AMR index 0 of the domain is
     at 0, as in GridLayout::fieldNodeCoordinates), eta_max, nu_max."""
+    check_damping_layers(sim.domain_boundaries, sim.cells)
     layers = []
     for location, bc in (sim.domain_boundaries or {}).items():
         layer = getattr(bc, "damping_layer", None)
         if layer is None:
             continue
         d = _BOUNDARY_NORMAL_INDEX[location[0]]
-        if layer["thickness"] > sim.cells[d]:
-            raise ValueError(
-                f"the damping layer at '{location}' is {layer['thickness']} cells thick, but "
-                f"the domain has only {sim.cells[d]} cells along {location[0]}"
-            )
         lower = location.endswith("lower")
         layers.append(
             {
