@@ -656,6 +656,58 @@ class TestDampingLayer(unittest.TestCase):
         # η: 0.5 at dt 0.0001: 0.00125, fine
         self.assertFalse(warned({"thickness": 10, "eta_max": 0.5}, 0.0001, [0.2, 0.2]))
 
+    def _two_layers(self, lower_cells, upper_cells):
+        resolved = self._resolve({"thickness": upper_cells, "nu_max": 0.1})
+        resolved["xlower"] = boundary.OpenBoundary(
+            damping_layer={"thickness": lower_cells, "nu_max": 0.1}, location="xlower"
+        )
+        return resolved
+
+    def test_overlapping_layers_of_opposite_faces_rejected(self):
+        # 40 cells along x: 25 + 20 overlap
+        with self.assertRaisesRegex(ValueError, "'xlower'.*'xupper'.*overlap"):
+            boundary.check_damping_layers(self._two_layers(25, 20), (40, 32))
+
+    def test_layers_that_meet_or_leave_a_gap_accepted(self):
+        for lower_cells, upper_cells in ((20, 20), (10, 10)):
+            with self.subTest(lower=lower_cells, upper=upper_cells):
+                boundary.check_damping_layers(self._two_layers(lower_cells, upper_cells), (40, 32))
+
+
+class TestOutflowRefinementWarning(unittest.TestCase):
+    """Hybrid open faces complete the face nodes on level 0 only: warn with refinement."""
+
+    @staticmethod
+    def _warned(model_options, max_nbr_levels, types=("open", "open")):
+        resolved = boundary.resolve_boundaries(
+            2,
+            domain_boundaries={
+                "xlower": {"type": types[0]},
+                "xupper": {"type": types[1]},
+            },
+            model_options=model_options,
+        )[1]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = boundary.warn_if_outflow_with_refinement(
+                resolved, model_options, max_nbr_levels
+            )
+        if out:
+            message = " ".join(str(w.message) for w in caught)
+            for expected in ("xlower", "xupper", "level 0 only", "max_nbr_levels = 3"):
+                assert expected in message, (expected, message)
+        return out
+
+    def test_hybrid_open_faces_with_refinement_warn(self):
+        self.assertTrue(self._warned(["HybridModel"], 3))
+
+    def test_one_level_or_mhd_only_do_not_warn(self):
+        self.assertFalse(self._warned(["HybridModel"], 1))
+        self.assertFalse(self._warned(["MHDModel"], 3))
+
+    def test_no_open_face_does_not_warn(self):
+        self.assertFalse(self._warned(["HybridModel"], 3, types=("reflective", "reflective")))
+
 
 class TestMaskLayer(unittest.TestCase):
     """'mask_layer' of a hybrid inflow face: the tangential B - B0 is damped near the face."""

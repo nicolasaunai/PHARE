@@ -297,7 +297,7 @@ TEST(StockParticleNearASeam, turnsBackIntoThePatchItCameFromAndIsCountedOnce)
 // Outflow face: a domain particle of P crosses the face near the seam and lands in the ghost
 // cell in front of Q, [-1, 5]. That cell is in P's ghost box but beyond the physical face, so it
 // is not in P's non-level-ghost box: the updater erases it, does not send it, and Q never gets
-// it. Nothing is kept beyond the face, and the Outflow condition is never called.
+// it. Nothing is kept beyond the face, and the Outflow condition never acts on particles.
 TEST(StockParticleNearASeam, outflowLeaverIsErasedAndReachesNobody)
 {
     Patch P{boxP, boxQ};
@@ -315,9 +315,9 @@ TEST(StockParticleNearASeam, outflowLeaverIsErasedAndReachesNobody)
     EXPECT_EQ(0u, countTracked(Q.domain) + countTracked(Q.patchGhost) + countTracked(Q.levelGhost));
     EXPECT_EQ(0u, exchanged(P, boxQ) + exchanged(Q, boxP));
 
+    // it acts only on the moments (face nodes), never at the particle stages
     Outflow_t const outflow;
-    for (auto const stage : {Stage::Init, Stage::PredictedRefill, Stage::PredictedMoments,
-                             Stage::Refill, Stage::Moments, Stage::Leavers})
+    for (auto const stage : {Stage::Init, Stage::PredictedRefill, Stage::Refill, Stage::Leavers})
         EXPECT_FALSE(outflow.actsAt(stage));
 }
 
