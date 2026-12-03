@@ -21,7 +21,7 @@ namespace detail
 
 // A temporary array of size values of T of unspecified content, borrowed from this thread's free
 // buffers and given back by the destructor: a free buffer big enough is reused without allocating,
-// otherwise a new one is made. A buffer only grows, clean_scratch<T>() frees the free ones.
+// otherwise a new one is made. Buffers are never resized, clean_scratch<T>() frees the free ones.
 template<typename T>
 class Scratch
 {
@@ -42,7 +42,8 @@ public:
         }
         catch (std::bad_alloc const&)
         {
-            // the free list could not grow; the buffer is freed instead of kept
+            // a destructor must not throw: the buffer is freed instead of kept, which only costs a
+            // later allocation
         }
     }
 
@@ -59,7 +60,7 @@ private:
     // std::vector<T>(size) is made.
     static std::vector<T> take_(std::size_t size);
 
-    std::vector<T> buffer_; // size() never shrinks: the handle exposes size_ values of it
+    std::vector<T> buffer_; // may hold more than size_ values; the handle exposes the first size_
     std::size_t size_;
 };
 
@@ -69,16 +70,16 @@ std::vector<T> Scratch<T>::take_(std::size_t size)
 {
     auto& freeList = detail::free_scratch<T>;
 
-    auto it = std::ranges::find_if(freeList,
-                                   [size](auto const& buffer) { return buffer.size() >= size; });
-    if (it != freeList.end())
+    auto bigEnough = std::ranges::find_if(
+        freeList, [size](auto const& buffer) { return buffer.size() >= size; });
+    if (bigEnough != freeList.end())
     {
-        auto buffer = std::move(*it);
-        freeList.erase(it);
+        auto buffer = std::move(*bigEnough);
+        freeList.erase(bigEnough);
         return buffer;
     }
 
-    if (!freeList.empty())
+    if (!freeList.empty()) // too small for this request: dropped so misses do not lengthen the list
         freeList.erase(freeList.begin());
 
     return std::vector<T>(size);

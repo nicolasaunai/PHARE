@@ -96,14 +96,16 @@ TEST(Scratch, eachTypeHasItsOwnPool)
 }
 
 
-TEST(Scratch, takesAFreeBufferBigEnoughBeforeGrowingASmallerOne)
+TEST(Scratch, takesAFreeBufferBigEnoughBeforeMakingANewOne)
 {
     clean_scratch<double>();
 
     double* large = nullptr;
     {
-        Scratch<double> small{10};
+        // big is given back first and small last, so small comes first in the free list: taking
+        // the first free buffer would pick small
         Scratch<double> big{1000};
+        Scratch<double> small{10};
         large = big.data();
     }
 
@@ -114,7 +116,7 @@ TEST(Scratch, takesAFreeBufferBigEnoughBeforeGrowingASmallerOne)
 }
 
 
-TEST(Scratch, growsWhenTheFreeBufferIsTooSmall)
+TEST(Scratch, dropsAFreeBufferTooSmallAndMakesANewOne)
 {
     clean_scratch<double>();
     {
@@ -122,6 +124,7 @@ TEST(Scratch, growsWhenTheFreeBufferIsTooSmall)
     }
     Scratch<double> large{1000};
 
+    EXPECT_FALSE(keeps_free_buffers<double>());
     EXPECT_EQ(large.size(), 1000u);
     std::ranges::fill(large.span(), 3.);
     EXPECT_EQ(large.data()[999], 3.);
