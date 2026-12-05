@@ -16,7 +16,7 @@ using namespace PHARE::core;
 template<typename T>
 bool keeps_free_buffers()
 {
-    return !detail::free_scratch<T>.empty();
+    return Scratch<T>::pool_size() > 0;
 }
 
 
@@ -102,10 +102,8 @@ TEST(Scratch, takesAFreeBufferBigEnoughBeforeMakingANewOne)
 
     double* large = nullptr;
     {
-        // big is given back first and small last, so small comes first in the free list: taking
-        // the first free buffer would pick small
-        Scratch<double> big{1000};
         Scratch<double> small{10};
+        Scratch<double> big{1000};
         large = big.data();
     }
 
@@ -113,6 +111,79 @@ TEST(Scratch, takesAFreeBufferBigEnoughBeforeMakingANewOne)
 
     EXPECT_EQ(scratch.data(), large);
     EXPECT_EQ(scratch.size(), 500u);
+}
+
+
+TEST(Scratch, takesTheSmallestFreeBufferBigEnough)
+{
+    clean_scratch<double>();
+
+    double* smallest = nullptr;
+    {
+        Scratch<double> huge{2000};
+        Scratch<double> mid{100};
+        Scratch<double> big{1000};
+        smallest = mid.data();
+    }
+
+    Scratch<double> scratch{50};
+
+    EXPECT_EQ(scratch.data(), smallest);
+}
+
+
+TEST(Scratch, takesTheLastGivenBackAmongEqualFits)
+{
+    clean_scratch<double>();
+
+    double* last = nullptr;
+    {
+        Scratch<double> outer{100};
+        Scratch<double> inner{100};
+        last = outer.data();
+    }
+
+    Scratch<double> scratch{100};
+
+    EXPECT_EQ(scratch.data(), last);
+}
+
+
+TEST(Scratch, freeListHasRoomForEveryBorrowedBuffer)
+{
+    clean_scratch<double>();
+
+    std::size_t const nested = Scratch<double>::pool_capacity() + 16;
+    std::vector<std::unique_ptr<Scratch<double>>> held;
+    for (std::size_t i = 0; i < nested; ++i)
+    {
+        held.push_back(std::make_unique<Scratch<double>>(10 * (i + 1)));
+        EXPECT_GE(Scratch<double>::pool_capacity(), Scratch<double>::pool_size() + held.size());
+    }
+
+    auto const capacity = Scratch<double>::pool_capacity();
+    held.clear();
+    EXPECT_EQ(Scratch<double>::pool_size(), nested);
+    EXPECT_EQ(Scratch<double>::pool_capacity(), capacity);
+}
+
+
+TEST(Scratch, dropsTheSmallestFreeBufferOnAMiss)
+{
+    clean_scratch<double>();
+
+    double* kept = nullptr;
+    {
+        Scratch<double> small{10};
+        Scratch<double> mid{100};
+        kept = mid.data();
+    }
+
+    Scratch<double> large{1000};
+    EXPECT_EQ(Scratch<double>::pool_size(), 1u);
+
+    Scratch<double> scratch{50};
+    EXPECT_EQ(scratch.data(), kept);
 }
 
 
@@ -222,7 +293,7 @@ TEST(Scratch, eachThreadHasItsOwnPool)
     bool otherPoolStartsEmpty = false;
     double* otherData         = nullptr;
     std::thread{[&] {
-        otherPoolStartsEmpty = detail::free_scratch<double>.empty();
+        otherPoolStartsEmpty = Scratch<double>::pool_size() == 0;
         Scratch<double> other{30};
         otherData = other.data();
     }}.join();
