@@ -1,5 +1,5 @@
 from .dict_populator import DictPopulator
-from ..boundary import damping_layers
+from ..boundary import damping_layers, mask_layers
 
 
 def populateDict(sim):
@@ -16,6 +16,7 @@ def populateDict(sim):
     dp.add_double("simulation/algo/ohm/hyper_resistivity", sim.hyper_resistivity)
     dp.add_enum_int("simulation/algo/ohm/hyper_mode", "HyperMode", sim.hyper_mode)
     _populate_damping_layers(dp, sim)
+    _populate_mask_layers(dp, sim)
 
     _populate_populations(dp, sim)
     _populate_electromagnetic(dp, sim)
@@ -35,6 +36,23 @@ def _populate_damping_layers(dp, sim):
         dp.add_bool(f"{path}/{i}/lower", layer["lower"])
         for key in ("face", "thickness", "eta_max", "nu_max"):
             dp.add_double(f"{path}/{i}/{key}", layer[key])
+
+
+def _populate_mask_layers(dp, sim):
+    """Layers near the hybrid inflow faces where the solver masks the tangential B - B0
+    (see boundary.normalize_mask_layer). Nothing is written when no face asks for one."""
+    layers = mask_layers(sim)
+    if not layers:
+        return
+    path = "simulation/algo/mask_layers"
+    dp.add_size_t(f"{path}/count", len(layers))
+    for i, layer in enumerate(layers):
+        dp.add_int(f"{path}/{i}/direction", layer["direction"])
+        dp.add_bool(f"{path}/{i}/lower", layer["lower"])
+        for key in ("face", "thickness", "strength"):
+            dp.add_double(f"{path}/{i}/{key}", layer[key])
+        for axis, b in zip("xyz", layer["B0"], strict=True):
+            dp.add_double(f"{path}/{i}/B0/{axis}", b)
 
 
 def _populate_populations(dp, sim):
