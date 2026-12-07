@@ -4,6 +4,7 @@
 #include "phare_mpi.hpp" // IWYU pragma: keep
 #include "core/models/quantities/hybrid_quantities.hpp"
 #include "core/numerics/ohm/ohm.hpp"
+#include "core/numerics/mask_layer/mask_layer.hpp"
 #include "core/utilities/algorithm.hpp"
 #include "mpi/mpi_utils.hpp"
 #include "core/data/vecfield/vecfield.hpp"
@@ -65,6 +66,8 @@ private:
     std::unordered_map<std::size_t, double> oldTime_;
 
     core::OhmInfo ohm_info;
+    //! mask layers of the hybrid inflow faces (none: B is never masked)
+    core::MaskLayers maskLayers_;
     IonUpdater_t ionUpdater_;
 
 
@@ -78,6 +81,7 @@ public:
     explicit SolverPPC(PHARE::initializer::PHAREDict const& dict)
         : ISolver<AMR_Types>{"PPC"}
         , ohm_info{core::OhmInfo::FROM(dict["ohm"])}
+        , maskLayers_{core::MaskLayers::FROM(dict)}
         , ionUpdater_{dict["ion_updater"]}
 
     {
@@ -514,6 +518,14 @@ void SolverPPC<HybridModel, AMR_Types>::corrector_(level_t& level, HybridModel& 
         auto dt = newTime - currentTime;
         faraday(electromag.B, electromagAvg_.E, electromag.B, dt);
         setTime(model.state.electromag.B);
+    }
+    if (!maskLayers_.empty())
+    {
+        // once per step, on the final B (Li et al. 2022 mask at the last field substep)
+        PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.mask_layers");
+        auto& rm = *model.resourcesManager;
+        for (auto& patch : rm.enumerate(level, electromag.B))
+            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), electromag.B);
     }
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.faraday::schedules");

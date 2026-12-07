@@ -48,6 +48,7 @@ set( SOURCES_INC
      numerics/ampere/ampere.hpp
      numerics/faraday/faraday.hpp
      numerics/ohm/ohm.hpp
+     numerics/mask_layer/mask_layer.hpp
      numerics/moments/moments.hpp
      numerics/ion_updater/ion_updater.hpp
      models/physical_state.hpp

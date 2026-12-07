@@ -106,6 +106,59 @@ def normalize_damping_layer(location, layer):
     return out
 
 
+_MASK_LAYER_KEYS = ("thickness", "strength")
+
+
+def normalize_mask_layer(location, layer):
+    """The 'mask_layer' of a hybrid inflow face: B = B0 + B1, B0 the face's B. After each step,
+    in the layer, the tangential components of B1 are multiplied by
+
+        F = 1 - strength * (1 - d/L)^2        (d the distance to the face, L the thickness)
+
+    so the waves going back toward the face are eaten and the wind (B1 = 0) is left alone
+    (Li, Fu & Dorfman 2022, ApJ 924 33, doi 10.3847/1538-4357/ac32c0: strength 0.01, L 5 d_i).
+
+        {"thickness": cells, "strength": 0.01}
+
+    'thickness' is a whole number of level-0 cells (>= 1), 'strength' is in (0, 1], default 0.01.
+    Returns a dict with the two keys."""
+    if not isinstance(layer, dict):
+        raise TypeError(
+            f"'mask_layer' at '{location}' must be a dict with keys {_MASK_LAYER_KEYS}, "
+            f"got {layer!r}"
+        )
+    unexpected = [key for key in layer if key not in _MASK_LAYER_KEYS]
+    if unexpected:
+        raise ValueError(
+            f"'mask_layer' at '{location}' does not take {unexpected}; "
+            f"expected keys: {_MASK_LAYER_KEYS}"
+        )
+    if "thickness" not in layer:
+        raise KeyError(f"'mask_layer' at '{location}' requires 'thickness' (in cells)")
+    thickness = layer["thickness"]
+    if (
+        isinstance(thickness, bool)
+        or not isinstance(thickness, numbers.Integral)
+        or thickness < 1
+    ):
+        raise ValueError(
+            f"'thickness' of the mask layer at '{location}' must be a whole number of "
+            f"cells >= 1, got {thickness!r}"
+        )
+    strength = layer.get("strength", 0.01)
+    if (
+        isinstance(strength, bool)
+        or not isinstance(strength, numbers.Real)
+        or not math.isfinite(strength)
+        or not 0 < strength <= 1
+    ):
+        raise ValueError(
+            f"'strength' of the mask layer at '{location}' must be a number in (0, 1], "
+            f"got {strength!r}"
+        )
+    return {"thickness": int(thickness), "strength": float(strength)}
+
+
 @dataclass
 class OpenBoundary(Boundary):
     """Open face. MHD: zero-gradient. Hybrid: outflow (particles leave, nothing comes back),
@@ -374,6 +427,9 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
 
     Populations that are not listed do not enter: for them the face is open, their
     particles leave freely.
+
+    'mask_layer' (optional): a layer where the tangential part of B - B0 is damped, so the waves
+    going back toward the face fade out (see normalize_mask_layer).
     """
 
     type = "super-magnetofast-hybrid-inflow"
@@ -383,8 +439,11 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
     location: InitVar[str]
     ndim: InitVar[int]
     velocity: object = None  # optional: see the class docstring
+    mask_layer: object = None  # optional: see normalize_mask_layer
 
     def __post_init__(self, location, ndim):
+        if self.mask_layer is not None:
+            self.mask_layer = normalize_mask_layer(location, self.mask_layer)
         if self.velocity is not None:
             self.velocity = _normalize_inflow_velocity(
                 location, self.velocity, ndim, thermal_source=True
@@ -624,6 +683,35 @@ def damping_layers(sim):
                 "thickness": layer["thickness"] * sim.dl[d],
                 "eta_max": layer["eta_max"],
                 "nu_max": layer["nu_max"],
+            }
+        )
+    return layers
+
+
+def mask_layers(sim):
+    """The mask layers of the hybrid inflow faces, as the hybrid solver reads them: per layer the
+    direction (0, 1, 2), the side, the position of the face, the thickness (lengths, from the
+    AMR index 0 of the domain), the strength and B0 (the face's B)."""
+    layers = []
+    for location, bc in (sim.domain_boundaries or {}).items():
+        layer = getattr(bc, "mask_layer", None)
+        if layer is None:
+            continue
+        d = _BOUNDARY_NORMAL_INDEX[location[0]]
+        if layer["thickness"] > sim.cells[d]:
+            raise ValueError(
+                f"the mask layer at '{location}' is {layer['thickness']} cells thick, but "
+                f"the domain has only {sim.cells[d]} cells along {location[0]}"
+            )
+        lower = location.endswith("lower")
+        layers.append(
+            {
+                "direction": d,
+                "lower": lower,
+                "face": 0.0 if lower else sim.cells[d] * sim.dl[d],
+                "thickness": layer["thickness"] * sim.dl[d],
+                "strength": layer["strength"],
+                "B0": tuple(bc.B),
             }
         )
     return layers

@@ -657,5 +657,98 @@ class TestDampingLayer(unittest.TestCase):
         self.assertFalse(warned({"thickness": 10, "eta_max": 0.5}, 0.0001, [0.2, 0.2]))
 
 
+class TestMaskLayer(unittest.TestCase):
+    """'mask_layer' of a hybrid inflow face: the tangential B - B0 is damped near the face."""
+
+    @staticmethod
+    def _resolve(layer, location="xlower", btype="super-magnetofast-hybrid-inflow"):
+        other = "xupper" if location == "xlower" else "xlower"
+        bc = {"type": btype, "mask_layer": layer}
+        if btype == "super-magnetofast-hybrid-inflow":
+            bc.update(
+                velocity=0.5,
+                B=[1.0, 0.2, -0.3],
+                populations={"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
+            )
+        return boundary.resolve_boundaries(
+            2,
+            domain_boundaries={location: bc, other: {"type": "open"}},
+            model_options=["HybridModel"],
+        )[1]
+
+    def test_inflow_face_takes_a_layer_and_fills_the_strength(self):
+        resolved = self._resolve({"thickness": 25})
+        self.assertEqual({"thickness": 25, "strength": 0.01}, resolved["xlower"].mask_layer)
+        resolved = self._resolve({"thickness": 25, "strength": 0.05})
+        self.assertEqual(0.05, resolved["xlower"].mask_layer["strength"])
+
+    def test_no_layer_by_default(self):
+        resolved = boundary.resolve_boundaries(
+            2,
+            domain_boundaries={
+                "xlower": {
+                    "type": "super-magnetofast-hybrid-inflow",
+                    "velocity": 0.5,
+                    "B": [1.0, 0.0, 0.0],
+                    "populations": {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
+                },
+                "xupper": {"type": "open"},
+            },
+            model_options=["HybridModel"],
+        )[1]
+        self.assertIsNone(resolved["xlower"].mask_layer)
+
+    def test_other_faces_refuse_the_key(self):
+        for btype in ("open", "reflective"):
+            with self.subTest(btype=btype):
+                with self.assertRaises(ValueError):
+                    self._resolve({"thickness": 10}, btype=btype)
+
+    def test_bad_layers_rejected(self):
+        bad = [
+            ({"strength": 0.01}, KeyError),  # no thickness
+            ({"thickness": 0}, ValueError),
+            ({"thickness": 2.5}, ValueError),  # whole cells only
+            ({"thickness": True}, ValueError),
+            ({"thickness": 4, "strength": 0.0}, ValueError),  # masks nothing
+            ({"thickness": 4, "strength": 1.5}, ValueError),  # F < 0
+            ({"thickness": 4, "strength": float("nan")}, ValueError),
+            ({"thickness": 4, "strength": True}, ValueError),
+            ({"thickness": 4, "r": 0.1}, ValueError),  # unknown key
+            ([4, 0.01], TypeError),
+        ]
+        for layer, error in bad:
+            with self.subTest(layer=layer):
+                with self.assertRaises(error):
+                    self._resolve(layer)
+
+    def test_layers_for_the_solver_carry_lengths_and_b0(self):
+        from types import SimpleNamespace
+
+        resolved = self._resolve({"thickness": 10, "strength": 0.02}, location="xupper")
+        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        self.assertEqual(
+            [
+                {
+                    "direction": 0,
+                    "lower": False,
+                    "face": 8.0,
+                    "thickness": 2.0,
+                    "strength": 0.02,
+                    "B0": (1.0, 0.2, -0.3),
+                }
+            ],
+            boundary.mask_layers(sim),
+        )
+
+    def test_layer_thicker_than_the_domain_rejected(self):
+        from types import SimpleNamespace
+
+        resolved = self._resolve({"thickness": 50})
+        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        with self.assertRaises(ValueError):
+            boundary.mask_layers(sim)
+
+
 if __name__ == "__main__":
     unittest.main()
