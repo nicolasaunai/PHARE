@@ -39,8 +39,9 @@ def _populate_damping_layers(dp, sim):
 
 
 def _populate_mask_layers(dp, sim):
-    """Layers near the hybrid inflow faces where the solver masks the tangential B - B0
-    (see boundary.normalize_mask_layer). Nothing is written when no face asks for one."""
+    """Layers near the hybrid inflow faces where the solver masks the tangential B - B0, and the
+    ions of the wind populations if asked (see boundary.normalize_mask_layer). Nothing is
+    written when no face asks for one."""
     layers = mask_layers(sim)
     if not layers:
         return
@@ -53,6 +54,13 @@ def _populate_mask_layers(dp, sim):
             dp.add_double(f"{path}/{i}/{key}", layer[key])
         for axis, b in zip("xyz", layer["B0"], strict=True):
             dp.add_double(f"{path}/{i}/B0/{axis}", b)
+        winds = layer.get("winds", {})
+        dp.add_size_t(f"{path}/{i}/winds/count", len(winds))
+        for j, (name, wind) in enumerate(winds.items()):
+            dp.add_string(f"{path}/{i}/winds/{j}/population", name)
+            dp.add_double(f"{path}/{i}/winds/{j}/density", wind["density"])
+            for axis, v in zip("xyz", wind["velocity"], strict=True):
+                dp.add_double(f"{path}/{i}/winds/{j}/velocity/{axis}", v)
 
 
 def _populate_populations(dp, sim):

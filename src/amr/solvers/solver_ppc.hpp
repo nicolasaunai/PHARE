@@ -412,6 +412,16 @@ void SolverPPC<HybridModel, AMR_Types>::advanceLevel(hierarchy_t const& hierarch
 
     average_(level, model, fromCoarser, currentTime, newTime);
 
+    if (maskLayers_.masksIons())
+    {
+        // the ion mask: on the particles at n, with the predicted moments of
+        // the domain_only push; the push below then deposits moments that agree with them
+        PHARE_LOG_SCOPE(1, "SolverPPC::advanceLevel.mask_ions");
+        auto& rm = *model.resourcesManager;
+        for (auto& patch : rm.enumerate(level, model.state.ions))
+            maskLayers_.maskIons(amr::layoutFromPatch<GridLayout>(*patch), model.state.ions);
+    }
+
     moveIons_(level, model, fromCoarser, currentTime, newTime, core::UpdaterMode::all);
 
     corrector_(level, model, fromCoarser, currentTime, newTime);

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -39,6 +40,15 @@ namespace PHARE::core
  * tangential varies along the face, so div B is unchanged. Otherwise the mask adds
  * (F - 1) ∂_t B1_t to div B, at most `strength` times the tangential gradient per step.
  */
+//! the wind of one ion population at a masked face (n0, V0), for the ion mask
+struct MaskWind
+{
+    std::string population;
+    double density;
+    std::array<double, 3> velocity;
+};
+
+
 struct MaskLayer
 {
     std::size_t direction;    //!< 0, 1, 2: normal of the face
@@ -47,6 +57,8 @@ struct MaskLayer
     double thickness;         //!< L, > 0
     double strength;          //!< 1 - F at the face, in (0, 1]
     std::array<double, 3> B0; //!< field of the wind (the face's B)
+    //! wind populations whose ions are masked too; empty: B only
+    std::vector<MaskWind> winds{};
 
     //! F at a position along the normal: 1 beyond the inner edge, 1 - strength at and beyond
     //! the face
@@ -81,13 +93,29 @@ struct MaskLayer
             throw std::runtime_error("MaskLayer: strength must be in (0, 1], got "
                                      + std::to_string(strength));
         auto const& b0 = dict["B0"];
+        std::vector<MaskWind> winds;
+        if (dict.contains("winds"))
+        {
+            auto const& all = dict["winds"];
+            auto const nbr  = all["count"].template to<std::size_t>();
+            for (std::size_t i = 0; i < nbr; ++i)
+            {
+                auto const& w = all[std::to_string(i)];
+                auto const& v = w["velocity"];
+                winds.push_back({w["population"].template to<std::string>(),
+                                 w["density"].template to<double>(),
+                                 {v["x"].template to<double>(), v["y"].template to<double>(),
+                                  v["z"].template to<double>()}});
+            }
+        }
         return {static_cast<std::size_t>(direction),
                 dict["lower"].template to<bool>(),
                 dict["face"].template to<double>(),
                 thickness,
                 strength,
                 {b0["x"].template to<double>(), b0["y"].template to<double>(),
-                 b0["z"].template to<double>()}};
+                 b0["z"].template to<double>()},
+                std::move(winds)};
     }
 };
 
@@ -97,6 +125,15 @@ struct MaskLayers
     std::vector<MaskLayer> layers{};
 
     bool empty() const { return layers.empty(); }
+
+    //! true if a layer masks the ions too
+    bool masksIons() const
+    {
+        for (auto const& layer : layers)
+            if (!layer.winds.empty())
+                return true;
+        return false;
+    }
 
     //! reads "mask_layers" in @p algo (the dict of simulation/algo); none if absent
     MaskLayers static FROM(initializer::PHAREDict const& algo)
@@ -147,6 +184,91 @@ struct MaskLayers
                     if (F < 1.)
                         Bc(ijk...) = b0c + F * (Bc(ijk...) - b0c);
                 });
+            }
+        }
+    }
+
+
+    /** @brief masks the ions of the wind populations in the layers, on the
+     *  domain particles of @p layout's patch. Each particle at a factor F < 1 gets
+     *
+     *      v <- v - (1 - F) (V - V0)          w <- w (n0 + F (n - n0)) / n
+     *
+     *  with n = particle density and V = flux / n of its population at the particle (linear
+     *  interpolation of the primal moments), n0, V0 the wind of the face: the bulk departure
+     *  from the wind is damped by F, the thermal spread is kept. Called before the final push of
+     *  a step, which then deposits moments that agree with the masked particles. */
+    template<typename GridLayout, typename Ions>
+    void maskIons(GridLayout const& layout, Ions& ions) const
+    {
+        constexpr auto dimension = GridLayout::dimension;
+        auto const box           = layout.AMRBox();
+        auto const dl            = layout.meshSize();
+
+        // local index of the primal node at the lower corner of an AMR cell
+        std::array<int, dimension> nodeShift;
+        for (std::size_t k = 0; k < dimension; ++k)
+            nodeShift[k] = static_cast<int>(layout.physicalStartIndex(QtyCentering::primal,
+                                                                      static_cast<Direction>(k)))
+                           - box.lower[k];
+
+        auto atParticle = [&](auto const& f, auto const& particle) {
+            double out = 0.;
+            for (std::uint32_t corner = 0; corner < (1u << dimension); ++corner)
+            {
+                std::array<std::uint32_t, dimension> idx;
+                double w = 1.;
+                for (std::size_t k = 0; k < dimension; ++k)
+                {
+                    bool const up = (corner >> k) & 1u;
+                    idx[k] = static_cast<std::uint32_t>(particle.iCell[k] + nodeShift[k] + up);
+                    w *= up ? particle.delta[k] : 1. - particle.delta[k];
+                }
+                out += w * f(idx);
+            }
+            return out;
+        };
+
+        for (auto const& layer : layers)
+        {
+            if (layer.winds.empty() or layer.direction >= dimension)
+                continue;
+            auto const d  = layer.direction;
+            auto const lo = (box.lower[d] - 1) * dl[d];
+            auto const up = (box.upper[d] + 2) * dl[d];
+            if (!layer.reaches(lo, up))
+                continue;
+
+            for (auto& pop : ions)
+            {
+                MaskWind const* wind = nullptr;
+                for (auto const& w : layer.winds)
+                    if (w.population == pop.name())
+                        wind = &w;
+                if (!wind)
+                    continue;
+
+                auto const& n  = pop.particleDensity();
+                auto const& Fx = pop.flux()(Component::X);
+                auto const& Fy = pop.flux()(Component::Y);
+                auto const& Fz = pop.flux()(Component::Z);
+
+                for (auto& particle : pop.domainParticles())
+                {
+                    double const x = (particle.iCell[d] + particle.delta[d]) * dl[d];
+                    double const F = layer.factor(x);
+                    if (!(F < 1.))
+                        continue;
+                    double const np = atParticle(n, particle);
+                    if (!(np > 0.))
+                        continue;
+                    std::array<double, 3> const V{atParticle(Fx, particle) / np,
+                                                  atParticle(Fy, particle) / np,
+                                                  atParticle(Fz, particle) / np};
+                    for (std::size_t c = 0; c < 3; ++c)
+                        particle.v[c] -= (1. - F) * (V[c] - wind->velocity[c]);
+                    particle.weight *= (wind->density + F * (np - wind->density)) / np;
+                }
             }
         }
     }

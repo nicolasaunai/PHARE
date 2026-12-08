@@ -106,7 +106,7 @@ def normalize_damping_layer(location, layer):
     return out
 
 
-_MASK_LAYER_KEYS = ("thickness", "strength")
+_MASK_LAYER_KEYS = ("thickness", "strength", "ions")
 
 
 def normalize_mask_layer(location, layer):
@@ -118,10 +118,15 @@ def normalize_mask_layer(location, layer):
     so the waves going back toward the face are eaten and the wind (B1 = 0) is left alone
     (Li, Fu & Dorfman 2022, ApJ 924 33, doi 10.3847/1538-4357/ac32c0: strength 0.01, L 5 d_i).
 
-        {"thickness": cells, "strength": 0.01}
+        {"thickness": cells, "strength": 0.01, "ions": False}
 
     'thickness' is a whole number of level-0 cells (>= 1), 'strength' is in (0, 1], default 0.01.
-    Returns a dict with the two keys."""
+    'ions' (default False): also mask the ions of the wind populations, with the
+    same F, just before the final push of each step: each particle in the layer gets
+        v <- v - (1 - F) (V - V0)          w <- w (n0 + F (n - n0)) / n
+    (n, V the population's density and bulk velocity at the particle, n0, V0 those of the face):
+    the bulk departure from the wind is damped, the thermal spread is kept.
+    Returns a dict with the three keys."""
     if not isinstance(layer, dict):
         raise TypeError(
             f"'mask_layer' at '{location}' must be a dict with keys {_MASK_LAYER_KEYS}, "
@@ -156,7 +161,12 @@ def normalize_mask_layer(location, layer):
             f"'strength' of the mask layer at '{location}' must be a number in (0, 1], "
             f"got {strength!r}"
         )
-    return {"thickness": int(thickness), "strength": float(strength)}
+    ions = layer.get("ions", False)
+    if not isinstance(ions, bool):
+        raise ValueError(
+            f"'ions' of the mask layer at '{location}' must be True or False, got {ions!r}"
+        )
+    return {"thickness": int(thickness), "strength": float(strength), "ions": ions}
 
 
 @dataclass
@@ -712,6 +722,15 @@ def mask_layers(sim):
                 "thickness": layer["thickness"] * sim.dl[d],
                 "strength": layer["strength"],
                 "B0": tuple(bc.B),
+                # wind of each population, when the ions are masked too
+                "winds": (
+                    {
+                        name: {"density": pop["density"], "velocity": tuple(pop["velocity"])}
+                        for name, pop in bc.populations.items()
+                    }
+                    if layer.get("ions", False)
+                    else {}
+                ),
             }
         )
     return layers

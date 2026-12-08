@@ -7,6 +7,7 @@
 #include "core/numerics/mask_layer/mask_layer.hpp"
 
 #include "tests/core/data/vecfield/test_vecfield_fixtures.hpp"
+#include "tests/core/data/ion_population/test_ion_population_fixtures.hpp"
 
 #include "gtest/gtest.h"
 
@@ -236,6 +237,141 @@ TEST(MaskLayer, readFromTheDict)
     EXPECT_THROW(MaskLayers::FROM(algo), std::runtime_error);
 }
 
+
+
+// ---- the ion mask: v <- v - (1 - F)(V - V0), w <- w (n0 + F (n - n0)) / n ----
+namespace
+{
+using Ions1D = UsableIons_t<ParticleArray<1>, 1>;
+
+// uniform moments n = 2, V = (1, 0.3, 0) for every population; wind n0 = 1, V0 = (0.5, 0, 0)
+constexpr double nIons = 2.0;
+constexpr std::array<double, 3> Vions{1.0, 0.3, 0.0};
+constexpr std::array<double, 3> V0wind{0.5, 0.0, 0.0};
+
+void uniformMoments(Layout_t<1> const& layout, Ions1D& ions)
+{
+    for (auto& pop : ions)
+    {
+        layout.evalOnGhostBox(pop.particleDensity(),
+                              [&](auto const&... ijk) { pop.particleDensity()(ijk...) = nIons; });
+        for (auto const c : {Component::X, Component::Y, Component::Z})
+        {
+            auto& Fc = pop.flux()(c);
+            layout.evalOnGhostBox(Fc, [&](auto const&... ijk) {
+                Fc(ijk...) = nIons * Vions[static_cast<std::size_t>(c)];
+            });
+        }
+    }
+}
+
+// particles at x = 0.05, 0.55 (in the layer, 1 thick) and 2.05 (beyond it)
+void threeParticles(Ions1D& ions)
+{
+    for (auto& pop : ions)
+        for (int const cell : {0, 5, 20})
+            pop.domainParticles().push_back(
+                Particle<1>{0.5, {cell}, {0.5}, {1.2, 0.1, -0.2}});
+}
+
+MaskLayer lowerXWithWind(std::string const& population)
+{
+    auto layer = lowerX(0.01);
+    layer.winds.push_back({population, 1.0, V0wind});
+    return layer;
+}
+} // namespace
+
+
+TEST(MaskLayer, theIonsOfTheWindPopulationAreMaskedInTheLayerOnly)
+{
+    auto const layout = makeLayout<1>();
+    Ions1D ions{layout, "protons"};
+    uniformMoments(layout, ions);
+    threeParticles(ions);
+    MaskLayers const masks{{lowerXWithWind("protons")}};
+    EXPECT_TRUE(masks.masksIons());
+    masks.maskIons(layout, ions);
+
+    auto const& layer = masks.layers[0];
+    for (auto const& pop : ions)
+        for (auto const& p : pop.domainParticles())
+        {
+            double const x = (p.iCell[0] + p.delta[0]) * 0.1;
+            double const F = layer.factor(x);
+            std::array<double, 3> const v0{1.2, 0.1, -0.2};
+            for (std::size_t c = 0; c < 3; ++c)
+                EXPECT_NEAR(v0[c] - (1. - F) * (Vions[c] - V0wind[c]), p.v[c], 1e-14) << x;
+            EXPECT_NEAR(0.5 * (1. + F * (nIons - 1.)) / nIons, p.weight, 1e-14) << x;
+            if (x > 1.)
+            {
+                EXPECT_EQ(1.0, F);
+                EXPECT_EQ(0.5, p.weight);
+            }
+            else
+                EXPECT_LT(F, 1.0);
+        }
+}
+
+TEST(MaskLayer, theIonMaskLeavesTheWindAlone)
+{
+    // n = n0 and V = V0: nothing to damp, the particles are unchanged (thermal spread kept)
+    auto const layout = makeLayout<1>();
+    Ions1D ions{layout, "protons"};
+    for (auto& pop : ions)
+    {
+        layout.evalOnGhostBox(pop.particleDensity(),
+                              [&](auto const&... ijk) { pop.particleDensity()(ijk...) = 1.0; });
+        for (auto const c : {Component::X, Component::Y, Component::Z})
+        {
+            auto& Fc = pop.flux()(c);
+            layout.evalOnGhostBox(
+                Fc, [&](auto const&... ijk) { Fc(ijk...) = V0wind[static_cast<std::size_t>(c)]; });
+        }
+    }
+    threeParticles(ions);
+    MaskLayers{{lowerXWithWind("protons")}}.maskIons(layout, ions);
+    for (auto const& pop : ions)
+        for (auto const& p : pop.domainParticles())
+        {
+            EXPECT_NEAR(0.5, p.weight, 1e-15);
+            EXPECT_NEAR(1.2, p.v[0], 1e-15);
+            EXPECT_NEAR(0.1, p.v[1], 1e-15);
+            EXPECT_NEAR(-0.2, p.v[2], 1e-15);
+        }
+}
+
+TEST(MaskLayer, onlyTheWindPopulationsAreMasked)
+{
+    // a population the face does not inject ("alpha") is left alone (one population per
+    // UsableIons: its population vector is not safe with several)
+    auto const layout = makeLayout<1>();
+    Ions1D ions{layout, "alpha"};
+    uniformMoments(layout, ions);
+    threeParticles(ions);
+    MaskLayers const masks{{lowerXWithWind("protons")}};
+    masks.maskIons(layout, ions);
+    for (auto const& pop : ions)
+        for (auto const& p : pop.domainParticles())
+        {
+            EXPECT_EQ(0.5, p.weight);
+            EXPECT_EQ(1.2, p.v[0]);
+        }
+}
+
+TEST(MaskLayer, aLayerWithoutWindLeavesTheIonsAlone)
+{
+    auto const layout = makeLayout<1>();
+    Ions1D ions{layout, "protons"};
+    uniformMoments(layout, ions);
+    threeParticles(ions);
+    MaskLayers const masks{{lowerX(0.01)}};
+    EXPECT_FALSE(masks.masksIons());
+    masks.maskIons(layout, ions);
+    for (auto const& pop : ions)
+        for (auto const& p : pop.domainParticles())
+            EXPECT_EQ(0.5, p.weight);
+}
 
 int main(int argc, char** argv)
 {

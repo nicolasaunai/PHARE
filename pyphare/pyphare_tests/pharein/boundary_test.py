@@ -678,7 +678,9 @@ class TestMaskLayer(unittest.TestCase):
 
     def test_inflow_face_takes_a_layer_and_fills_the_strength(self):
         resolved = self._resolve({"thickness": 25})
-        self.assertEqual({"thickness": 25, "strength": 0.01}, resolved["xlower"].mask_layer)
+        self.assertEqual(
+            {"thickness": 25, "strength": 0.01, "ions": False}, resolved["xlower"].mask_layer
+        )
         resolved = self._resolve({"thickness": 25, "strength": 0.05})
         self.assertEqual(0.05, resolved["xlower"].mask_layer["strength"])
 
@@ -715,6 +717,7 @@ class TestMaskLayer(unittest.TestCase):
             ({"thickness": 4, "strength": float("nan")}, ValueError),
             ({"thickness": 4, "strength": True}, ValueError),
             ({"thickness": 4, "r": 0.1}, ValueError),  # unknown key
+            ({"thickness": 4, "ions": 1}, ValueError),  # True or False only
             ([4, 0.01], TypeError),
         ]
         for layer, error in bad:
@@ -736,9 +739,22 @@ class TestMaskLayer(unittest.TestCase):
                     "thickness": 2.0,
                     "strength": 0.02,
                     "B0": (1.0, 0.2, -0.3),
+                    "winds": {},
                 }
             ],
             boundary.mask_layers(sim),
+        )
+
+    def test_a_layer_that_masks_the_ions_carries_the_wind_of_each_population(self):
+        from types import SimpleNamespace
+
+        resolved = self._resolve({"thickness": 10, "ions": True})
+        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        (layer,) = boundary.mask_layers(sim)
+        (pop,) = resolved["xlower"].populations.values()
+        self.assertEqual(
+            {"protons": {"density": pop["density"], "velocity": tuple(pop["velocity"])}},
+            layer["winds"],
         )
 
     def test_layer_thicker_than_the_domain_rejected(self):
