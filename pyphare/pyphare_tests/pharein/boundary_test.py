@@ -549,6 +549,13 @@ class TestBoundaryTypeEnum(unittest.TestCase):
             self.assertIn(boundary.boundary_type_enum_member(boundary_type), members)
 
 
+def _sim(boundaries):
+    """What the layer functions read of a Simulation: 40 x 32 cells of 0.2 x 0.5."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(domain_boundaries=boundaries, cells=(40, 32), dl=(0.2, 0.5))
+
+
 class TestDampingLayer(unittest.TestCase):
     """'damping_layer' of a hybrid open face: Ohm's law raises η and ν near the face."""
 
@@ -594,13 +601,11 @@ class TestDampingLayer(unittest.TestCase):
                     self._resolve(layer)
 
     def test_layers_for_ohm_are_lengths_from_the_domain_origin(self):
-        from types import SimpleNamespace
-
         resolved = self._resolve({"thickness": 10, "eta_max": 0.2, "nu_max": 0.3})
         resolved["xlower"] = boundary.OpenBoundary(
             damping_layer={"thickness": 4, "nu_max": 0.5}, location="xlower"
         )
-        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        sim = _sim(resolved)
         layers = sorted(boundary.damping_layers(sim), key=lambda l: l["lower"])
         upper, lower = layers
         self.assertEqual(
@@ -627,10 +632,8 @@ class TestDampingLayer(unittest.TestCase):
         )
 
     def test_layer_thicker_than_the_domain_rejected(self):
-        from types import SimpleNamespace
-
         resolved = self._resolve({"thickness": 50, "eta_max": 0.2})
-        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        sim = _sim(resolved)
         with self.assertRaises(ValueError):
             boundary.damping_layers(sim)
 
@@ -778,10 +781,8 @@ class TestMaskLayer(unittest.TestCase):
                     self._resolve(layer)
 
     def test_layers_for_the_solver_carry_lengths_and_b0(self):
-        from types import SimpleNamespace
-
         resolved = self._resolve({"thickness": 10, "strength": 0.02}, location="xupper")
-        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        sim = _sim(resolved)
         self.assertEqual(
             [
                 {
@@ -798,10 +799,8 @@ class TestMaskLayer(unittest.TestCase):
         )
 
     def test_a_layer_that_masks_the_ions_carries_the_wind_of_each_population(self):
-        from types import SimpleNamespace
-
         resolved = self._resolve({"thickness": 10, "ions": True})
-        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        sim = _sim(resolved)
         (layer,) = boundary.mask_layers(sim)
         (pop,) = resolved["xlower"].populations.values()
         self.assertEqual(
@@ -810,10 +809,8 @@ class TestMaskLayer(unittest.TestCase):
         )
 
     def test_layer_thicker_than_the_domain_rejected(self):
-        from types import SimpleNamespace
-
         resolved = self._resolve({"thickness": 50})
-        sim = SimpleNamespace(domain_boundaries=resolved, cells=(40, 32), dl=(0.2, 0.5))
+        sim = _sim(resolved)
         with self.assertRaises(ValueError):
             boundary.mask_layers(sim)
 

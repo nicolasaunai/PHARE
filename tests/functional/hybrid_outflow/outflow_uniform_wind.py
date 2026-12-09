@@ -89,6 +89,9 @@ def parse():
 def setup(args):
     V = args.velocity
     out = f"phare_outputs/hybrid_outflow_uniform_wind_V{V:g}{args.tag}"
+    outflow = {"type": "open"}
+    if args.layer_nu > 0:
+        outflow["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
     faces = {
         "inout": {
             "xlower": {
@@ -97,7 +100,7 @@ def setup(args):
                 "B": [args.bx, 0.0, args.bz],
                 "populations": {"protons": {"density": 1.0, "vth": [args.vth] * 3}},
             },
-            "xupper": {"type": "open", **({"damping_layer": {"thickness": 10, "eta_max": 0.0, "nu_max": args.layer_nu}} if args.layer_nu > 0 else {})},
+            "xupper": outflow,
         },
         "periodic": {},
         "outout": {"xlower": {"type": "open"}, "xupper": {"type": "open"}},

@@ -48,7 +48,40 @@ class NoneBoundary(Boundary):
     type = "none"
 
 
-_DAMPING_LAYER_KEYS = ("thickness", "eta_max", "nu_max")
+def _is_number(val):
+    """A finite real number, not a bool."""
+    return (
+        isinstance(val, numbers.Real)
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+    )
+
+
+def _layer_thickness(location, name, layer, keys):
+    """Check the keys of the layer dict `name` ('damping_layer', 'mask_layer') of a face and
+    return its 'thickness': a whole number of level-0 cells >= 1."""
+    if not isinstance(layer, dict):
+        raise TypeError(
+            f"'{name}' at '{location}' must be a dict with keys {keys}, got {layer!r}"
+        )
+    unexpected = [key for key in layer if key not in keys]
+    if unexpected:
+        raise ValueError(
+            f"'{name}' at '{location}' does not take {unexpected}; expected keys: {keys}"
+        )
+    if "thickness" not in layer:
+        raise KeyError(f"'{name}' at '{location}' requires 'thickness' (in cells)")
+    thickness = layer["thickness"]
+    if (
+        isinstance(thickness, bool)
+        or not isinstance(thickness, numbers.Integral)
+        or thickness < 1
+    ):
+        raise ValueError(
+            f"'thickness' of the {name.replace('_', ' ')} at '{location}' must be a whole "
+            f"number of cells >= 1, got {thickness!r}"
+        )
+    return int(thickness)
 
 
 def normalize_damping_layer(location, layer):
@@ -60,40 +93,11 @@ def normalize_damping_layer(location, layer):
     the resistivity and the hyper-resistivity at the face, with the ramp max * (1 - d/L)^2 (d the
     distance to the face, L the thickness): 0 at the inner edge, the max at the face. Each
     defaults to 0, at least one must be > 0. Returns a dict with the three keys."""
-    if not isinstance(layer, dict):
-        raise TypeError(
-            f"'damping_layer' at '{location}' must be a dict with keys {_DAMPING_LAYER_KEYS}, "
-            f"got {layer!r}"
-        )
-    unexpected = [key for key in layer if key not in _DAMPING_LAYER_KEYS]
-    if unexpected:
-        raise ValueError(
-            f"'damping_layer' at '{location}' does not take {unexpected}; "
-            f"expected keys: {_DAMPING_LAYER_KEYS}"
-        )
-    if "thickness" not in layer:
-        raise KeyError(
-            f"'damping_layer' at '{location}' requires 'thickness' (in cells)"
-        )
-    thickness = layer["thickness"]
-    if (
-        isinstance(thickness, bool)
-        or not isinstance(thickness, numbers.Integral)
-        or thickness < 1
-    ):
-        raise ValueError(
-            f"'thickness' of the damping layer at '{location}' must be a whole number of "
-            f"cells >= 1, got {thickness!r}"
-        )
-    out = {"thickness": int(thickness)}
+    keys = ("thickness", "eta_max", "nu_max")
+    out = {"thickness": _layer_thickness(location, "damping_layer", layer, keys)}
     for key in ("eta_max", "nu_max"):
         val = layer.get(key, 0.0)
-        if (
-            isinstance(val, bool)
-            or not isinstance(val, numbers.Real)
-            or not math.isfinite(val)
-            or val < 0
-        ):
+        if not _is_number(val) or val < 0:
             raise ValueError(
                 f"'{key}' of the damping layer at '{location}' must be a finite number >= 0, "
                 f"got {val!r}"
@@ -104,9 +108,6 @@ def normalize_damping_layer(location, layer):
             f"the damping layer at '{location}' damps nothing: give 'eta_max' and/or 'nu_max' > 0"
         )
     return out
-
-
-_MASK_LAYER_KEYS = ("thickness", "strength", "ions")
 
 
 def normalize_mask_layer(location, layer):
@@ -127,36 +128,10 @@ def normalize_mask_layer(location, layer):
     (n, V the population's density and bulk velocity at the particle, n0, V0 those of the face):
     the bulk departure from the wind is damped, the thermal spread is kept.
     Returns a dict with the three keys."""
-    if not isinstance(layer, dict):
-        raise TypeError(
-            f"'mask_layer' at '{location}' must be a dict with keys {_MASK_LAYER_KEYS}, "
-            f"got {layer!r}"
-        )
-    unexpected = [key for key in layer if key not in _MASK_LAYER_KEYS]
-    if unexpected:
-        raise ValueError(
-            f"'mask_layer' at '{location}' does not take {unexpected}; "
-            f"expected keys: {_MASK_LAYER_KEYS}"
-        )
-    if "thickness" not in layer:
-        raise KeyError(f"'mask_layer' at '{location}' requires 'thickness' (in cells)")
-    thickness = layer["thickness"]
-    if (
-        isinstance(thickness, bool)
-        or not isinstance(thickness, numbers.Integral)
-        or thickness < 1
-    ):
-        raise ValueError(
-            f"'thickness' of the mask layer at '{location}' must be a whole number of "
-            f"cells >= 1, got {thickness!r}"
-        )
+    keys = ("thickness", "strength", "ions")
+    thickness = _layer_thickness(location, "mask_layer", layer, keys)
     strength = layer.get("strength", 0.01)
-    if (
-        isinstance(strength, bool)
-        or not isinstance(strength, numbers.Real)
-        or not math.isfinite(strength)
-        or not 0 < strength <= 1
-    ):
+    if not _is_number(strength) or not 0 < strength <= 1:
         raise ValueError(
             f"'strength' of the mask layer at '{location}' must be a number in (0, 1], "
             f"got {strength!r}"
@@ -166,7 +141,7 @@ def normalize_mask_layer(location, layer):
         raise ValueError(
             f"'ions' of the mask layer at '{location}' must be True or False, got {ions!r}"
         )
-    return {"thickness": int(thickness), "strength": float(strength), "ions": ions}
+    return {"thickness": thickness, "strength": float(strength), "ions": ions}
 
 
 @dataclass
@@ -669,25 +644,48 @@ def _add_inflow_vector(dp, bc_path, key, vec):
         dp.add_double(f"{bc_path}/{key}/{axis}", c)
 
 
+def _layers(boundaries, key):
+    """(location, boundary, layer) of every face that has a `key` layer."""
+    return [
+        (location, bc, getattr(bc, key))
+        for location, bc in (boundaries or {}).items()
+        if getattr(bc, key, None) is not None
+    ]
+
+
+def _check_layer_fits(location, name, thickness, cells):
+    d = _BOUNDARY_NORMAL_INDEX[location[0]]
+    if thickness > cells[d]:
+        raise ValueError(
+            f"the {name} at '{location}' is {thickness} cells thick, but "
+            f"the domain has only {cells[d]} cells along {location[0]}"
+        )
+
+
+def _layer_geometry(sim, location, layer):
+    """Where a face layer is, as the C++ reads it: the direction (0, 1, 2), the side, the
+    position of the face and the thickness, lengths from the AMR index 0 of the domain (as in
+    GridLayout::fieldNodeCoordinates)."""
+    d = _BOUNDARY_NORMAL_INDEX[location[0]]
+    lower = location.endswith("lower")
+    return {
+        "direction": d,
+        "lower": lower,
+        "face": 0.0 if lower else sim.cells[d] * sim.dl[d],
+        "thickness": layer["thickness"] * sim.dl[d],
+    }
+
+
 def check_damping_layers(boundaries, cells):
     """Refuse a damping layer thicker than the domain, and the layers of two opposite faces that
     overlap (together thicker than the domain along their direction): no undamped region would be
     left, almost surely a typo."""
     thickness = {}
-    for location, bc in (boundaries or {}).items():
-        layer = getattr(bc, "damping_layer", None)
-        if layer is None:
-            continue
-        d = _BOUNDARY_NORMAL_INDEX[location[0]]
-        if layer["thickness"] > cells[d]:
-            raise ValueError(
-                f"the damping layer at '{location}' is {layer['thickness']} cells thick, but "
-                f"the domain has only {cells[d]} cells along {location[0]}"
-            )
+    for location, _, layer in _layers(boundaries, "damping_layer"):
+        _check_layer_fits(location, "damping layer", layer["thickness"], cells)
         thickness[location] = layer["thickness"]
-    for axis in "xyz":
+    for axis, d in _BOUNDARY_NORMAL_INDEX.items():
         lower, upper = thickness.get(f"{axis}lower"), thickness.get(f"{axis}upper")
-        d = _BOUNDARY_NORMAL_INDEX[axis]
         if lower is not None and upper is not None and lower + upper > cells[d]:
             raise ValueError(
                 f"the damping layers at '{axis}lower' ({lower} cells) and '{axis}upper' "
@@ -716,63 +714,35 @@ def warn_if_outflow_with_refinement(boundaries, model_options, max_nbr_levels):
 
 
 def damping_layers(sim):
-    """The damping layers of the faces, as Ohm reads them: per layer the direction (0, 1, 2),
-    the side, the position of the face, the thickness (lengths: the AMR index 0 of the domain is
-    at 0, as in GridLayout::fieldNodeCoordinates), eta_max, nu_max."""
+    """The damping layers of the faces, as Ohm reads them: _layer_geometry, eta_max, nu_max."""
     check_damping_layers(sim.domain_boundaries, sim.cells)
-    layers = []
-    for location, bc in (sim.domain_boundaries or {}).items():
-        layer = getattr(bc, "damping_layer", None)
-        if layer is None:
-            continue
-        d = _BOUNDARY_NORMAL_INDEX[location[0]]
-        lower = location.endswith("lower")
-        layers.append(
-            {
-                "direction": d,
-                "lower": lower,
-                "face": 0.0 if lower else sim.cells[d] * sim.dl[d],
-                "thickness": layer["thickness"] * sim.dl[d],
-                "eta_max": layer["eta_max"],
-                "nu_max": layer["nu_max"],
-            }
-        )
-    return layers
+    return [
+        {
+            **_layer_geometry(sim, location, layer),
+            "eta_max": layer["eta_max"],
+            "nu_max": layer["nu_max"],
+        }
+        for location, _, layer in _layers(sim.domain_boundaries, "damping_layer")
+    ]
 
 
 def mask_layers(sim):
-    """The mask layers of the hybrid inflow faces, as the hybrid solver reads them: per layer the
-    direction (0, 1, 2), the side, the position of the face, the thickness (lengths, from the
-    AMR index 0 of the domain), the strength and B0 (the face's B)."""
+    """The mask layers of the hybrid inflow faces, as the hybrid solver reads them:
+    _layer_geometry, the strength, B0 (the face's B) and, when the ions are masked too, the wind
+    of each population."""
     layers = []
-    for location, bc in (sim.domain_boundaries or {}).items():
-        layer = getattr(bc, "mask_layer", None)
-        if layer is None:
-            continue
-        d = _BOUNDARY_NORMAL_INDEX[location[0]]
-        if layer["thickness"] > sim.cells[d]:
-            raise ValueError(
-                f"the mask layer at '{location}' is {layer['thickness']} cells thick, but "
-                f"the domain has only {sim.cells[d]} cells along {location[0]}"
-            )
-        lower = location.endswith("lower")
+    for location, bc, layer in _layers(sim.domain_boundaries, "mask_layer"):
+        _check_layer_fits(location, "mask layer", layer["thickness"], sim.cells)
+        winds = {
+            name: {"density": pop["density"], "velocity": tuple(pop["velocity"])}
+            for name, pop in bc.populations.items()
+        }
         layers.append(
             {
-                "direction": d,
-                "lower": lower,
-                "face": 0.0 if lower else sim.cells[d] * sim.dl[d],
-                "thickness": layer["thickness"] * sim.dl[d],
+                **_layer_geometry(sim, location, layer),
                 "strength": layer["strength"],
                 "B0": tuple(bc.B),
-                # wind of each population, when the ions are masked too
-                "winds": (
-                    {
-                        name: {"density": pop["density"], "velocity": tuple(pop["velocity"])}
-                        for name, pop in bc.populations.items()
-                    }
-                    if layer.get("ions", False)
-                    else {}
-                ),
+                "winds": winds if layer.get("ions", False) else {},
             }
         )
     return layers
@@ -803,10 +773,7 @@ def warn_if_damping_layer_unstable(
         return False
     k2 = sum(4.0 / d**2 for d in dl)
     warned = False
-    for location, bc in (boundaries or {}).items():
-        layer = getattr(bc, "damping_layer", None)
-        if layer is None:
-            continue
+    for location, _, layer in _layers(boundaries, "damping_layer"):
         eta_face = eta + layer["eta_max"]
         nu_face = nu + layer["nu_max"]
         for name, value, number, limit, what in (

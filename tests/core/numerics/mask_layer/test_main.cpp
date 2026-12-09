@@ -249,17 +249,18 @@ constexpr double nIons = 2.0;
 constexpr std::array<double, 3> Vions{1.0, 0.3, 0.0};
 constexpr std::array<double, 3> V0wind{0.5, 0.0, 0.0};
 
-void uniformMoments(Layout_t<1> const& layout, Ions1D& ions)
+void uniformMoments(Layout_t<1> const& layout, Ions1D& ions, double const n = nIons,
+                    std::array<double, 3> const& V = Vions)
 {
     for (auto& pop : ions)
     {
         layout.evalOnGhostBox(pop.particleDensity(),
-                              [&](auto const&... ijk) { pop.particleDensity()(ijk...) = nIons; });
+                              [&](auto const&... ijk) { pop.particleDensity()(ijk...) = n; });
         for (auto const c : {Component::X, Component::Y, Component::Z})
         {
             auto& Fc = pop.flux()(c);
             layout.evalOnGhostBox(Fc, [&](auto const&... ijk) {
-                Fc(ijk...) = nIons * Vions[static_cast<std::size_t>(c)];
+                Fc(ijk...) = n * V[static_cast<std::size_t>(c)];
             });
         }
     }
@@ -318,17 +319,7 @@ TEST(MaskLayer, theIonMaskLeavesTheWindAlone)
     // n = n0 and V = V0: nothing to damp, the particles are unchanged (thermal spread kept)
     auto const layout = makeLayout<1>();
     Ions1D ions{layout, "protons"};
-    for (auto& pop : ions)
-    {
-        layout.evalOnGhostBox(pop.particleDensity(),
-                              [&](auto const&... ijk) { pop.particleDensity()(ijk...) = 1.0; });
-        for (auto const c : {Component::X, Component::Y, Component::Z})
-        {
-            auto& Fc = pop.flux()(c);
-            layout.evalOnGhostBox(
-                Fc, [&](auto const&... ijk) { Fc(ijk...) = V0wind[static_cast<std::size_t>(c)]; });
-        }
-    }
+    uniformMoments(layout, ions, 1.0, V0wind);
     threeParticles(ions);
     MaskLayers{{lowerXWithWind("protons")}}.maskIons(layout, ions);
     for (auto const& pop : ions)
