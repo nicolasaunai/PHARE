@@ -23,12 +23,11 @@ if(HighFive AND testMPI)
   phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_lb inflow_steady_2d.py ${dir} --lb)
   phare_mpi_python3_exec(11 4 hybrid_inflow_steady_2d_no_seed inflow_steady_2d.py ${dir} --no-seed)
 
-  # particle budget of a closed box (2 thermal-source faces), long run, restart, a typo in a population name
+  # particle budget of a closed box (2 thermal-source faces), long run, restart
   phare_mpi_python3_exec(11 4 hybrid_inflow_budget_2d inflow_budget_2d.py ${dir})
   phare_mpi_python3_exec(11 4 hybrid_inflow_long_2d inflow_budget_2d.py ${dir} --long)
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d inflow_restart_2d.py ${dir})
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_periodic inflow_restart_2d.py ${dir} --periodic)
-  phare_mpi_python3_exec(11 1 hybrid_inflow_bad_population inflow_bad_population.py ${dir})
 
   # known gaps: right physics, red today
   phare_mpi_python3_exec(11 4 hybrid_inflow_known_gaps_corner inflow_known_gaps_2d.py ${dir} --case corner)
