@@ -330,8 +330,7 @@ TEST(InflowThermalSource, withNoNormalVelocityLetsInTheThermalFluxOnly)
 
 
 // A4: two wind populations with their own density, velocity, thermal velocity and particles per
-// cell. Each one comes in at its own flux. The same seed is given to both: they must still get
-// different particles (the population name is in the key of the draw).
+// cell. Each one comes in at its own flux (same seed, other particles: InflowKeyedDraws).
 TEST(InflowTwoPopulations, eachComesInAtItsOwnFlux)
 {
     Wind const protons{1., 0.5, 0.2, 1., 2500};
@@ -354,38 +353,6 @@ TEST(InflowTwoPopulations, eachComesInAtItsOwnFlux)
         EXPECT_NEAR(wind.vth, meas.sdVt, 0.03 * wind.vth + 0.01);
     }
 }
-
-TEST(InflowTwoPopulations, sameSeedGivesDifferentParticles)
-{
-    using S = Setup2D<1>;
-    S::Box_t const box{{0, 0}, {9, 7}};
-    S::GridLayout layout{{dx, dx}, {10u, 8u}, {0., 0.}, box};
-    auto const ghost = faceGhostBox(box, faces2D[0], S::ghostWidth);
-
-    S::Inflow_t protons{1., {0.5, 0., 0.}, {1., 1., 1.}, ParticleBoundaryInfo{"protons", 10, 42}};
-    S::Inflow_t alphas{1., {0.5, 0., 0.}, {1., 1., 1.}, ParticleBoundaryInfo{"alphas", 10, 42}};
-
-    auto const draw = [&](S::Inflow_t& inflow) {
-        S::ParticleArray domain{grow(box, 2)}, patchGhost{grow(box, 2)}, stock{grow(box, 2)};
-        S::Grid rho{"rho", HybridQuantity::Scalar::rho,
-                    layout.allocSize(HybridQuantity::Scalar::rho), 0.};
-        UsableVecField<2> F{"F", layout, HybridQuantity::Vector::V};
-        S::Condition_t::data_type data{domain, patchGhost, stock, *rho, F};
-        inflow.apply(ParticleBoundaryStage::Init, data, BoundaryLocation::XLower, ghost, layout,
-                     0.);
-        std::vector<S::Particle_t> out(stock.begin(), stock.end());
-        sortParticles(out);
-        return out;
-    };
-    auto const a = draw(protons);
-    auto const b = draw(alphas);
-    ASSERT_EQ(a.size(), b.size());
-    std::size_t same = 0;
-    for (std::size_t i = 0; i < a.size(); ++i)
-        same += (a[i].delta == b[i].delta and a[i].v == b[i].v);
-    EXPECT_EQ(0u, same);
-}
-
 
 int main(int argc, char** argv)
 {

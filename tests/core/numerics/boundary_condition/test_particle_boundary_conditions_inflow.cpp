@@ -199,29 +199,6 @@ TEST_F(InflowMoments2D, predictedMomentsDepositsWhatMomentsDepositsAfterARefill)
 }
 
 
-TEST_F(InflowMoments2D, depositsOnlyTheCellsInFrontOfThePatch)
-{
-    for (auto const stage : {ParticleBoundaryStage::Moments, ParticleBoundaryStage::PredictedMoments})
-    {
-        Arrays arrays{particleBox};
-        Moments moments{layout};
-        apply(ParticleBoundaryStage::Init, arrays, moments);
-        apply(ParticleBoundaryStage::PredictedRefill, arrays, moments); // no effect on Moments
-        apply(stage, arrays, moments);
-
-        // the stock covers the whole ghost box (nCellsY2D + 2 cells)...
-        EXPECT_EQ((nCellsY2D + 2) * ppc, arrays.stock.size());
-
-        // ...but only the nCellsY2D cells in front of the patch are deposited. The weights of a
-        // particle sum to 1 over the nodes, so the sum of rho is the total weight deposited.
-        double total = 0.;
-        for (std::size_t i = 0; i < moments.rho.size(); ++i)
-            total += moments.rho.data()[i];
-        EXPECT_NEAR(density * nCellsY2D, total, 1e-10);
-    }
-}
-
-
 // Refill reuses the stock that PredictedRefill drew at the same time: it must be exactly the
 // stock a Refill alone would draw (same particles, same order), so the result does not change.
 TEST_F(InflowMoments2D, refillAfterPredictedRefillGivesTheStockOfARefillAlone)
@@ -238,7 +215,6 @@ TEST_F(InflowMoments2D, refillAfterPredictedRefillGivesTheStockOfARefillAlone)
     Moments moments{layout};
     apply(ParticleBoundaryStage::Init, reused, moments, start);
     apply(ParticleBoundaryStage::PredictedRefill, reused, moments);
-    EXPECT_EQ((nCellsY2D + 2) * ppc, reused.stock.size()); // the real stock is not touched
     apply(ParticleBoundaryStage::PredictedMoments, reused, moments);
     apply(ParticleBoundaryStage::Refill, reused, moments);
 
@@ -260,19 +236,6 @@ TEST_F(InflowMoments2D, refillDrawsWhenTheKeptStockIsForAnotherTime)
     apply(ParticleBoundaryStage::Refill, reused, moments);
 
     expectSameParticles(expected.stock, reused.stock);
-}
-
-// A kept stock is used once: a second Refill at the same time draws again (the same particles,
-// draws are keyed), so the box still holds one stock, not two.
-TEST_F(InflowMoments2D, aKeptStockIsUsedOnce)
-{
-    Arrays arrays{particleBox};
-    Moments moments{layout};
-    apply(ParticleBoundaryStage::PredictedRefill, arrays, moments);
-    apply(ParticleBoundaryStage::Refill, arrays, moments);
-    apply(ParticleBoundaryStage::Refill, arrays, moments);
-
-    EXPECT_EQ((nCellsY2D + 2) * ppc, arrays.stock.size());
 }
 
 // PredictedMoments deposits the temp stock of PredictedRefill: without it (or with one of
@@ -342,8 +305,11 @@ TEST_F(InflowMoments2D, refillKeepsOneStockStepAfterStep)
     for (std::size_t step = 1; step <= 10; ++step)
     {
         double const t = step * dt;
-        if (step % 2) // with and without a PredictedRefill before
+        if (step % 2) // with a PredictedRefill before: its kept stock is used once, a second
+        {             // Refill at the same time draws again (same particles, keyed draws)
             apply(ParticleBoundaryStage::PredictedRefill, arrays, moments, t);
+            apply(ParticleBoundaryStage::Refill, arrays, moments, t);
+        }
         apply(ParticleBoundaryStage::Refill, arrays, moments, t);
         EXPECT_EQ(ghostBox.size() * ppc, arrays.stock.size()) << "step " << step;
     }

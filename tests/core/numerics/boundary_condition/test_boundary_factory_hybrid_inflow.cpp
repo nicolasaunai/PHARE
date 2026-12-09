@@ -76,11 +76,19 @@ void addPopulation(PHAREDict& dict, std::string const& name, double const densit
     addVector(pop, "vth", vth);
 }
 
-PHAREDict inflowDict()
+// the face type and B, no population yet (pyphare writes no face velocity: one per population)
+PHAREDict baseDict(bool const withB = true)
 {
     PHAREDict dict;
     dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
-    addVector(dict, "B", faceB); // pyphare writes no face velocity: one per population
+    if (withB)
+        addVector(dict, "B", faceB);
+    return dict;
+}
+
+PHAREDict inflowDict()
+{
+    auto dict = baseDict();
     addPopulation(dict, "protons", protonN, protonV, protonVth);
     addPopulation(dict, "alpha", alphaN, alphaV, alphaVth);
     return dict;
@@ -193,30 +201,23 @@ TEST(SuperMagnetofastHybridInflowFactory, populationsNotInTheWindGetOpen)
 }
 
 
+// A wind population the model does not have (a typo) is refused, among valid ones or alone. B5:
+// alone, the message must name it (found in a run: the charge-weighted velocity was computed
+// first, found no charge, and said so, without the name).
 TEST(SuperMagnetofastHybridInflowFactory, refusesAWindPopulationTheModelDoesNotHave)
 {
-    auto dict = inflowDict();
-    addPopulation(dict, "protns", 1.0, protonV, protonVth); // a typo
-    EXPECT_THROW(create(dict), std::runtime_error);
-}
-
-
-// B5: the typo is the only wind population. The message must name it (found in a run: the
-// charge-weighted velocity was computed first, found no charge, and said so, without the name).
-TEST(SuperMagnetofastHybridInflowFactory, aTypoAloneIsNamedInTheMessage)
-{
-    PHAREDict dict;
-    dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
-    addVector(dict, "B", faceB);
-    addPopulation(dict, "protns", 1.0, protonV, protonVth);
-    try
+    for (auto dict : {inflowDict(), baseDict()})
     {
-        create(dict);
-        FAIL() << "no throw";
-    }
-    catch (std::runtime_error const& e)
-    {
-        EXPECT_NE(std::string::npos, std::string{e.what()}.find("protns")) << e.what();
+        addPopulation(dict, "protns", 1.0, protonV, protonVth);
+        try
+        {
+            create(dict);
+            ADD_FAILURE() << "no throw";
+        }
+        catch (std::runtime_error const& e)
+        {
+            EXPECT_NE(std::string::npos, std::string{e.what()}.find("protns")) << e.what();
+        }
     }
 }
 
@@ -227,17 +228,13 @@ TEST(SuperMagnetofastHybridInflowFactory, aTypoAloneIsNamedInTheMessage)
 TEST(SuperMagnetofastHybridInflowFactory, refusesAWindWithoutMeaning)
 {
     {
-        PHAREDict dict;
-        dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
-        addVector(dict, "B", faceB);
+        auto dict = baseDict();
         addPopulation(dict, "protons", protonN, protonV, protonVth);
         addPopulation(dict, "alpha", -0.04, alphaV, alphaVth);
         EXPECT_THROW(create(dict), std::runtime_error) << "negative density";
     }
     {
-        PHAREDict dict;
-        dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
-        addVector(dict, "B", faceB);
+        auto dict = baseDict();
         addPopulation(dict, "protons", protonN, protonV, {0.1, -0.1, 0.1});
         EXPECT_THROW(create(dict), std::runtime_error) << "negative vth";
     }
@@ -248,10 +245,7 @@ TEST(SuperMagnetofastHybridInflowFactory, refusesAMissingKey)
 {
     for (auto const key : {"B", "populations"})
     {
-        PHAREDict dict;
-        dict["type"] = static_cast<int>(BoundaryType::SuperMagnetofastHybridInflow);
-        if (std::string{key} != "B")
-            addVector(dict, "B", faceB);
+        auto dict = baseDict(std::string{key} != "B");
         if (std::string{key} != "populations")
             addPopulation(dict, "protons", 1.0, protonV, protonVth);
         EXPECT_THROW(create(dict), std::runtime_error) << "missing " << key;
