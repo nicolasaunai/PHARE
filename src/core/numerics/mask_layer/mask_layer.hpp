@@ -7,6 +7,7 @@
 
 #include "initializer/data_provider.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -71,9 +72,12 @@ struct MaskLayer
         return 1. - strength * r * r;
     }
 
-    //! true if [lo, up] along the normal overlaps the layer
-    bool reaches(double const lo, double const up) const
+    //! true if the layer overlaps the patch @p box (one node of margin on each side)
+    template<typename Box, typename MeshSize>
+    bool reaches(Box const& box, MeshSize const& dl) const
     {
+        auto const lo = (box.lower[direction] - 1) * dl[direction];
+        auto const up = (box.upper[direction] + 2) * dl[direction];
         return lower ? lo < face + thickness and up >= face
                      : up > face - thickness and lo <= face;
     }
@@ -92,7 +96,10 @@ struct MaskLayer
         if (!(strength > 0. and strength <= 1.))
             throw std::runtime_error("MaskLayer: strength must be in (0, 1], got "
                                      + std::to_string(strength));
-        auto const& b0 = dict["B0"];
+        auto const xyz = [](auto const& v) {
+            return std::array{v["x"].template to<double>(), v["y"].template to<double>(),
+                              v["z"].template to<double>()};
+        };
         std::vector<MaskWind> winds;
         if (dict.contains("winds"))
         {
@@ -101,11 +108,8 @@ struct MaskLayer
             for (std::size_t i = 0; i < nbr; ++i)
             {
                 auto const& w = all[std::to_string(i)];
-                auto const& v = w["velocity"];
                 winds.push_back({w["population"].template to<std::string>(),
-                                 w["density"].template to<double>(),
-                                 {v["x"].template to<double>(), v["y"].template to<double>(),
-                                  v["z"].template to<double>()}});
+                                 w["density"].template to<double>(), xyz(w["velocity"])});
             }
         }
         return {static_cast<std::size_t>(direction),
@@ -113,8 +117,7 @@ struct MaskLayer
                 dict["face"].template to<double>(),
                 thickness,
                 strength,
-                {b0["x"].template to<double>(), b0["y"].template to<double>(),
-                 b0["z"].template to<double>()},
+                xyz(dict["B0"]),
                 std::move(winds)};
     }
 };
@@ -129,10 +132,8 @@ struct MaskLayers
     //! true if a layer masks the ions too
     bool masksIons() const
     {
-        for (auto const& layer : layers)
-            if (!layer.winds.empty())
-                return true;
-        return false;
+        return std::any_of(layers.begin(), layers.end(),
+                           [](auto const& layer) { return !layer.winds.empty(); });
     }
 
     //! reads "mask_layers" in @p algo (the dict of simulation/algo); none if absent
@@ -164,11 +165,9 @@ struct MaskLayers
                 throw std::runtime_error("MaskLayer: a layer along direction "
                                          + std::to_string(layer.direction) + " in a "
                                          + std::to_string(dimension) + "D simulation");
-            auto const d  = layer.direction;
-            auto const lo = (box.lower[d] - 1) * dl[d];
-            auto const up = (box.upper[d] + 2) * dl[d];
-            if (!layer.reaches(lo, up))
+            if (!layer.reaches(box, dl))
                 continue;
+            auto const d = layer.direction;
 
             for (auto const c : {Component::X, Component::Y, Component::Z})
             {
@@ -231,13 +230,9 @@ struct MaskLayers
 
         for (auto const& layer : layers)
         {
-            if (layer.winds.empty() or layer.direction >= dimension)
+            if (layer.winds.empty() or layer.direction >= dimension or !layer.reaches(box, dl))
                 continue;
-            auto const d  = layer.direction;
-            auto const lo = (box.lower[d] - 1) * dl[d];
-            auto const up = (box.upper[d] + 2) * dl[d];
-            if (!layer.reaches(lo, up))
-                continue;
+            auto const d = layer.direction;
 
             for (auto& pop : ions)
             {
