@@ -169,7 +169,7 @@ class ReflectiveBoundary(Boundary):
 _BOUNDARY_NORMAL_INDEX = {"x": 0, "y": 1, "z": 2}
 
 
-def _normalize_inflow_scalar(location, key, val, ndim, positive=False):
+def _normalize_inflow_scalar(location, key, val, positive=False):
     """A prescribable inflow scalar: a finite float."""
     if (
         not isinstance(val, numbers.Real)
@@ -183,7 +183,7 @@ def _normalize_inflow_scalar(location, key, val, ndim, positive=False):
     return float(val)
 
 
-def _normalize_inflow_vector(location, key, vec, ndim):
+def _normalize_inflow_vector(location, key, vec):
     """A prescribable inflow 3-vector of finite floats."""
     try:
         comps = list(vec)
@@ -198,12 +198,12 @@ def _normalize_inflow_vector(location, key, vec, ndim):
             f"got a {len(comps)}-element sequence"
         )
     return tuple(
-        _normalize_inflow_scalar(location, f"{key}[{i}]", c, ndim)
+        _normalize_inflow_scalar(location, f"{key}[{i}]", c)
         for i, c in enumerate(comps)
     )
 
 
-def _normalize_inflow_velocity(location, velocity, ndim, thermal_source=False):
+def _normalize_inflow_velocity(location, velocity, thermal_source=False):
     """Return velocity as a (vx, vy, vz) tuple of floats.
 
     A scalar constant is interpreted as the inward-normal speed: it is stored with a
@@ -223,7 +223,7 @@ def _normalize_inflow_velocity(location, velocity, ndim, thermal_source=False):
         v[normal_idx] = sign * float(velocity)
         v = tuple(v)
     else:
-        v = _normalize_inflow_vector(location, "velocity", velocity, ndim)
+        v = _normalize_inflow_vector(location, "velocity", velocity)
     inward = sign * v[normal_idx]
     if thermal_source:
         if inward < 0:
@@ -320,13 +320,13 @@ class SuperMagnetofastInflowBoundary(Boundary):
 
     def __post_init__(self, location, ndim):
         self.density = _normalize_inflow_scalar(
-            location, "density", self.density, ndim, positive=True
+            location, "density", self.density, positive=True
         )
         self.pressure = _normalize_inflow_scalar(
-            location, "pressure", self.pressure, ndim, positive=True
+            location, "pressure", self.pressure, positive=True
         )
-        self.velocity = _normalize_inflow_velocity(location, self.velocity, ndim)
-        self.B = _normalize_inflow_vector(location, "B", self.B, ndim)
+        self.velocity = _normalize_inflow_velocity(location, self.velocity)
+        self.B = _normalize_inflow_vector(location, "B", self.B)
 
     def populate_dict(self, dp, bc_path, ndim):
         super().populate_dict(dp, bc_path, ndim)
@@ -336,9 +336,9 @@ class SuperMagnetofastInflowBoundary(Boundary):
         _add_inflow_vector(dp, bc_path, "B", self.B)
 
 
-def _normalize_thermal_velocity(location, vth, ndim):
+def _normalize_thermal_velocity(location, vth):
     """Return the thermal velocity as a (vthx, vthy, vthz) tuple of non-negative floats."""
-    v = _normalize_inflow_vector(location, "vth", vth, ndim)
+    v = _normalize_inflow_vector(location, "vth", vth)
     if any(c < 0 for c in v):
         raise ValueError(
             f"'vth' at inflow boundary '{location}' must have non-negative components, "
@@ -347,7 +347,7 @@ def _normalize_thermal_velocity(location, vth, ndim):
     return v
 
 
-def _normalize_inflow_population(location, name, pop, face_velocity, ndim):
+def _normalize_inflow_population(location, name, pop, face_velocity):
     """Return the wind of one population as a dict {density, velocity, vth}.
 
     'density' and 'vth' are required. 'velocity' is the population's own velocity; without it,
@@ -379,12 +379,12 @@ def _normalize_inflow_population(location, name, pop, face_velocity, ndim):
     velocity = pop.get("velocity")
     return {
         "density": _normalize_inflow_scalar(
-            location, f"{name}/density", pop["density"], ndim, positive=True
+            location, f"{name}/density", pop["density"], positive=True
         ),
         "velocity": face_velocity
         if velocity is None
-        else _normalize_inflow_velocity(location, velocity, ndim, thermal_source=True),
-        "vth": _normalize_thermal_velocity(location, pop["vth"], ndim),
+        else _normalize_inflow_velocity(location, velocity, thermal_source=True),
+        "vth": _normalize_thermal_velocity(location, pop["vth"]),
     }
 
 
@@ -431,9 +431,9 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
             self.mask_layer = normalize_mask_layer(location, self.mask_layer)
         if self.velocity is not None:
             self.velocity = _normalize_inflow_velocity(
-                location, self.velocity, ndim, thermal_source=True
+                location, self.velocity, thermal_source=True
             )
-        self.B = _normalize_inflow_vector(location, "B", self.B, ndim)
+        self.B = _normalize_inflow_vector(location, "B", self.B)
 
         if not isinstance(self.populations, dict) or not self.populations:
             raise ValueError(
@@ -457,7 +457,7 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
                 f"needs its own 'velocity'; missing for {missing}"
             )
         self.populations = {
-            name: _normalize_inflow_population(location, name, pop, self.velocity, ndim)
+            name: _normalize_inflow_population(location, name, pop, self.velocity)
             for name, pop in self.populations.items()
         }
 
