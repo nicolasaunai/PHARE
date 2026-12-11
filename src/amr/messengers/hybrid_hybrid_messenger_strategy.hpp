@@ -9,6 +9,7 @@
 #include "core/numerics/interpolator/interpolator.hpp"
 #include "core/numerics/moments/moments.hpp"
 #include "core/numerics/boundary_condition/daughton_face_sums.hpp"
+#include "core/numerics/boundary_condition/open_face_fit.hpp"
 
 #include "refiner_pool.hpp"
 #include "synchronizer_pool.hpp"
@@ -31,6 +32,8 @@
 #include "amr/data/particles/particles_variable_fill_pattern.hpp"
 #include "amr/data/field/time_interpolate/field_linear_time_interpolate.hpp"
 #include "amr/data/particles/particle_boundary_patch_strategy.hpp"
+#include "amr/utilities/boundary/physical_boundary_boxes.hpp"
+#include "amr/utilities/box/amr_box.hpp"
 
 #include <SAMRAI/hier/IntVector.h>
 #include <SAMRAI/hier/Patch.h>
@@ -41,6 +44,7 @@
 
 #include <map>
 #include <memory>
+#include <ranges>
 #include <algorithm>
 #include <array>
 #include <string>
@@ -306,8 +310,11 @@ namespace amr
             // the new root patches start without a stock (regrid only copies the domain
             // particles), so draw it again
             if (isRegriddingL0)
+            {
                 applyParticleBoundaryConditions(hybridModel.state.ions, *level, initDataTime,
                                                 /*dt=*/0., core::ParticleBoundaryStage::Init);
+                initOpenFaceStates_(hybridModel, *level);
+            }
 
             // levelGhostNew will be refined in next firstStep
 
@@ -444,6 +451,27 @@ namespace amr
                 or stage == core::ParticleBoundaryStage::Moments)
                 for (auto& refiner : daughtonSumRefiners_)
                     refiner.fill(level.getLevelNumber(), time);
+        }
+
+
+
+        /**
+         * @brief Fit the ghost state of every open face on @p level, for the step that starts:
+         * on each patch touching one, each face node gets the populations' fit at nodes 1 and 2
+         * inside the face (their border-summed sum fields, smoothed along the face), B next to
+         * the face and P_e at node 1 (core::fitOpenFace). The particle, B and E conditions of
+         * the face read it.
+         *
+         * The sum fields are those of the last Moments (or Init) stage, border-summed by
+         * applyParticleBoundaryConditions. Root level only for now, as the particle conditions;
+         * the state is keyed by level number, so other levels can come.
+         */
+        void
+        updateOpenFaceStates(IonsT& ions, VecFieldT& B, FieldT& electronPressure, level_t& level,
+                             double const /*time: for the time filter (fitMemory), later*/) override
+        {
+            PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::updateOpenFaceStates");
+            fitOpenFaces_(ions, B, electronPressure, ElectronPressure::computed, level);
         }
 
 
@@ -660,6 +688,10 @@ namespace amr
             // first draw of the stock beyond the inflow faces
             applyParticleBoundaryConditions(hybridModel.state.ions, level, initDataTime,
                                             /*dt=*/0., core::ParticleBoundaryStage::Init);
+
+            // the open faces' state, from the sums just deposited: the Moments deposit of the
+            // level creation reads it
+            initOpenFaceStates_(hybridModel, level);
 
             // J ghosts need no filling here: J is computed locally by Ampere on
             // physical+1, exactly the layer the Ohm laplacian reads.
@@ -941,6 +973,83 @@ namespace amr
 
 
 
+        //! does P_e hold the current state? Not at level creation: the first Ohm comes after
+        //! the moments, whose deposit needs the open faces' state
+        enum class ElectronPressure { computed, notComputedYet };
+
+        //! at level creation (and a level-0 regrid) the state is the fit alone (a = 0): P_e is
+        //! not computed yet. The first step fits it again, with P_e
+        void initOpenFaceStates_(HybridModel& model, level_t& level)
+        {
+            auto& state = model.state;
+            fitOpenFaces_(state.ions, state.electromag.B, state.electrons.pressure(),
+                          ElectronPressure::notComputedYet, level);
+        }
+
+        void fitOpenFaces_(IonsT& ions, VecFieldT& B, FieldT& electronPressure,
+                           ElectronPressure const pressure, level_t& level)
+        {
+            // root level only for now, as the particle conditions
+            bool const isRootLevel = level.getLevelNumber() == rootLevelNumber;
+            if (!isRootLevel or !hasOpenFace_())
+                return;
+
+            FieldT const* const Pe
+                = pressure == ElectronPressure::computed ? &electronPressure : nullptr;
+            for (auto& patch : level)
+            {
+                auto dataOnPatch       = resourcesManager_->setOnPatch(*patch, B, electronPressure);
+                auto const layout      = layoutFromPatch<GridLayoutT>(*patch);
+                auto const populations = populationSumFields_(ions, *patch);
+                forEachOpenFace_(*patch, [&](auto& state, auto const& face) {
+                    core::fitOpenFace(state, level.getLevelNumber(), face, populations, B, Pe,
+                                      layout);
+                });
+            }
+        }
+
+        //! the sum fields and the mass of each population on @p patch, in the ions' order (the
+        //! strategies were made in that order)
+        std::vector<core::PopulationSumFields<FieldT>>
+        populationSumFields_(IonsT const& ions, patch_t const& patch) const
+        {
+            assert(partBoundaryStrats_.size() == ions.size());
+            std::vector<core::PopulationSumFields<FieldT>> populations;
+            populations.reserve(ions.size());
+            for (std::size_t i = 0; i < ions.size(); ++i)
+                populations.push_back({partBoundaryStrats_[i]->sumFields(patch), ions[i].mass()});
+            return populations;
+        }
+
+        //! true if a face of the domain is open: it has a ghost state to fit
+        bool hasOpenFace_() const
+        {
+            auto const isOpen = [&](std::size_t const location) {
+                auto const* boundary
+                    = boundaryManager_->getBoundary(static_cast<core::BoundaryLocation>(location));
+                return boundary and boundary->openFaceState();
+            };
+            return std::ranges::any_of(std::views::iota(std::size_t{0}, 2 * dimension), isOpen);
+        }
+
+        //! call @p fn(state, face) for each open face that @p patch touches
+        template<typename Fn>
+        void forEachOpenFace_(patch_t const& patch, Fn&& fn) const
+        {
+            auto const patchCells = phare_box_from<dimension>(patch.getBox());
+            forEachPhysicalBoundaryBox<dimension>(
+                patch, particleGhostWidth_, *boundaryManager_, [&](auto const& boundaryBox) {
+                    auto const state  = boundaryBox.boundary.openFaceState();
+                    bool const isFace = boundaryBox.codim == 1; // the face nodes, not a corner
+                    if (!state or !isFace)
+                        return;
+                    fn(*state, core::OpenFaceOnPatch<dimension>{boundaryBox.location, patchCells,
+                                                                boundaryBox.box});
+                });
+        }
+
+
+
         /**
          * @brief Create one ParticleBoundaryPatchStrategy per ion population.
          *
@@ -1188,6 +1297,11 @@ namespace amr
         //! ResourceManager shared with other objects (like the HybridModel)
         std::shared_ptr<ResourcesManagerT> resourcesManager_;
         std::shared_ptr<BoundaryManagerT> boundaryManager_;
+
+        //! the ghost cells beyond a face that the boundary boxes cover, as for the particles
+        SAMRAI::hier::IntVector const particleGhostWidth_{
+            SAMRAI::tbox::Dimension{static_cast<unsigned short>(dimension)},
+            static_cast<int>(GridLayoutT::options.particle_ghost_width)};
 
 
         int const firstLevel_;

@@ -401,6 +401,14 @@ void SolverPPC<HybridModel, AMR_Types>::advanceLevel(hierarchy_t const& hierarch
     auto& level       = setup_level(hierarchy, levelNumber, model);
 
     {
+        // the open faces' ghost state for this step, from the state at its start: the particle
+        // conditions read it from StepStart on, the B and E conditions at each ghost fill
+        PHARE_LOG_SCOPE(1, "SolverPPC::advanceLevel::openFaceStates");
+        fromCoarser.updateOpenFaceStates(model.state.ions, model.state.electromag.B,
+                                         model.state.electrons.pressure(), level, currentTime);
+    }
+
+    {
         // the only moment where the boundary conditions know the duration of the coming step
         // before any particle moves (it can change every step with an adaptive time step)
         PHARE_LOG_SCOPE(1, "SolverPPC::advanceLevel::particleBC::StepStart");

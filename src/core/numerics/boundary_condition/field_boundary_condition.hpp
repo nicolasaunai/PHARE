@@ -22,7 +22,8 @@ enum class FieldBoundaryConditionType : int {
     Symmetric,
     Neumann,
     DivergenceFreeTransverseNeumann,
-    DivergenceFreeTransverseDirichlet
+    DivergenceFreeTransverseDirichlet,
+    OpenFaceE
 };
 
 /**

@@ -5,6 +5,7 @@
 #include "core/data/field/field_traits.hpp"
 #include "core/data/vecfield/vecfield.hpp"
 #include "core/numerics/boundary_condition/field_boundary_condition_resolver.hpp"
+#include "core/numerics/boundary_condition/open_face_state.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition_resolver.hpp"
 
 #include <concepts>
@@ -42,6 +43,7 @@ public:
     using particle_array_type = ParticleArrayT;
     using particle_condition_type
         = IParticleBoundaryCondition<particle_array_type, field_type, GridLayoutT>;
+    using open_face_state_type = OpenFaceState<GridLayoutT::dimension>;
 
     Boundary() = delete;
     Boundary(BoundaryType type, BoundaryLocation location)
@@ -80,6 +82,19 @@ public:
     {
         auto it = particle_conditions_.find(populationName);
         return (it != particle_conditions_.end()) ? it->second : nullptr;
+    }
+
+
+    /**
+     * @brief The ghost state of an open face, shared by its B, E and particle conditions; null
+     * on a boundary that is not an open face. The messenger fits it (updateOpenFaceStates).
+     */
+    std::shared_ptr<open_face_state_type> openFaceState() const { return openFaceState_; }
+
+    //! make this boundary an open face whose conditions share @p state (the factory does it)
+    void setOpenFaceState(std::shared_ptr<open_face_state_type> state)
+    {
+        openFaceState_ = std::move(state);
     }
 
 
@@ -150,6 +165,8 @@ private:
     /** The list of registered particle boundary conditions on the boundary */
     std::unordered_map<std::string, std::shared_ptr<particle_condition_type>>
         particle_conditions_;
+    /** The ghost state shared by the conditions of an open face, null elsewhere */
+    std::shared_ptr<open_face_state_type> openFaceState_;
 };
 
 } // namespace PHARE::core

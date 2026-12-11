@@ -13,6 +13,7 @@
 
 #include "core/def.hpp"
 #include "core/numerics/boundary_condition/daughton_face_sums.hpp"
+#include "core/numerics/boundary_condition/open_face_fit.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 #include "core/utilities/box/box.hpp"
 
@@ -95,6 +96,19 @@ public:
 
     NO_DISCARD std::string const& populationName() const { return populationName_; }
 
+    using sum_fields_type
+        = std::array<typename boundary_condition_type::field_type*, core::daughton::nbrSums>;
+
+    //! the population's 10 sum fields on @p patch; null pointers if it has none (hasSums)
+    NO_DISCARD sum_fields_type sumFields(SAMRAI::hier::Patch const& patch) const
+    {
+        sum_fields_type fields{};
+        if (hasSums())
+            for (std::size_t k = 0; k < core::daughton::nbrSums; ++k)
+                fields[k] = &*field_data_type::getField(patch, sumIds_[k]); // Grid -> its Field
+        return fields;
+    }
+
     /**
      * @brief Apply, on @p patch, the boundary conditions that act at this moment of the step.
      *
@@ -132,7 +146,7 @@ public:
                                particles.levelGhostParticles,
                                *field_data_type::getField(patch, densityId_), flux};
                 if (hasSums())
-                    data.sums = sumFields_(patch);
+                    data.sums = sumFields(patch);
 
                 condition->apply(stage, data, boundaryBox.location, boundaryBox.box,
                                  field_data_type::getLayout(patch, densityId_), time, dt);
@@ -140,49 +154,41 @@ public:
     }
 
 private:
-    //! the 10 sum fields of the population on @p patch
-    std::array<typename boundary_condition_type::field_type*, core::daughton::nbrSums>
-    sumFields_(SAMRAI::hier::Patch const& patch) const
-    {
-        std::array<typename boundary_condition_type::field_type*, core::daughton::nbrSums> fields;
-        for (std::size_t k = 0; k < core::daughton::nbrSums; ++k)
-            fields[k] = &*field_data_type::getField(patch, sumIds_[k]); // Grid -> its Field
-        return fields;
-    }
-
     /**
      * @brief Zero the 10 sum fields of @p patch and deposit, with the order-1 hat, the particles
-     * that the fit of a face reads (the face node and node 1): those in the 2 cells next to each
-     * face whose condition usesFaceSums(), along the whole face and the ghost overhang. That is
-     * the domain particles, the ones in transit to a neighbour (patchGhostParticles: this patch
-     * deposits them, the border sums carry it over) and the strays (in levelGhostParticles, in a
-     * neighbour's cells, this patch holds the only copy). Nothing if no face here reads them.
+     * that the fits of the faces read: those in the core::faceSumBandDepth (3) cells next to each
+     * face whose condition usesFaceSums(), along the whole face and the ghost overhang. With the
+     * order-1 hat node k gathers the cells k - 1 and k, so the face node (with the ghost layer),
+     * node 1 (Daughton) and node 2 (open face, which reads nodes 1 and 2) are complete; a third
+     * cell only adds to nodes 2 and 3, which the Daughton fit does not read. That is the domain
+     * particles, the ones in transit to a neighbour (patchGhostParticles: this patch deposits
+     * them, the border sums carry it over) and the strays (in levelGhostParticles, in a
+     * neighbour's cells, this patch holds the only copy).
      * At Moments the Daughton condition then adds its ghost layer beyond the face (decision B,
      * 2026-12-02): the face node of the sums is full, as the one of rho.
+     *
+     * A patch with no such face zeroes its fields too: they are allocated with NaNs, and the
+     * border sums add a patch's ghost nodes into its neighbours' nodes, near the face included.
      */
     void depositSums_(SAMRAI::hier::Patch const& patch) const
     {
+        auto const fields = sumFields(patch);
+        for (auto* field : fields)
+            field->zero();
+
         auto const domainBox = phare_box_from<dimension>(patch.getBox());
         std::vector<core::Box<int, dimension>> bands, strays;
         forEachPhysicalBoundaryBox<dimension>(
             patch, ghostWidth_, boundaryManager_, [&](boundary_box_type const& boundaryBox) {
                 if (!getCondition_(boundaryBox)->usesFaceSums())
                     return;
-                auto const normal = static_cast<std::size_t>(core::getDirection(boundaryBox.location));
-                bool const lower  = core::getSide(boundaryBox.location) == core::Side::Lower;
-                auto band         = grow(domainBox, ghostWidth_[0]);
-                band.lower[normal] = lower ? domainBox.lower[normal] : domainBox.upper[normal] - 1;
-                band.upper[normal] = lower ? domainBox.lower[normal] + 1 : domainBox.upper[normal];
-                bands.push_back(band);
+                bands.push_back(core::faceSumBand(domainBox, boundaryBox.location, ghostWidth_[0]));
                 auto const s = core::strayBoxes(boundaryBox.box, domainBox);
                 strays.insert(strays.end(), s.begin(), s.end());
             });
         if (bands.empty())
             return;
 
-        auto const fields = sumFields_(patch);
-        for (auto* field : fields)
-            field->zero();
         auto const& layout = field_data_type::getLayout(patch, sumIds_[0]);
         auto& particles    = getParticlesData_(patch);
         auto const inBands = [&](auto const& cell) { return core::isIn(core::Point{cell}, bands); };

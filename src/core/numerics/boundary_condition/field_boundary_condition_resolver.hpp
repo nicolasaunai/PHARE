@@ -10,6 +10,7 @@
 #include "core/numerics/boundary_condition/field_boundary_condition_divergence_free_transverse_neumann.hpp"
 #include "core/numerics/boundary_condition/field_boundary_condition_neumann.hpp"
 #include "core/numerics/boundary_condition/field_boundary_condition_none.hpp"
+#include "core/numerics/boundary_condition/field_boundary_condition_open_face_e.hpp"
 #include "core/numerics/boundary_condition/field_boundary_condition_symmetric.hpp"
 
 namespace PHARE::core
@@ -67,6 +68,13 @@ struct FieldBoundaryConditionSelector<FieldBoundaryConditionType::DivergenceFree
     // only makes sense for a vector field
     template<IsVecField VecFieldT, typename GridLayoutT>
     using type = FieldBoundaryConditionDivergenceFreeTransverseDirichlet<VecFieldT, GridLayoutT>;
+};
+
+template<>
+struct FieldBoundaryConditionSelector<FieldBoundaryConditionType::OpenFaceE>
+{
+    template<typename ScalarOrTensorFieldT, typename GridLayoutT>
+    using type = FieldBoundaryConditionOpenFaceE<ScalarOrTensorFieldT, GridLayoutT>;
 };
 
 template<FieldBoundaryConditionType type, IsScalarOrTensorField ScalarOrTensorFieldT,

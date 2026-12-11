@@ -22,6 +22,7 @@ namespace amr
     {
         using IonsT          = decltype(std::declval<HybridModel>().state.ions);
         using VecFieldT      = decltype(std::declval<HybridModel>().state.electromag.E);
+        using FieldT         = VecFieldT::field_type;
         using IPhysicalModel = HybridModel::Interface;
         using amr_types      = HybridModel::amr_types;
         using patch_t        = amr_types::patch_t;
@@ -125,6 +126,11 @@ namespace amr
         virtual void applyParticleBoundaryConditions(IonsT& ions, level_t& level,
                                                      double const time, double const dt,
                                                      core::ParticleBoundaryStage const stage)
+            = 0;
+
+        // fit the ghost state of the open faces from the ions, B and the electron pressure
+        virtual void updateOpenFaceStates(IonsT& ions, VecFieldT& B, FieldT& electronPressure,
+                                          level_t& level, double const time)
             = 0;
 
 

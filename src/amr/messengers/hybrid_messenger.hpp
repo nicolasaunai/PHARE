@@ -365,6 +365,19 @@ namespace amr
             strat_->applyParticleBoundaryConditions(ions, level, time, dt, stage);
         }
 
+
+        /**
+         * @brief Fit the ghost state of every open face on @p level (see
+         * HybridHybridMessengerStrategy::updateOpenFaceStates): the particle and field conditions
+         * of these faces read it during the step.
+         */
+        void updateOpenFaceStates(IonsT& ions, VecFieldT& B,
+                                  typename VecFieldT::field_type& electronPressure, level_t& level,
+                                  double const time)
+        {
+            strat_->updateOpenFaceStates(ions, B, electronPressure, level, time);
+        }
+
         /* -------------------------------------------------------------------------
                             End HybridMessenger Interface
            -------------------------------------------------------------------------*/
