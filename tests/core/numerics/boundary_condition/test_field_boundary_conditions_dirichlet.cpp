@@ -3,6 +3,11 @@
 #include "core/numerics/boundary_condition/field_boundary_condition_dirichlet.hpp"
 #include "tests/core/numerics/boundary_condition/hybrid_bc_test_fixtures.hpp"
 
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
 using namespace PHARE::core;
 
 
@@ -130,6 +135,38 @@ TEST_F(FieldBC3D, DirichletAtZBoundaries)
                 EXPECT_DOUBLE_EQ(field(ix, iy, g), expected) << "lower g=" << g;
                 EXPECT_DOUBLE_EQ(field(ix, iy, allocZ - 1 - g), expected) << "upper g=" << g;
             }
+}
+
+
+// A driven face: the imposed value is factor(t) x the value, t being the time the condition is
+// applied at (each solver stage fills its ghosts at its own time).
+TEST(DirichletWithARamp, imposesTheRampedValueOfTheTimeItIsAppliedAt)
+{
+    GridLayout1D layout{{0.1}, {nCells}, {0.0}};
+    UsableTensorField<1, 1> E{"E", layout, HybridQuantity::Vector::E};
+    std::array<double, 3> const value{1.0, -2.0, 0.5};
+    double const duration = 4.0;
+    FieldBoundaryConditionDirichlet<VecField1D, GridLayout1D> bc{
+        value, DirichletExtrapolation::Constant, Ramp{.duration = duration}};
+
+    struct At
+    {
+        double time;
+        double factor; // sin^2(pi t / (2 duration)), by hand
+    };
+    for (auto const at :
+         {At{0.25 * duration, (1. - std::sqrt(2.) / 2.) / 2.}, At{2. * duration, 1.}, At{0., 0.}})
+    {
+        bc.apply(E.super(), BoundaryLocation::XLower, lowerGhostCellBox(), layout, at.time);
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            auto const qty   = HybridQuantity::componentsQuantities(HybridQuantity::Vector::E)[c];
+            auto const start = layout.physicalStartIndex(qty, Direction::X);
+            for (std::uint32_t i = 0; i < start; ++i)
+                EXPECT_NEAR(at.factor * value[c], E[c](i), 1e-14)
+                    << "t = " << at.time << ", component " << c << ", ghost node " << i;
+        }
+    }
 }
 
 

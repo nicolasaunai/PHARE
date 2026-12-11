@@ -4,6 +4,7 @@
 #include "core/boundary/boundary_defs.hpp"
 #include "core/data/ions/particle_initializers/maxwellian_particle_initializer.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
+#include "core/numerics/boundary_condition/ramp.hpp"
 #include "core/numerics/interpolator/interpolator.hpp"
 #include "core/utilities/random.hpp"
 #include "core/def.hpp"
@@ -29,7 +30,9 @@ namespace PHARE::core
  * "stock"), and those that cross it during a push enter the domain.
  *
  * It holds the inflow plasma given by the user (density, bulk velocity, thermal velocity) and,
- * from the population, the number of particles per cell and the random seed.
+ * from the population, the number of particles per cell and the random seed. With a Ramp (a
+ * driven face that starts smoothly), the stock drawn at time t moves at factor(t) x the bulk
+ * velocity; density and thermal velocity are not ramped.
  *
  *     Init              draw the stock in the box
  *     PredictedRefill   draw the stock of the new time in the box, in a temp stock (the real one
@@ -71,13 +74,15 @@ public:
      * @param velocity inflow bulk velocity (x, y, z).
      * @param thermalVelocity inflow thermal velocity (x, y, z).
      * @param population the population: name, particles per cell, seed.
+     * @param ramp the rise of the bulk velocity from 0; none by default: full velocity at once.
      */
     ParticleBoundaryConditionInflow(double const density, std::array<double, 3> const& velocity,
                                     std::array<double, 3> const& thermalVelocity,
-                                    ParticleBoundaryInfo const& population)
+                                    ParticleBoundaryInfo const& population, Ramp const ramp = {})
         : density_{density}
         , velocity_{velocity}
         , thermalVelocity_{thermalVelocity}
+        , ramp_{ramp}
         , nbrParticlesPerCell_{population.nbrParticlesPerCell}
         , seed_{MaxwellianParticleInitializer<ParticleArrayT, GridLayoutT>::baseSeed(
               population.seed)}
@@ -113,6 +118,7 @@ public:
     NO_DISCARD std::array<double, 3> const& velocity() const { return velocity_; }
     NO_DISCARD std::array<double, 3> const& thermalVelocity() const { return thermalVelocity_; }
     NO_DISCARD std::uint32_t nbrParticlesPerCell() const { return nbrParticlesPerCell_; }
+    NO_DISCARD Ramp const& ramp() const { return ramp_; }
 
     /** @brief Inflow acts at every stage but StepStart. */
     bool actsAt(ParticleBoundaryStage const stage) const override
@@ -207,19 +213,31 @@ private:
      * or a std::vector of particles).
      *
      * The time is mixed into the key: without it, each Refill would draw exactly the same
-     * particles in a cell, and the same pattern would enter at every step. */
+     * particles in a cell, and the same pattern would enter at every step. The bulk velocity is
+     * that of @p time too: PredictedRefill and Refill of a step run at the same new time, so the
+     * kept temp stock is the one a Refill would draw. */
     template<typename Particles>
     void drawStock_(Particles& stock, Box<int, Super::dimension> const& box,
                     GridLayoutT const& gridLayout, double const time) const
     {
         auto const seed = hash_combine(seed_, std::bit_cast<std::uint64_t>(time));
-        loadMaxwellianInBox(stock, box, density_, velocity_, thermalVelocity_,
+        loadMaxwellianInBox(stock, box, density_, bulkVelocityAt_(time), thermalVelocity_,
                             nbrParticlesPerCell_, seed, populationKey_, gridLayout.levelNumber());
+    }
+
+    //! factor(t) x the bulk velocity; without a ramp the factor is 1: velocity_ bit for bit
+    std::array<double, 3> bulkVelocityAt_(double const time) const
+    {
+        auto velocity = velocity_;
+        for (auto& component : velocity)
+            component *= ramp_.factor(time);
+        return velocity;
     }
 
     double density_;
     std::array<double, 3> velocity_;
     std::array<double, 3> thermalVelocity_;
+    Ramp ramp_;
     std::uint32_t nbrParticlesPerCell_;
     std::uint64_t seed_;          //!< key base, drawn once if the population has no seed
     std::uint64_t populationKey_; //!< two populations must not get the same particles

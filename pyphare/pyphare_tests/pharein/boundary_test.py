@@ -1076,7 +1076,7 @@ class TestPrescribedFaceIsTheBaseOfTheInflow(unittest.TestCase):
                     **{flag: True},
                 )
 
-    def test_the_normal_b_check_follows_fixed_B(self):
+    def test_the_normal_b_check_runs_when_a_field_reads_B(self):
         from types import SimpleNamespace
 
         def check(bc):
@@ -1096,13 +1096,77 @@ class TestPrescribedFaceIsTheBaseOfTheInflow(unittest.TestCase):
             B=[1, 0, 0],
             populations=self.wind,
         )
-        check(self._resolve(**face))  # B not imposed: no check
-        check(self._resolve(**face, fixed_E=True))
-        with self.assertRaisesRegex(ValueError, "xlower"):
-            check(self._resolve(**face, fixed_B=True))
+        check(self._resolve(**face))  # neither field reads B: no check
+        # fixed_B: a jump of B_n; fixed_E: E = -V x B of another B_n than the box's
+        for flag in ("fixed_B", "fixed_E"):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "xlower"):
+                check(self._resolve(**face, **{flag: True}))
         face["type"] = "super-magnetofast-hybrid-inflow"
         with self.assertRaisesRegex(ValueError, "xlower"):
             check(self._resolve(**face))
+        # the same B_n as the box: accepted
+        face["B"] = [0.5, 0, 0]
+        check(self._resolve(**face))
+
+
+class TestRampTime(unittest.TestCase):
+    """'ramp_time' of a prescribed-hybrid-face: the drive (E and the bulk velocity of the drawn
+    particles) rises smoothly from 0 over that time. A float >= 0, default 0 (no ramp); not a key
+    of super-magnetofast-hybrid-inflow, whose wind is there from the start."""
+
+    def _resolve(self, **keys):
+        bc = {
+            "type": "prescribed-hybrid-face",
+            "velocity": [0.0, -0.2, 0.0],
+            "B": [1.0, 0.0, 0.0],
+            "populations": {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
+            "fixed_E": True,
+            **keys,
+        }
+        return boundary.resolve_boundaries(
+            2,
+            domain_boundaries={"yupper": bc, "ylower": {"type": "open"}},
+            model_options=["HybridModel"],
+        )[1]["yupper"]
+
+    def test_default_is_no_ramp(self):
+        self.assertEqual(0.0, self._resolve().ramp_time)
+
+    def test_a_ramp_is_kept_as_a_float(self):
+        bc = self._resolve(ramp_time=5)
+        self.assertEqual(5.0, bc.ramp_time)
+        self.assertIsInstance(bc.ramp_time, float)
+
+    def test_bad_ramp_times_rejected(self):
+        for bad in (-1.0, float("nan"), float("inf"), True, "5"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "ramp_time"):
+                self._resolve(ramp_time=bad)
+
+    def test_populate_dict_writes_it(self):
+        for ramp_time in (0.0, 5.0):
+            with self.subTest(ramp_time=ramp_time):
+                dp = _Recorder()
+                self._resolve(ramp_time=ramp_time).populate_dict(dp, "bc", 2)
+                self.assertEqual(ramp_time, dp.values["bc/ramp_time"])
+
+    def test_refused_on_the_super_magnetofast_inflow(self):
+        inflow = {
+            "type": "super-magnetofast-hybrid-inflow",
+            "velocity": [0.0, -0.2, 0.0],
+            "B": [1.0, 0.0, 0.0],
+            "populations": {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
+        }
+
+        def resolve(bc):
+            return boundary.resolve_boundaries(
+                2,
+                domain_boundaries={"yupper": bc, "ylower": {"type": "open"}},
+                model_options=["HybridModel"],
+            )
+
+        resolve(inflow)  # the same face without the key is valid
+        with self.assertRaisesRegex(ValueError, r"does not take \['ramp_time'\]"):
+            resolve({**inflow, "ramp_time": 5.0})
 
 
 if __name__ == "__main__":

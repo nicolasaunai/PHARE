@@ -398,6 +398,76 @@ TEST_F(InflowMoments2D, momentsDepositsTheDensityAndTheFluxOfTheWind)
 }
 
 
+// A driven face that starts smoothly: the stock drawn at time t moves at factor(t) x V, with the
+// density and the thermal velocity unchanged. It is the stock of an unramped wind of velocity
+// factor(t) x V (same key, same particles), so its mean velocity is factor(t) x V.
+TEST_F(InflowMoments2D, withARampTheStockOfTimeTMovesAtTheRampedVelocity)
+{
+    double const duration = 2.;
+    std::array<double, 3> const V{1., -0.4, 0.2};
+    std::array<double, 3> const vth{.3, .3, .3};
+    ParticleBoundaryInfo const pop{"protons", ppc, 42};
+    InflowT ramped{density, V, vth, pop, Ramp{.duration = duration}};
+
+    struct At
+    {
+        double time;
+        double factor; // sin^2(pi t / (2 duration)), by hand
+    };
+    for (auto const at : {At{0., 0.}, At{0.5 * duration, 0.5}, At{2. * duration, 1.}})
+    {
+        SCOPED_TRACE("t = " + std::to_string(at.time));
+        std::array<double, 3> rampedV{};
+        for (std::size_t c = 0; c < 3; ++c)
+            rampedV[c] = Ramp{.duration = duration}.factor(at.time) * V[c];
+        InflowT reference{density, rampedV, vth, pop};
+
+        Arrays withRamp{particleBox}, withoutRamp{particleBox};
+        Moments moments{layout};
+        apply(ramped, ParticleBoundaryStage::Init, withRamp, moments, at.time);
+        apply(reference, ParticleBoundaryStage::Init, withoutRamp, moments, at.time);
+        expectSameParticles(withRamp.stock, withoutRamp.stock);
+
+        // the mean velocity: vth / sqrt(N) of noise, N = ghost cells x ppc = 500
+        std::array<double, 3> mean{0., 0., 0.};
+        for (auto const& p : withRamp.stock)
+            for (std::size_t c = 0; c < 3; ++c)
+                mean[c] += p.v[c] / static_cast<double>(withRamp.stock.size());
+        double const sigma = 0.3 / std::sqrt(static_cast<double>(withRamp.stock.size()));
+        for (std::size_t c = 0; c < 3; ++c)
+            EXPECT_NEAR(at.factor * V[c], mean[c], 3. * sigma) << "component " << c;
+    }
+}
+
+
+// The stages of a step run at their own time: PredictedRefill and Refill of a step share the new
+// time, so the Refill reuses the kept stock, ramped as at that time.
+TEST_F(InflowMoments2D, withARampRefillGivesTheStockOfItsOwnTime)
+{
+    double const duration = 2.;
+    double const t        = 0.3;
+    InflowT ramped{density,
+                   {1., 0., 0.},
+                   {.3, .3, .3},
+                   ParticleBoundaryInfo{"protons", ppc, 42},
+                   Ramp{.duration = duration}};
+
+    Arrays stepped{particleBox}, drawnAtT{particleBox};
+    Moments moments{layout};
+    apply(ramped, ParticleBoundaryStage::Init, stepped, moments, 0.);
+    apply(ramped, ParticleBoundaryStage::PredictedRefill, stepped, moments, t);
+    apply(ramped, ParticleBoundaryStage::Refill, stepped, moments, t);
+
+    InflowT fresh{density,
+                  {1., 0., 0.},
+                  {.3, .3, .3},
+                  ParticleBoundaryInfo{"protons", ppc, 42},
+                  Ramp{.duration = duration}};
+    apply(fresh, ParticleBoundaryStage::Init, drawnAtT, moments, t);
+    expectSameParticles(stepped.stock, drawnAtT.stock);
+}
+
+
 // C3: the draws are keyed. Same key, same particles; change one part of the key (time,
 // population, level, seed) and the particles change.
 namespace

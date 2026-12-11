@@ -483,6 +483,11 @@ class PrescribedHybridFaceBoundary(Boundary):
     used and may be left out. Both False: a known plasma through mirror fields. fixed_E only: a
     driven face (E along the face is the drive, B along it floats). Both True:
     super-magnetofast-hybrid-inflow, if the wind enters.
+
+    'ramp_time' (>= 0, default 0 = none): the drive starts smoothly instead of as a step, which
+    would launch a fast front. The imposed E and the bulk velocity of the drawn particles are both
+    f(t) times their value, f = sin^2(pi t / (2 ramp_time)) up to ramp_time, then 1. B, the
+    densities and the thermal velocities are not ramped.
     """
 
     type = "prescribed-hybrid-face"
@@ -495,6 +500,7 @@ class PrescribedHybridFaceBoundary(Boundary):
     B: object = None  # required when fixed_B or fixed_E
     fixed_B: object = False
     fixed_E: object = False
+    ramp_time: object = 0.0  # 0: no ramp
 
     def __post_init__(self, location, ndim):
         where = f"{self.type} boundary '{location}'"
@@ -503,6 +509,9 @@ class PrescribedHybridFaceBoundary(Boundary):
                 raise TypeError(
                     f"'{key}' at {where} must be True or False, got {getattr(self, key)!r}"
                 )
+        self.ramp_time = _checked_number(
+            where, "ramp_time", self.ramp_time, ">= 0", lambda t: t >= 0
+        )
         if self.velocity is not None:
             self.velocity = _normalize_inflow_velocity(
                 location, self.velocity, ndim, self.normal_wind
@@ -548,6 +557,7 @@ class PrescribedHybridFaceBoundary(Boundary):
             _add_inflow_vector(dp, bc_path, "B", self.B)
         dp.add_bool(f"{bc_path}/fixed_B", self.fixed_B)
         dp.add_bool(f"{bc_path}/fixed_E", self.fixed_E)
+        dp.add_double(f"{bc_path}/ramp_time", self.ramp_time)
         # one velocity per population: C++ computes the velocity of E from them
         for name, pop in self.populations.items():
             pop_path = f"{bc_path}/populations/{name}"
@@ -559,7 +569,8 @@ class PrescribedHybridFaceBoundary(Boundary):
 @dataclass(kw_only=True)
 class SuperMagnetofastHybridInflowBoundary(PrescribedHybridFaceBoundary):
     """Inflow of a drifting Maxwellian plasma into a hybrid simulation: a prescribed-hybrid-face
-    with B and E both imposed (not user keys here) and a wind that does not leave the box.
+    with B and E both imposed (not user keys here, nor is ramp_time) and a wind that does not
+    leave the box.
 
     The normal velocity of the wind may be zero: a thermal source, only the thermal motion of
     the particles then carries them in. 'B' is required.
@@ -575,6 +586,8 @@ class SuperMagnetofastHybridInflowBoundary(PrescribedHybridFaceBoundary):
     B: object  # required: both fields read it
     fixed_B: object = field(default=True, init=False)
     fixed_E: object = field(default=True, init=False)
+    # the wind is there from the start: no ramp
+    ramp_time: object = field(default=0.0, init=False)
 
 
 @dataclass
@@ -794,11 +807,12 @@ def resolve_boundaries(ndim, **kwargs):
 
 
 def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
-    """On every face that imposes B (fixed_B: super-magnetofast-inflow,
-    super-magnetofast-hybrid-inflow, prescribed-hybrid-face with fixed_B), the initial normal
-    magnetic field must equal the normal component of the boundary B, at every cell centre of
-    the face. The face keeps the normal B of the initial state (its ghosts are filled
-    divergence-free): a different B_n in the inflow would be a jump of B_n, so div B != 0.
+    """On every face that reads its 'B' (super-magnetofast-inflow,
+    super-magnetofast-hybrid-inflow, prescribed-hybrid-face with fixed_B or fixed_E), the
+    initial normal magnetic field must equal the normal component of the boundary B, at every
+    cell centre of the face. The face keeps the normal B of the initial state (its ghosts are
+    filled divergence-free): with fixed_B, a different B_n in the inflow would be a jump of B_n,
+    so div B != 0; with fixed_E, E = -V x B would be the field of another B_n than the box's.
 
     b_functions: the initial (bx, by, bz) functions of the model. Raises ValueError.
     """
@@ -806,8 +820,8 @@ def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
 
     domain = sim.simulation_domain()
     for location, bc in sim.domain_boundaries.items():
-        imposes_B = getattr(bc, "fixed_B", False)
-        if not imposes_B:
+        reads_its_B = getattr(bc, "fixed_B", False) or getattr(bc, "fixed_E", False)
+        if not reads_its_B:
             continue
 
         normal = "xyz".index(location[0])

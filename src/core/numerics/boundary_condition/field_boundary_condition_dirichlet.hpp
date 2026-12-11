@@ -5,6 +5,7 @@
 #include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/utilities/box/box_spans.hpp"
 #include "core/numerics/boundary_condition/field_boundary_condition.hpp"
+#include "core/numerics/boundary_condition/ramp.hpp"
 
 #include <array>
 #include <cstddef>
@@ -19,7 +20,8 @@ enum class DirichletExtrapolation : std::uint8_t { Constant = 0, Linear = 1 };
  *
  * Impose a value on the boundary by extrapolating the (tensor) field in the ghost cells, either
  * linearly through the boundary value or as a constant equal to it. The imposed value is a
- * constant, per component for a tensor field.
+ * constant, per component for a tensor field, times an optional Ramp of the time the condition is
+ * applied at (the drive of a driven face starts smoothly); without a ramp it is the constant.
  *
  * @tparam ScalarOrTensorFieldT Type of the field or tensor field.
  * @tparam GridLayoutT Grid layout configuration.
@@ -47,9 +49,10 @@ public:
         , extrapolation_{extrapolation} {};
 
     FieldBoundaryConditionDirichlet(std::array<value_type, N> const& value,
-                                    DirichletExtrapolation extrapolation)
+                                    DirichletExtrapolation extrapolation, Ramp const ramp = {})
         : value_{value}
-        , extrapolation_{extrapolation} {};
+        , extrapolation_{extrapolation}
+        , ramp_{ramp} {};
 
     FieldBoundaryConditionDirichlet(FieldBoundaryConditionDirichlet const&)            = default;
     FieldBoundaryConditionDirichlet& operator=(FieldBoundaryConditionDirichlet const&) = default;
@@ -63,7 +66,7 @@ public:
 
     void apply(ScalarOrTensorFieldT& scalarOrTensorField, BoundaryLocation const boundaryLocation,
                Box<std::uint32_t, dimension> const& localGhostBox, GridLayoutT const& gridLayout,
-               [[maybe_unused]] double const time) override
+               double const time) override
     {
         Direction const direction = getDirection(boundaryLocation);
         Side const side           = getSide(boundaryLocation);
@@ -71,6 +74,9 @@ public:
         auto fields = Super::asComponentTuple(scalarOrTensorField);
 
         std::size_t const iDir = static_cast<std::size_t>(direction);
+
+        // each stage fills the ghosts at its own time, so it imposes the value of that time
+        value_type const rampFactor = ramp_.factor(time);
 
         for_N<N>([&](auto i) {
             field_type& field            = std::get<i>(fields);
@@ -86,13 +92,15 @@ public:
                                    : 2.0 * v - field(mirrorIndex);
             };
 
-            for_each_point(fieldBox, [&](auto const& index) { extrapolate(index, value_[i]); });
+            for_each_point(fieldBox,
+                           [&](auto const& index) { extrapolate(index, rampFactor * value_[i]); });
         });
     }
 
 private:
     std::array<value_type, N> value_{0};
     DirichletExtrapolation extrapolation_{DirichletExtrapolation::Linear};
+    Ramp ramp_{}; //!< none by default: the value is imposed from the start
 
 }; // class FieldBoundaryConditionDirichlet
 
