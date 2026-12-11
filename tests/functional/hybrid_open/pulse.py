@@ -57,6 +57,8 @@ def parse():
     parser.add_argument("--vth", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.5)
     parser.add_argument("--stiffness", type=float, default=0.0)
+    parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
+    parser.add_argument("--fit-memory", type=float, default=None, help="open face key fit_memory")
     parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open faces)")
     parser.add_argument("--seed", type=int, default=12334)
     parser.add_argument("--ppc", type=int, default=400)
@@ -117,7 +119,10 @@ def face(args, pulse):
         }
     entry = {"type": "open", "stiffness": args.stiffness}
     if args.stiffness > 0:
-        entry["total_pressure"] = pulse.total_pressure
+        entry["total_pressure"] = pulse.total_pressure  # the background's; the C++ takes B_n^2 / 2 off
+    for key in ("max_amplitude", "fit_memory"):
+        if getattr(args, key) is not None:
+            entry[key] = getattr(args, key)
     if args.layer_nu > 0:
         entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
     return entry
@@ -238,6 +243,9 @@ def analyse(args, pulse, out):
         background = {"n": DENSITY, "Vx": 0.0, "Vy": 0.0, "Vz": 0.0, "By": pulse.B[1], "Bz": pulse.B[2]}
         of_reference = {name: window[name][:nbr] - background[name] for name in background}
         difference = {name: data[name][:nbr] - window[name][:nbr] for name in background}
+        # a uniform offset of the short box (two neutral open faces let its mean drift) is not a
+        # reflection: only the waves count
+        difference = {name: values - values.mean(axis=1, keepdims=True) for name, values in difference.items()}
 
         # the pulse comes round in the reference when its front re-enters the window
         ref_length = int(reference["cells"]) * args.dx

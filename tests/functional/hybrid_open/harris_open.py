@@ -1,38 +1,58 @@
 #!/usr/bin/env python3
 """
-Open boundary, driven reconnection: a single Harris sheet, SKELETON (first version, not run yet).
+Open boundary, driven reconnection: one Harris sheet, inflow driven through the y faces, open x faces.
 
-        y ┤  driven inflow: E_z = -V_in B_0 imposed, B floating, lobe plasma drawn    (y-upper)
-          │  ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓
+        y ┤  y-upper: prescribed-hybrid-face, E_z fixed (the drive), B floating, lobe plasma drawn
+          │  ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓        V_y = -V_in, B_x = +B0
    open   │  ─────────── B_x > 0 ────────────       open
    x-lower│  ←── exhaust ──  X  ── exhaust ──→      x-upper
           │  ─────────── B_x < 0 ────────────
-          │  ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑
-          └────────────────────────────────── x     (y-lower: driven inflow)
+          │  ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑        V_y = +V_in, B_x = -B0
+          └────────────────────────────────── x     y-lower: same face type
 
-Faces:
-    y  prescribed-hybrid-face, fixed_E = True, fixed_B = False. The lobe plasma (n_b, T_b) is
-       drawn with the velocity V_in toward the sheet. E = -V x B is the same on both faces,
-       E_z = -V_in B_0: the drive. B_t is free: the fast wave going out leaves through it.
-    x  open (IMPL_SPEC_v1): stiffness, and total_pressure = the lobe total pressure K. The face
-       subtracts B_n^2 / 2 itself, so one number serves the lobes and the exhaust.
-       --stiffness 0 gives the neutral open face (the ghost state is the fit, no wave).
+THE FIRST CASE (defaults), and why
+    Units: PHARE's (B0 = 1, n0 = 1, so V_A0 = 1, d_i0 = 1, Omega_ci0 = 1).
+    Lobes   n_b = 0.25: lobe V_A,b = B0 / sqrt(n_b) = 2, lobe d_i = 2. Lobe beta 0.2:
+            n_b (T_i + T_e) = 0.1, so the total pressure is K = 0.1 + B0^2 / 2 = 0.6, uniform at t = 0.
+    Sheet   n = n_b + 1 / cosh^2(y / L), L = 1 (2.5 cells), T_i from K (T_e = 0.1 everywhere, isothermal).
+    Drive   V_in = 0.2 = 0.1 V_A,b: E_drive = -V_in B0 = -0.2 on both y faces (sign: E_z = V_y B_x),
+            i.e. 0.1 B0 V_A,b, the usual fast-reconnection rate in lobe units. Ramp 10 (T13).
+    Box     128 x 64 cells, dx 0.5: L_x = 64 = 32 lobe d_i, L_y = 32; dt 0.003 (whistler at the grid scale:
+            k^2 B / n dt ~ 0.8 with B up to 1.5 after pile-up); ppc 50 (lobe cells hold 50 particles of weight
+            n_b / 50); hyper-resistivity 0.002, resistivity 0.001 (as PHARE's harris_2d); a 10-cell damping
+            layer at each open x face, nu_max 0.05 (stable: nu dt (8 / dx^2)^2 = 0.15 < 2).
+    Time    T = 150: the fast wave of the drive reaches the sheet at t ~ 8-10; driven lobe plasma moves
+            16 / 0.2 = 80 to cross the half box. About 4e5 particles, 5e4 steps: tens of minutes on 4 ranks.
 
-Missing, on purpose:
-    - the time ramp of the drive (task T13). Without it E_z jumps at t = 0 on the y faces and a
-      fast front runs to the sheet: start with a small --vin. --ramp is refused until T13 defines
-      the key on the Python side;
-    - refinement (AMR tasks).
+WHAT WE EXPECT (code units)
+    rate      in a steady state curl E = 0 in 2D, so E_z is the same everywhere: E_z at the X point -> E_drive
+              = -0.2, and so do E_z along the x faces (lobes: V_y B_x; exhaust: -V_x B_y). The reconnection
+              rate normalised to the lobe, E_z / (B0 V_A,b) = 0.1. If the X line cannot reconnect that fast,
+              flux piles up upstream (B_up > B0) until it can: watch B_up.
+    outflow   ~ V_A,up = B_up / sqrt(n_up) ~ 2 (0.7 to 1 times it in hybrid runs), NOT imposed: it is what the
+              open x face lets out. At the face, V_x(exhaust) B_y(exhaust) = 0.2 in a steady state.
+    mass      influx through the two y faces = 2 n_b V_in L_x = 6.4 per unit time; the x faces must let as
+              much out once steady, and d(mass)/dt + outflux - influx = 0 at every time (the faces count).
+    inward particles at the open faces: in the lobes the plasma barely moves along x (u_x ~ 0, v_th,i ~ 0.55):
+              half the particles there come IN through the open face; in the exhaust core u_x > v_th, almost none.
 
-Diagnostics (report.txt, timeseries.npz), from the dumps:
-    reconnection rate      E_z at the X point (mean over a few nodes), in units of V_A B_0 = 1
-    mass budget            n V.n integrated along each of the 4 faces (positive = leaving)
-    flux budget            mean E_z on each face: on the y faces it is the drive, on the x faces
-                           it is the rate at which reconnected flux (B_y) leaves
-    outflow                largest |V_x| on the mid-plane, and V_x on the mid-plane at the x faces
+DIAGNOSTICS (report.txt and timeseries.npz)
+    rate           E_z at the X point (where B_y changes sign on the mid-plane, near the centre), / E_drive
+    E_z on faces   mean and spread of E_z along each face (y faces: the drive; x faces: flux leaving)
+    flux budgets   d/dt of the B_y and B_x fluxes of the box from the dumps, against the face integrals of E_z
+                   (dPhi_y/dt = int E_z(x-upper) - E_z(x-lower) dy; dPhi_x/dt = -int E_z(y-upper) - E_z(y-lower) dx)
+    mass budget    flux through each face, and d(mass)/dt + net outflux
+    outflow        V_x on the mid-plane: largest value, value at each x face; V_A,up measured 2 d_i above the X point
+    stuck structure n, B_y and V_x on the mid-plane at the face node and 10 cells inside: their difference over time
+                   (a plasmoid or a jump stuck at the face shows as a growing difference); 2 dx amplitude near the face
+    inward flux    at the x-upper face, along y: the Maxwellian estimate of the inward particle flux from n, u_x and P_xx,
+                   over the outward flux n u_x (large in the lobes, ~0 in the exhaust core)
+
+Needs T13 (ramp_time on the prescribed face) for --ramp > 0; --ramp 0 runs without it (E_z steps at t = 0).
 
 Usage:
-    mpirun -n 4 python3 harris_open.py --stiffness 0 --final-time 20
+    mpirun -n 4 python3 harris_open.py                        # the first case
+    mpirun -n 4 python3 harris_open.py --stiffness 0          # the neutral open face
     python3 harris_open.py --analyse-only
 """
 
@@ -48,28 +68,28 @@ from open_common import level0_nodes  # noqa: E402
 
 WORKTREE = Path(__file__).resolve().parents[3]
 B0 = 1.0
-PEAK_DENSITY = 1.0  # sheet density above the background
+PEAK_DENSITY = 1.0  # sheet density above the lobes
 
 
 def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--vin", type=float, default=0.2, help="driven inflow speed, in V_A")
-    parser.add_argument("--ramp", type=float, default=0.0, help="ramp time of the drive (needs T13)")
+    parser.add_argument("--vin", type=float, default=0.2, help="driven inflow speed (code units)")
+    parser.add_argument("--ramp", type=float, default=10.0, help="ramp time of the drive (T13); 0 = a step")
     parser.add_argument("--stiffness", type=float, default=0.5)
-    parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers on the x faces")
-    parser.add_argument("--background", type=float, default=0.4, help="lobe density n_b")
-    parser.add_argument("--total-pressure", type=float, default=0.7, help="K = n T + B^2 / 2, uniform at t = 0")
-    parser.add_argument("--sheet", type=float, default=0.5, help="half thickness of the sheet")
+    parser.add_argument("--layer-nu", type=float, default=0.05, help="nu_max of 10-cell damping layers at the x faces")
+    parser.add_argument("--background", type=float, default=0.25, help="lobe density n_b")
+    parser.add_argument("--lobe-beta", type=float, default=0.2)
+    parser.add_argument("--sheet", type=float, default=1.0, help="half thickness L of the sheet")
     parser.add_argument("--perturbation", type=float, default=0.1)
-    parser.add_argument("--te", type=float, default=0.0)
-    parser.add_argument("--cells", type=int, nargs=2, default=(200, 100))
-    parser.add_argument("--dx", type=float, default=0.4)
-    parser.add_argument("--dt", type=float, default=0.005)
+    parser.add_argument("--te", type=float, default=0.1)
+    parser.add_argument("--cells", type=int, nargs=2, default=(128, 64))
+    parser.add_argument("--dx", type=float, default=0.5)
+    parser.add_argument("--dt", type=float, default=0.003)
     parser.add_argument("--nu", type=float, default=0.002, help="hyper-resistivity")
     parser.add_argument("--eta", type=float, default=0.001, help="resistivity")
-    parser.add_argument("--ppc", type=int, default=100)
+    parser.add_argument("--ppc", type=int, default=50)
     parser.add_argument("--seed", type=int, default=12334)
-    parser.add_argument("--final-time", type=float, default=50.0)
+    parser.add_argument("--final-time", type=float, default=150.0)
     parser.add_argument("--dump-dt", type=float, default=1.0)
     parser.add_argument("--analyse-only", action="store_true")
     parser.add_argument("--out", default=None)
@@ -78,14 +98,18 @@ def parse():
 
 
 class Sheet:
-    """The Harris sheet of PHARE's harris_2d.py, one sheet in the middle of the box instead of two."""
+    """One Harris sheet in the middle of the box, in total-pressure balance with lobes of beta lobe_beta."""
 
     def __init__(self, args):
         self.args = args
         self.length = np.array(args.cells) * args.dx
-        self.lobe_temperature = (args.total_pressure - 0.5 * B0**2) / args.background
-        if self.lobe_temperature <= 0:
-            raise ValueError("--total-pressure must exceed B0^2 / 2")
+        self.total_pressure = 0.5 * B0**2 * (1.0 + args.lobe_beta)  # K = n_b T + B0^2 / 2
+        lobe_thermal = self.total_pressure - 0.5 * B0**2
+        self.lobe_ion_temperature = lobe_thermal / args.background - args.te
+        if self.lobe_ion_temperature <= 0:
+            raise ValueError("the lobe ion temperature is not positive: lower --te or raise --lobe-beta")
+        self.drive = -args.vin * B0  # E_z on both y faces
+        self.lobe_alfven = B0 / np.sqrt(args.background)
 
     def _centred(self, x, y):
         return x - 0.5 * self.length[0], y - 0.5 * self.length[1]
@@ -103,24 +127,25 @@ class Sheet:
         x0, y0 = self._centred(x, y)
         return 2 * self.args.perturbation * x0 * np.exp(-(x0**2 + y0**2))
 
-    def temperature(self, x, y):
+    def ion_temperature(self, x, y):
         b2 = self.bx(x, y) ** 2 + self.by(x, y) ** 2
-        T = (self.args.total_pressure - 0.5 * b2) / self.density(x, y) - self.args.te
-        assert np.all(T > 0), "ion temperature not positive: raise --total-pressure or lower --te"
+        T = (self.total_pressure - 0.5 * b2) / self.density(x, y) - self.args.te
+        assert np.all(T > 0), "ion temperature not positive"
         return T
 
     def vth(self, x, y):
-        return np.sqrt(self.temperature(x, y))
+        return np.sqrt(self.ion_temperature(x, y))
 
 
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    return WORKTREE / "build" / "runs" / "harris" / f"vin{args.vin:g}_r{args.stiffness:g}{args.tag}"
+    name = f"vin{args.vin:g}_r{args.stiffness:g}_nb{args.background:g}_c{args.cells[0]}x{args.cells[1]}{args.tag}"
+    return WORKTREE / "build" / "runs" / "harris" / name
 
 
 def boundaries(args, sheet):
-    lobe_vth = float(np.sqrt(sheet.lobe_temperature - args.te))
+    lobe_vth = float(np.sqrt(sheet.lobe_ion_temperature))
 
     def driven(side):  # side = -1 at y-lower (B_x = -B0, flow up), +1 at y-upper (B_x = +B0, flow down)
         entry = {
@@ -132,13 +157,14 @@ def boundaries(args, sheet):
             "fixed_E": True,
         }
         if args.ramp > 0:
-            raise ValueError("--ramp needs task T13 (the drive ramp of the driven face)")
+            entry["ramp_time"] = args.ramp  # T13
         return entry
 
     def open_face():
         entry = {"type": "open", "stiffness": args.stiffness}
         if args.stiffness > 0:
-            entry["total_pressure"] = args.total_pressure
+            # the C++ takes B_n^2 / 2 off: lobes (B normal) hold n T, the sheet centre holds K
+            entry["total_pressure"] = sheet.total_pressure
         if args.layer_nu > 0:
             entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
         return entry
@@ -194,6 +220,9 @@ def setup(args, sheet, out):
         ph.ElectromagDiagnostics(quantity=quantity, write_timestamps=timestamps)
     for quantity in ["charge_density", "bulkVelocity"]:
         ph.FluidDiagnostics(quantity=quantity, write_timestamps=timestamps)
+    # what pharesee's GetPressure reads (momentum tensor, flux and density of the population)
+    for quantity in ["momentum_tensor", "flux", "density"]:
+        ph.FluidDiagnostics(quantity=quantity, write_timestamps=timestamps, population_name="protons")
     return sim
 
 
@@ -202,66 +231,124 @@ def setup(args, sheet, out):
 # --------------------------------------------------------------------------------------------
 
 
-def along_face(values, dl):
-    """Integral along a face of values on its nodes (trapezoid)."""
+def along(values, dl):
+    """Integral of node values along a line (trapezoid)."""
     return dl * (values.sum() - 0.5 * (values[0] + values[-1]))
 
 
-def one_dump(run, t, args):
-    """The numbers of one dump: rate, budgets through the 4 faces, outflow."""
+def x_point(By_mid, centre, half_window):
+    """Index on the mid-plane where B_y goes from negative to positive closest to the centre (B_y = d psi / dx
+    changes sign there); the centre if none."""
+    lo, hi = centre - half_window, centre + half_window
+    crossings = [i for i in range(lo, hi) if By_mid[i] <= 0.0 < By_mid[i + 1]]
+    return min(crossings, key=lambda i: abs(i - centre)) if crossings else centre
+
+
+def inward_over_outward(n, u, P_xx):
+    """For a drifting Maxwellian (density n, outward velocity u, P_xx = n T_xx): inward particle flux over the net
+    outward flux n u. Inward flux = n [vt / sqrt(2 pi) exp(-u^2 / 2 vt^2) - u Phi(-u / vt)], vt^2 = P_xx / n."""
+    from scipy.special import ndtr
+
+    vt = np.sqrt(np.maximum(P_xx / np.maximum(n, 1e-12), 1e-12))
+    inward = n * (vt / np.sqrt(2 * np.pi) * np.exp(-0.5 * (u / vt) ** 2) - u * ndtr(-u / vt))
+    return inward / np.where(np.abs(n * u) > 1e-12, np.abs(n * u), np.nan)
+
+
+def one_dump(run, t, args, sheet):
     cells, dl = tuple(args.cells), args.dx
+    nx, ny = cells
     n = level0_nodes(run.GetNi(t), "value", cells)
     velocity = run.GetVi(t)
     Vx, Vy = level0_nodes(velocity, "x", cells), level0_nodes(velocity, "y", cells)
     Ez = level0_nodes(run.GetE(t, all_primal=False), "Ez", cells)  # primal in x and y: no recentring
+    B = run.GetB(t)  # recentred on the nodes: fine inside, the face values average a ghost
+    Bx, By = level0_nodes(B, "x", cells), level0_nodes(B, "y", cells)
 
-    ix, iy = cells[0] // 2, cells[1] // 2
-    faces = {
-        "xlower": (np.s_[0, :], -Vx), "xupper": (np.s_[-1, :], Vx),
-        "ylower": (np.s_[:, 0], -Vy), "yupper": (np.s_[:, -1], Vy),
-    }
+    iy = ny // 2
+    ix = x_point(By[:, iy], nx // 2, nx // 4)
+    up = min(ny, iy + int(round(2 * np.sqrt(1 / args.background) / dl)))  # 2 lobe d_i above the sheet
+    outward = {"xlower": (np.s_[0, :], -Vx), "xupper": (np.s_[-1, :], Vx),
+               "ylower": (np.s_[:, 0], -Vy), "yupper": (np.s_[:, -1], Vy)}
     numbers = {
-        "rate": -Ez[ix - 2 : ix + 3, iy - 2 : iy + 3].mean(),
+        "x_point": ix * dl,
+        "Ez_X": Ez[ix - 1 : ix + 2, iy - 1 : iy + 2].mean(),
+        "B_up": Bx[ix, up],
+        "VA_up": abs(Bx[ix, up]) / np.sqrt(max(n[ix, up], 1e-12)),
         "outflow_max": np.abs(Vx[:, iy]).max(),
         "outflow_xlower": -Vx[0, iy - 1 : iy + 2].mean(),
         "outflow_xupper": Vx[-1, iy - 1 : iy + 2].mean(),
-        "mass": dl * dl * n[:-1, :-1].sum(),
+        "mass": dl * dl * (n[:-1, :-1].sum()),
+        "Phi_x": dl * dl * Bx[:-1, :-1].sum(),
+        "Phi_y": dl * dl * By[:-1, :-1].sum(),
     }
-    for name, (where, outward_velocity) in faces.items():
-        numbers[f"mass_out_{name}"] = along_face((n * outward_velocity)[where], dl)
-        numbers[f"Ez_{name}"] = Ez[where].mean()
+    for name, (where, outward_velocity) in outward.items():
+        numbers[f"mass_out_{name}"] = along((n * outward_velocity)[where], dl)
+        numbers[f"Ez_mean_{name}"] = Ez[where].mean()
+        numbers[f"Ez_spread_{name}"] = Ez[where].std()
+    numbers["Ez_int_xlower"], numbers["Ez_int_xupper"] = along(Ez[0, :], dl), along(Ez[-1, :], dl)
+    numbers["Ez_int_ylower"], numbers["Ez_int_yupper"] = along(Ez[:, 0], dl), along(Ez[:, -1], dl)
+    inside = 10
+    for name, field in (("n", n), ("By", By), ("Vx", Vx)):
+        numbers[f"stuck_{name}_xupper"] = field[-1, iy - 1 : iy + 2].mean() - field[-1 - inside, iy - 1 : iy + 2].mean()
+        numbers[f"stuck_{name}_xlower"] = field[0, iy - 1 : iy + 2].mean() - field[inside, iy - 1 : iy + 2].mean()
     return numbers
 
 
-def analyse(args, out):
+def face_profiles(run, t, args):
+    """Profiles along the x-upper face at time t: n, u_x, E_z, and inward / outward particle flux."""
+    cells = tuple(args.cells)
+    n = level0_nodes(run.GetNi(t), "value", cells)[-1, :]
+    ux = level0_nodes(run.GetVi(t), "x", cells)[-1, :]
+    Ez = level0_nodes(run.GetE(t, all_primal=False), "Ez", cells)[-1, :]
+    pressure = run.GetPressure(t, "protons")
+    Pxx = level0_nodes(pressure, "Pxx", cells)[-1, :]  # "protons_Pxx" (pharesee/run/utils.py:494)
+    return n, ux, Ez, inward_over_outward(n, ux, Pxx)
+
+
+def analyse(args, sheet, out):
     path = out / "timeseries.npz"
     if args.analyse_only and path.exists():
         series = dict(np.load(path))
+        run = None
     else:
         from pyphare.pharesee.run import Run
 
         run, times = Run(str(out)), timestamps_of(args)
-        dumps = [one_dump(run, t, args) for t in times]
+        dumps = [one_dump(run, t, args, sheet) for t in times]
         series = {key: np.array([dump[key] for dump in dumps]) for key in dumps[0]}
         series["t"] = times
         np.savez(path, **series)
 
     t = series["t"]
-    names = ("xlower", "xupper", "ylower", "yupper")
-    net_out = sum(series[f"mass_out_{name}"] for name in names)
-    # d(mass)/dt + net outflow = 0 if the faces count what they let through
-    mass_rate = np.gradient(series["mass"], t)
+    faces = ("xlower", "xupper", "ylower", "yupper")
+    net_out = sum(series[f"mass_out_{name}"] for name in faces)
+    mass_budget = np.gradient(series["mass"], t) + net_out
+    # Faraday: dPhi_y/dt = int E_z(x-upper) - E_z(x-lower) dy ; dPhi_x/dt = -(int E_z(y-upper) - E_z(y-lower) dx)
+    flux_y_budget = np.gradient(series["Phi_y"], t) - (series["Ez_int_xupper"] - series["Ez_int_xlower"])
+    flux_x_budget = np.gradient(series["Phi_x"], t) + (series["Ez_int_yupper"] - series["Ez_int_ylower"])
+
     lines = [
-        f"[{out.name}]  drive V_in = {args.vin:g} (E_z = {-args.vin * B0:+g}), x faces open, stiffness {args.stiffness:g}",
-        "     t    rate    E_z: xlower  xupper  ylower  yupper | V_x out: xlower  xupper   max  | mass  dM/dt + out",
+        f"[{out.name}]  V_in {args.vin:g} = {args.vin / sheet.lobe_alfven:.2f} V_A,b; E_drive {sheet.drive:+g} "
+        f"= {sheet.drive / sheet.lobe_alfven:+.2f} B0 V_A,b; open x faces, stiffness {args.stiffness:g}; ramp {args.ramp:g}",
+        f"influx expected once ramped: {2 * args.background * args.vin * sheet.length[0]:.2f} per unit time",
+        "",
+        "     t | E_z(X)/E_drv  x_X  B_up  V_A,up | E_z mean on faces: x-lo  x-up  y-lo  y-up | V_x out: x-lo  x-up  max"
+        " | mass  budget | flux budgets: Phi_y  Phi_x | stuck x-up: n  B_y  V_x",
     ]
-    for k in range(0, t.size, max(1, t.size // 20)):
+    for k in range(0, t.size, max(1, t.size // 25)):
         lines.append(
-            f"  {t[k]:6.1f}  {series['rate'][k]:+.3f}       "
-            + "  ".join(f"{series[f'Ez_{name}'][k]:+.3f}" for name in names)
-            + f" |          {series['outflow_xlower'][k]:+.3f}  {series['outflow_xupper'][k]:+.3f}  "
-            f"{series['outflow_max'][k]:.3f} | {series['mass'][k]:8.2f}  {mass_rate[k] + net_out[k]:+.3f}"
+            f"{t[k]:6.1f} | {series['Ez_X'][k] / sheet.drive:+6.2f}  {series['x_point'][k]:5.1f}  {series['B_up'][k]:+.2f}  "
+            f"{series['VA_up'][k]:.2f} |           "
+            + "  ".join(f"{series[f'Ez_mean_{name}'][k]:+.3f}" for name in faces)
+            + f" |          {series['outflow_xlower'][k]:+.2f}  {series['outflow_xupper'][k]:+.2f}  {series['outflow_max'][k]:.2f}"
+            f" | {series['mass'][k]:7.1f}  {mass_budget[k]:+.2f} |             {flux_y_budget[k]:+.3f}  {flux_x_budget[k]:+.3f}"
+            f" |             {series['stuck_n_xupper'][k]:+.3f}  {series['stuck_By_xupper'][k]:+.3f}  {series['stuck_Vx_xupper'][k]:+.3f}"
         )
+    if run is not None:
+        n, ux, Ez, ratio = face_profiles(run, t[-1], args)
+        lines += ["", f"x-upper face at t = {t[-1]:g}, along y (every 4th node): n, u_x, E_z, inward/outward particle flux"]
+        for j in range(0, n.size, 4):
+            lines.append(f"   y {j * args.dx:5.1f}   n {n[j]:.3f}   u_x {ux[j]:+.3f}   E_z {Ez[j]:+.3f}   in/out {ratio[j]:.2f}")
     text = "\n".join(lines)
     print("\n" + text)
     (out / "report.txt").write_text(text + "\n")
@@ -269,9 +356,10 @@ def analyse(args, out):
 
 def main():
     args = parse()
+    sheet = Sheet(args)
     out = out_dir(args)
     if args.analyse_only:
-        analyse(args, out)
+        analyse(args, sheet, out)
         return
 
     import pyphare.pharein as ph
@@ -281,9 +369,9 @@ def main():
     ph.NO_GUI()
     startMPI()
     os.makedirs(out, exist_ok=True)
-    Simulator(setup(args, Sheet(args), out)).run()
+    Simulator(setup(args, sheet, out)).run()
     if cpp.mpi_rank() == 0:
-        analyse(args, out)
+        analyse(args, sheet, out)
 
 
 if __name__ == "__main__":

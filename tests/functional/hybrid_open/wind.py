@@ -36,6 +36,7 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -58,7 +59,7 @@ FACE_KINDS = ("s1", "exact", "open")
 SKIPPED_NEAR_FACES = 10  # nodes left out at both ends when a gate says "away from the faces"
 
 
-def parse():
+def parse(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--velocity", type=float, required=True, help="wind speed along x")
     parser.add_argument("--uy", type=float, default=0.0, help="uniform flow along the face (W2)")
@@ -70,6 +71,8 @@ def parse():
     parser.add_argument("--upper", default="s1", choices=FACE_KINDS + ("periodic",))
     parser.add_argument("--lower", default="inflow", choices=("inflow",) + FACE_KINDS)
     parser.add_argument("--stiffness", type=float, default=0.0, help="r of the open face (0 = no wave, neutral face)")
+    parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
+    parser.add_argument("--fit-memory", type=float, default=None, help="open face key fit_memory")
     parser.add_argument("--pref-factor", type=float, default=1.0,
                         help="open face: total_pressure = factor x the wind's total pressure")
     parser.add_argument("--layer-nu", type=float, default=0.0,
@@ -91,7 +94,7 @@ def parse():
     parser.add_argument("--analyse-only", action="store_true", help="do not run, read <out> again")
     parser.add_argument("--out", default=None, help="output directory")
     parser.add_argument("--tag", default="")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 class Wind:
@@ -117,7 +120,9 @@ def run_name(args):
     faces = "periodic" if args.upper == "periodic" else f"{args.lower}-{args.upper}"
     stiff = f"_r{args.stiffness:g}" if "open" in (args.upper, args.lower) else ""
     plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
-    layout = f"_ny{args.cells_y}p{args.patch_y}" if args.patch_y else ""
+    layout = ""
+    if args.cells_y != CELLS_Y or args.patch_y:
+        layout = f"_ny{args.cells_y}" + (f"p{args.patch_y}" if args.patch_y else "")
     return f"V{args.velocity:g}{flow}{fields or '_b0'}{plasma}_{faces}{stiff}{layout}_seed{args.seed}{args.tag}"
 
 
@@ -141,6 +146,9 @@ def face(kind, args, wind):
     entry = {"type": "open", "stiffness": args.stiffness}  # kind == "open"
     if args.stiffness > 0:
         entry["total_pressure"] = args.pref_factor * wind.total_pressure
+    for key in ("max_amplitude", "fit_memory"):
+        if getattr(args, key) is not None:
+            entry[key] = getattr(args, key)
     return entry
 
 
@@ -295,13 +303,14 @@ class Report:
     """Lines of the one-screen report, and the gates that failed."""
 
     def __init__(self):
-        self.lines, self.failed = [], []
+        self.lines, self.failed, self.gates = [], [], []
 
     def say(self, line=""):
         self.lines.append(line)
 
     def gate(self, name, ok, text):
         self.say(f"  [{'ok  ' if ok else 'FAIL'}] {name}: {text}")
+        self.gates.append({"name": name.strip(), "ok": bool(ok), "text": text})
         if not ok:
             self.failed.append(name)
 
@@ -451,6 +460,33 @@ def report_momentum_budget(report, data, wind, late, args):
                + (f" = {100 * kick / (0.5 * wind.V[0] ** 2):+.2f} % of V^2 / 2" if wind.V[0] != 0 else ""))
 
 
+def key_numbers(data, wind, args, late):
+    """The few numbers a summary table shows, in % (face = x-upper face node)."""
+    t = data["t"]
+    mean = {name: data[name][late].mean(axis=0) for name in ("n", "Vx", "Ey", "Ez")}
+    flux = (data["n"] * data["Vx"])[late].mean(axis=0)
+    second_half = t >= 0.5 * t[-1]
+    mass = args.dx * (data["n"].sum(axis=1) - 0.5 * (data["n"][:, 0] + data["n"][:, -1]))
+    E_scale = max(np.abs(wind.E[1:]).max(), 1e-12)
+    E_face = mean["Ey"][-1] - wind.E[1] if abs(wind.E[1]) >= abs(wind.E[2]) else mean["Ez"][-1] - wind.E[2]
+    numbers = {
+        "face_n": 100 * (mean["n"][-1] / DENSITY - 1),
+        "face_Vx": 100 * (mean["Vx"][-1] / wind.V[0] - 1) if wind.V[0] != 0 else float(mean["Vx"][-1]),
+        "face_Et_bias": 100 * E_face / E_scale if E_scale > 1e-12 else float(E_face),
+        "flux_out_minus_in": 100 * (flux[-1] - flux[0]) / abs(flux[0]) if flux[0] != 0 else float(flux[-1] - flux[0]),
+        "mass_trend_per_period": 100 * trend(t[second_half], mass[second_half], wind.period),
+        "mass_total": 100 * (mass[-1] / mass[0] - 1),
+    }
+    return {key: float(value) for key, value in numbers.items()}
+
+
+def write_gates(out, args, report, numbers):
+    """gates.json: what the matrix runner (wind_matrix.py) reads back."""
+    content = {"run": out.name, "args": vars(args), "passed": not report.failed,
+               "gates": report.gates, "numbers": numbers}
+    (out / "gates.json").write_text(json.dumps(content, indent=1, default=str) + "\n")
+
+
 def analyse(args, wind, out):
     data = read_profiles(args, wind, out)
     reference = dict(np.load(args.ref)) if args.ref else None
@@ -484,6 +520,7 @@ def analyse(args, wind, out):
     text = "\n".join(report.lines)
     print("\n" + text)
     (out / "report.txt").write_text(text + "\n")
+    write_gates(out, args, report, key_numbers(data, wind, args, late))
     return not report.failed
 
 
