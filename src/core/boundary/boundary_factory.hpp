@@ -100,6 +100,10 @@ public:
             case BoundaryType::DaughtonOpen:
                 register_daughton_open_conditions_(boundary, dict, quantities);
                 break;
+            case BoundaryType::PrescribedHybridFace:
+                register_prescribed_hybrid_face_conditions_(boundary, dict, quantities,
+                                                            fields_fixed_by_(dict));
+                break;
             default: throw std::runtime_error("Boundary type not implemented.");
         }
         return boundary;
@@ -113,6 +117,20 @@ private:
         vector_quantity_list_type const& vectors;
         std::vector<ParticleBoundaryInfo> const& populations;
     };
+
+    /** @brief Which fields a hybrid inflow face imposes: true = the given value (B, or
+     *  E = -V_q x B), false = zero gradient, as an open face. */
+    struct _fixed_fields_type
+    {
+        bool B;
+        bool E;
+    };
+
+    static _fixed_fields_type fields_fixed_by_(initializer::PHAREDict const& dict)
+    {
+        return {.B = cppdict::get_value(dict, "fixed_B", false),
+                .E = cppdict::get_value(dict, "fixed_E", false)};
+    }
 
 
     /** @brief Register no-op (None) conditions so a "none" boundary leaves ghosts untouched
@@ -347,16 +365,38 @@ private:
                                                          initializer::PHAREDict const& data,
                                                          _model_menu_type const& quantities)
     {
+        register_prescribed_hybrid_face_conditions_(boundary, data, quantities,
+                                                    {.B = true, .E = true});
+    }
+
+    /** @brief Register boundary conditions to make a prescribed hybrid face: the particles of
+     *  the super-magnetofast hybrid inflow (register_hybrid_inflow_particles_), and each of B and
+     *  E either imposed as there, or zero gradient as on a hybrid open face:
+     *
+     *      fixed.B   B -> DivergenceFreeTransverseDirichlet with data["B"]
+     *      else      B -> DivergenceFreeTransverseNeumann
+     *      fixed.E   E -> Dirichlet, E = -V_q x B (V_q: windChargeVelocity)
+     *      else      E -> Neumann
+     *
+     *  Both fixed: the super-magnetofast hybrid inflow. Neither: a known plasma comes in (or
+     *  goes out, pyphare lets the wind point out for this type) through mirror fields. Fixed E
+     *  only: a driven face, E_t is the drive and B_t floats.
+     */
+    static void register_prescribed_hybrid_face_conditions_(boundary_ptr_type& boundary,
+                                                            initializer::PHAREDict const& data,
+                                                            _model_menu_type const& quantities,
+                                                            _fixed_fields_type const fixed)
+    {
         if constexpr (!IsHybridQuantity<physical_quantity_type>)
-            throw std::runtime_error("SuperMagnetofastHybridInflow boundary type is only supported "
-                                     "by the hybrid model.");
+            throw std::runtime_error("Hybrid inflow boundary types are only supported by the "
+                                     "hybrid model.");
         else
         {
             for (auto const key : {"B", "populations"})
                 if (!data.contains(key))
                     throw std::runtime_error(
-                        std::string{"BoundaryFactory: SuperMagnetofastHybridInflow requires '"}
-                        + key + "'.");
+                        std::string{"BoundaryFactory: a hybrid inflow face requires '"} + key
+                        + "'.");
 
             // first: windChargeVelocity skips an unknown name, and with a typo as the only wind
             // population it would only say "no positive charge density", without the name
@@ -371,18 +411,27 @@ private:
                 switch (quantity)
                 {
                     case (physical_quantity_type::Vector::B):
-                        boundary->template registerFieldCondition<
-                            FieldBoundaryConditionType::DivergenceFreeTransverseDirichlet>(
-                            quantity, B, DirichletExtrapolation::Constant);
+                        if (fixed.B)
+                            boundary->template registerFieldCondition<
+                                FieldBoundaryConditionType::DivergenceFreeTransverseDirichlet>(
+                                quantity, B, DirichletExtrapolation::Constant);
+                        else
+                            boundary->template registerFieldCondition<
+                                FieldBoundaryConditionType::DivergenceFreeTransverseNeumann>(
+                                quantity);
                         break;
                     case (physical_quantity_type::Vector::E):
-                        boundary->template registerFieldCondition<
-                            FieldBoundaryConditionType::Dirichlet>(
-                            quantity,
-                            std::array<double, 3>{v[2] * B[1] - v[1] * B[2],
-                                                  v[0] * B[2] - v[2] * B[0],
-                                                  v[1] * B[0] - v[0] * B[1]},
-                            DirichletExtrapolation::Constant);
+                        if (fixed.E)
+                            boundary->template registerFieldCondition<
+                                FieldBoundaryConditionType::Dirichlet>(
+                                quantity,
+                                std::array<double, 3>{v[2] * B[1] - v[1] * B[2],
+                                                      v[0] * B[2] - v[2] * B[0],
+                                                      v[1] * B[0] - v[0] * B[1]},
+                                DirichletExtrapolation::Constant);
+                        else
+                            boundary->template registerFieldCondition<
+                                FieldBoundaryConditionType::Neumann>(quantity);
                         break;
                     default:
                         boundary->template registerFieldCondition<FieldBoundaryConditionType::None>(
@@ -493,9 +542,8 @@ private:
         for (auto const& [name, _] : windPopulations)
             if (std::none_of(pops.begin(), pops.end(),
                              [&](auto const& pop) { return pop.name == name; }))
-                throw std::runtime_error(
-                    "BoundaryFactory: SuperMagnetofastHybridInflow lists population '" + name
-                    + "', which the model does not have.");
+                throw std::runtime_error("BoundaryFactory: a hybrid inflow face lists population '"
+                                         + name + "', which the model does not have.");
     }
 
     /** @brief Particle conditions of a hybrid inflow face: Inflow for the populations of the
@@ -507,7 +555,7 @@ private:
         if constexpr (!std::is_void_v<ParticleArrayT>)
         {
             // the wind names were checked by
-            // register_super_magnetofast_hybrid_inflow_conditions_, which calls this
+            // register_prescribed_hybrid_face_conditions_, which calls this
             auto const& pops = quantities.populations;
 
             for (auto const& pop : pops)

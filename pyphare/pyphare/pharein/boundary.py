@@ -165,7 +165,9 @@ def _normalize_inflow_vector(location, key, vec, ndim):
     )
 
 
-def _normalize_inflow_velocity(location, velocity, ndim, thermal_source=False):
+def _normalize_inflow_velocity(
+    location, velocity, ndim, thermal_source=False, may_point_out=False
+):
     """Return velocity as a (vx, vy, vz) tuple of floats.
 
     A scalar constant is interpreted as the inward-normal speed: it is stored with a
@@ -175,7 +177,7 @@ def _normalize_inflow_velocity(location, velocity, ndim, thermal_source=False):
     The normal component must point into the domain. With thermal_source
     (super-magnetofast-hybrid-inflow), a zero normal component is accepted too: only the
     thermal motion of the particles then carries them in. Only a velocity pointing out of the
-    box is refused.
+    box is refused. With may_point_out (prescribed-hybrid-face), any direction is accepted.
     """
     normal_idx = _BOUNDARY_NORMAL_INDEX[location[0]]
     side = location[1:]
@@ -186,6 +188,8 @@ def _normalize_inflow_velocity(location, velocity, ndim, thermal_source=False):
         v = tuple(v)
     else:
         v = _normalize_inflow_vector(location, "velocity", velocity, ndim)
+    if may_point_out:
+        return v
     inward = sign * v[normal_idx]
     if thermal_source:
         if inward < 0:
@@ -310,7 +314,9 @@ def _normalize_thermal_velocity(location, vth, ndim):
     return v
 
 
-def _normalize_inflow_population(location, name, pop, face_velocity, ndim):
+def _normalize_inflow_population(
+    location, name, pop, face_velocity, ndim, may_point_out=False
+):
     """Return the wind of one population as a dict {density, velocity, vth}.
 
     'density' and 'vth' are required. 'velocity' is the population's own velocity; without it,
@@ -346,7 +352,9 @@ def _normalize_inflow_population(location, name, pop, face_velocity, ndim):
         ),
         "velocity": face_velocity
         if velocity is None
-        else _normalize_inflow_velocity(location, velocity, ndim, thermal_source=True),
+        else _normalize_inflow_velocity(
+            location, velocity, ndim, thermal_source=True, may_point_out=may_point_out
+        ),
         "vth": _normalize_thermal_velocity(location, pop["vth"], ndim),
     }
 
@@ -379,6 +387,7 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
 
     type = "super-magnetofast-hybrid-inflow"
     models = frozenset({"HybridModel"})
+    wind_may_point_out = False
     B: object
     populations: object
     location: InitVar[str]
@@ -388,7 +397,11 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
     def __post_init__(self, location, ndim):
         if self.velocity is not None:
             self.velocity = _normalize_inflow_velocity(
-                location, self.velocity, ndim, thermal_source=True
+                location,
+                self.velocity,
+                ndim,
+                thermal_source=True,
+                may_point_out=self.wind_may_point_out,
             )
         self.B = _normalize_inflow_vector(location, "B", self.B, ndim)
 
@@ -414,7 +427,9 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
                 f"needs its own 'velocity'; missing for {missing}"
             )
         self.populations = {
-            name: _normalize_inflow_population(location, name, pop, self.velocity, ndim)
+            name: _normalize_inflow_population(
+                location, name, pop, self.velocity, ndim, self.wind_may_point_out
+            )
             for name, pop in self.populations.items()
         }
 
@@ -427,6 +442,44 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
             dp.add_double(f"{pop_path}/density", pop["density"])
             _add_inflow_vector(dp, pop_path, "velocity", pop["velocity"])
             _add_inflow_vector(dp, pop_path, "vth", pop["vth"])
+
+
+@dataclass
+class PrescribedHybridFaceBoundary(SuperMagnetofastHybridInflowBoundary):
+    """A hybrid face where a known plasma is drawn beyond the face, with B and E each either
+    imposed or free.
+
+    Particles and keys: those of super-magnetofast-hybrid-inflow (B, populations, velocity),
+    except that the wind may point out of the domain. Fields, chosen by two flags (default
+    False):
+
+        fixed_B   True: B along the face set to 'B' (div B = 0 gives the normal one)
+                  False: zero gradient, as an open face
+        fixed_E   True: E = -V_q x B, as super-magnetofast-hybrid-inflow
+                  False: zero gradient, as an open face
+
+    Both True is super-magnetofast-hybrid-inflow. Both False: a known plasma through mirror
+    fields. fixed_E only: a driven face (E along the face is the drive, B along it floats).
+    """
+
+    type = "prescribed-hybrid-face"
+    wind_may_point_out = True
+    fixed_B: object = False
+    fixed_E: object = False
+
+    def __post_init__(self, location, ndim):
+        for key in ("fixed_B", "fixed_E"):
+            if not isinstance(getattr(self, key), bool):
+                raise TypeError(
+                    f"'{key}' at prescribed-hybrid-face boundary '{location}' must be True or "
+                    f"False, got {getattr(self, key)!r}"
+                )
+        super().__post_init__(location, ndim)
+
+    def populate_dict(self, dp, bc_path, ndim):
+        super().populate_dict(dp, bc_path, ndim)
+        dp.add_bool(f"{bc_path}/fixed_B", self.fixed_B)
+        dp.add_bool(f"{bc_path}/fixed_E", self.fixed_E)
 
 
 @dataclass

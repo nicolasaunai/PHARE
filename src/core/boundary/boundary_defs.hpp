@@ -19,7 +19,8 @@ enum class BoundaryType {
     SuperMagnetofastInflow,
     Open,
     SuperMagnetofastHybridInflow,
-    DaughtonOpen
+    DaughtonOpen,
+    PrescribedHybridFace
 };
 
 /**

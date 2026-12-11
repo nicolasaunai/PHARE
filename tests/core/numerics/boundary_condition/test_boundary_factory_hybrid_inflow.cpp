@@ -262,6 +262,82 @@ TEST(SuperMagnetofastHybridInflowFactory, refusesAMissingKey)
 }
 
 
+// ---------------------------------------------------------------- prescribed-hybrid-face
+//
+//     particles   as the super-magnetofast hybrid inflow: Inflow for the wind, Open for the others
+//     fields      fixed_B true -> B DivergenceFreeTransverseDirichlet, false -> B
+//                 DivergenceFreeTransverseNeumann; fixed_E true -> E Dirichlet (-V_q x B), false ->
+//                 E Neumann. Both flags default to false.
+
+namespace
+{
+PHAREDict prescribedFaceDict()
+{
+    auto dict    = inflowDict();
+    dict["type"] = static_cast<int>(BoundaryType::PrescribedHybridFace);
+    return dict;
+}
+
+PHAREDict prescribedFaceDict(bool const fixedB, bool const fixedE)
+{
+    auto dict       = prescribedFaceDict();
+    dict["fixed_B"] = fixedB;
+    dict["fixed_E"] = fixedE;
+    return dict;
+}
+
+void expectTheParticlesOfAHybridInflow(Factory::boundary_ptr_type const& boundary)
+{
+    for (auto const name : {"protons", "alpha"})
+        EXPECT_EQ(PBC::Inflow, boundary->getParticleCondition(name)->getType()) << name;
+    EXPECT_EQ(PBC::Open, boundary->getParticleCondition("beam")->getType());
+}
+} // namespace
+
+
+TEST(PrescribedHybridFaceFactory, withoutFixedFieldsTheFieldsAreThoseOfAnOpenFace)
+{
+    for (auto const& dict : {prescribedFaceDict(), prescribedFaceDict(false, false)})
+    {
+        auto boundary = create(dict);
+        ASSERT_NE(boundary, nullptr);
+        EXPECT_EQ(BoundaryType::PrescribedHybridFace, boundary->getType());
+        EXPECT_EQ(FBC::None, boundary->getFieldCondition(Scalar::rho)->getType());
+        EXPECT_EQ(FBC::DivergenceFreeTransverseNeumann,
+                  boundary->getFieldCondition(Vector::B)->getType());
+        EXPECT_EQ(FBC::Neumann, boundary->getFieldCondition(Vector::E)->getType());
+        expectTheParticlesOfAHybridInflow(boundary);
+    }
+}
+
+
+TEST(PrescribedHybridFaceFactory, withBothFieldsFixedItIsTheSuperMagnetofastHybridInflow)
+{
+    auto const prescribed = create(prescribedFaceDict(true, true));
+    auto const inflow     = create(inflowDict());
+    for (auto const quantity : {Vector::B, Vector::E})
+        EXPECT_EQ(inflow->getFieldCondition(quantity)->getType(),
+                  prescribed->getFieldCondition(quantity)->getType());
+    EXPECT_EQ(FBC::None, prescribed->getFieldCondition(Scalar::rho)->getType());
+    expectTheParticlesOfAHybridInflow(prescribed);
+}
+
+
+// the driven face (fixed E, floating B) and its mirror case
+TEST(PrescribedHybridFaceFactory, eachFlagFixesItsOwnFieldOnly)
+{
+    auto const drivenFace = create(prescribedFaceDict(false, true));
+    EXPECT_EQ(FBC::DivergenceFreeTransverseNeumann,
+              drivenFace->getFieldCondition(Vector::B)->getType());
+    EXPECT_EQ(FBC::Dirichlet, drivenFace->getFieldCondition(Vector::E)->getType());
+
+    auto const fixedBOnly = create(prescribedFaceDict(true, false));
+    EXPECT_EQ(FBC::DivergenceFreeTransverseDirichlet,
+              fixedBOnly->getFieldCondition(Vector::B)->getType());
+    EXPECT_EQ(FBC::Neumann, fixedBOnly->getFieldCondition(Vector::E)->getType());
+}
+
+
 // ---------------------------------------------------------------- daughton-open
 //
 //     fields      rho -> None, E -> Neumann (as "open")

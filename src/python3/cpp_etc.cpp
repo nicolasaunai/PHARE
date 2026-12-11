@@ -237,7 +237,8 @@ PYBIND11_MODULE(cpp_etc, m)
         .value("super_magnetofast_inflow", core::BoundaryType::SuperMagnetofastInflow)
         .value("open", core::BoundaryType::Open)
         .value("super_magnetofast_hybrid_inflow", core::BoundaryType::SuperMagnetofastHybridInflow)
-        .value("daughton_open", core::BoundaryType::DaughtonOpen);
+        .value("daughton_open", core::BoundaryType::DaughtonOpen)
+        .value("prescribed_hybrid_face", core::BoundaryType::PrescribedHybridFace);
 
     declareDim<1>(m);
     declareDim<2>(m);

@@ -459,6 +459,101 @@ class TestSuperMagnetofastHybridInflowInputs(unittest.TestCase):
                     self._resolve("xlower", populations={"protons": {"density": 1.0, "vth": vth}})
 
 
+class TestPrescribedHybridFaceInputs(unittest.TestCase):
+    """A prescribed-hybrid-face takes the keys of super-magnetofast-hybrid-inflow, plus the
+    flags fixed_B and fixed_E (bools, default False). Its wind may point out of the box."""
+
+    faces = TestSuperMagnetofastHybridInflowInputs.faces
+
+    def _resolve(self, location="xlower", **bc_overrides):
+        bc = {
+            "type": "prescribed-hybrid-face",
+            "velocity": 1.0,
+            "B": [1.0, 0.0, 0.0],
+            "populations": {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
+        }
+        bc.update(bc_overrides)
+        opposite = location[0] + ("upper" if location.endswith("lower") else "lower")
+        return boundary.resolve_boundaries(
+            2,
+            domain_boundaries={location: bc, opposite: {"type": "open"}},
+            model_options=["HybridModel"],
+        )[1][location]
+
+    def _outward(self, location, speed=0.1):
+        v = [0.0, 0.0, 0.0]
+        v["xyz".index(location[0])] = -speed if location.endswith("lower") else speed
+        return v
+
+    def test_defaults(self):
+        bc = self._resolve()
+        self.assertIsInstance(bc, boundary.PrescribedHybridFaceBoundary)
+        self.assertFalse(bc.fixed_B)
+        self.assertFalse(bc.fixed_E)
+
+    def test_outward_wind_accepted_on_every_face(self):
+        for location in self.faces:
+            outward = self._outward(location)
+            with self.subTest(location=location):
+                self.assertEqual(tuple(outward), self._resolve(location, velocity=outward).velocity)
+                pops = {"protons": {"density": 1.0, "vth": [0.3] * 3, "velocity": outward}}
+                bc = self._resolve(location, velocity=None, populations=pops)
+                self.assertEqual(tuple(outward), bc.populations["protons"]["velocity"])
+
+    def test_the_inflow_type_still_refuses_an_outward_wind(self):
+        with self.assertRaisesRegex(ValueError, "must not point out of the box"):
+            self._resolve(
+                type="super-magnetofast-hybrid-inflow", velocity=self._outward("xlower")
+            )
+
+    def test_flags_are_bools(self):
+        bc = self._resolve(fixed_B=True, fixed_E=True)
+        self.assertTrue(bc.fixed_B)
+        self.assertTrue(bc.fixed_E)
+        for key in ("fixed_B", "fixed_E"):
+            for bad in (1, 0, "yes", None):
+                with self.subTest(key=key, bad=bad), self.assertRaises(TypeError):
+                    self._resolve(**{key: bad})
+
+    def test_populate_dict_writes_the_flags(self):
+        class Recorder:
+            def __init__(self):
+                self.values = {}
+
+            def add_enum_int(self, path, enum, member):
+                self.values[path] = member
+
+            def add_double(self, path, val):
+                self.values[path] = val
+
+            def add_bool(self, path, val):
+                self.values[path] = val
+
+        for fixed_B, fixed_E in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(fixed_B=fixed_B, fixed_E=fixed_E):
+                dp = Recorder()
+                self._resolve(fixed_B=fixed_B, fixed_E=fixed_E).populate_dict(dp, "bc", 2)
+                self.assertEqual("prescribed_hybrid_face", dp.values["bc/type"])
+                self.assertIs(fixed_B, dp.values["bc/fixed_B"])
+                self.assertIs(fixed_E, dp.values["bc/fixed_E"])
+                self.assertEqual(1.0, dp.values["bc/B/x"])
+                self.assertEqual(1.0, dp.values["bc/populations/protons/density"])
+
+    def test_ghost_layer_warning_with_an_outward_or_zero_wind(self):
+        def check(velocity):
+            bc = self._resolve(velocity=velocity)
+            boundary.check_ghost_layer_crossing(
+                {"xlower": bc}, time_step=0.01, dl=[0.1, 0.1], interp_order=1
+            )
+
+        with self.assertWarnsRegex(UserWarning, "xlower.*protons"):
+            check(self._outward("xlower", speed=10.0))  # (10 + 3 x 0.3) 0.01 > 0.1
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check(self._outward("xlower", speed=5.0))  # (5 + 0.9) 0.01 <= 0.1
+            check(0.0)
+
+
 class TestGhostLayerCrossing(unittest.TestCase):
     """A particle must not cross more than the particle ghost layer in one step
     (decision of 2026-11-23: a warning, the run goes on with a too low flux).
