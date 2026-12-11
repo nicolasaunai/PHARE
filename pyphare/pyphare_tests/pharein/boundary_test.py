@@ -860,5 +860,250 @@ class TestDampingLayer(unittest.TestCase):
         self.assertFalse(warned({"thickness": 10, "eta_max": 0.5}, 0.0001, [0.2, 0.2]))
 
 
+class _Recorder:
+    """What populate_dict writes, by path."""
+
+    def __init__(self):
+        self.values = {}
+
+    def add_enum_int(self, path, enum, member):
+        self.values[path] = member
+
+    def add_double(self, path, val):
+        self.values[path] = val
+
+    def add_bool(self, path, val):
+        self.values[path] = val
+
+
+class TestOpenFaceGhostState(unittest.TestCase):
+    """The ghost state options of a hybrid open face (IMPL_SPEC_v1, task T9):
+
+    stiffness       >= 0, default 0 (the fit alone, no wave)
+    total_pressure  > 0, required when stiffness > 0
+    max_amplitude   0 < a_max < 1, default 0.2
+    fit_memory      >= 0, default 0
+    """
+
+    @staticmethod
+    def _resolve(model="HybridModel", **keys):
+        return boundary.resolve_boundaries(
+            2,
+            domain_boundaries={
+                "xlower": {"type": "open", **keys},
+                "xupper": {"type": "open"},
+            },
+            model_options=[model] if isinstance(model, str) else model,
+        )[1]["xlower"]
+
+    def test_defaults(self):
+        bc = self._resolve()
+        self.assertEqual(0.0, bc.stiffness)
+        self.assertIsNone(bc.total_pressure)
+        self.assertEqual(0.2, bc.max_amplitude)
+        self.assertEqual(0.0, bc.fit_memory)
+
+    def test_given_values_are_kept_as_floats(self):
+        bc = self._resolve(
+            stiffness=1, total_pressure=2, max_amplitude=0.1, fit_memory=3
+        )
+        self.assertEqual(
+            (1.0, 2.0, 0.1, 3.0),
+            (bc.stiffness, bc.total_pressure, bc.max_amplitude, bc.fit_memory),
+        )
+        self.assertIsInstance(bc.stiffness, float)
+
+    def test_bad_values_rejected(self):
+        nan, inf = float("nan"), float("inf")
+        bad = [
+            ("stiffness", -0.1),
+            ("stiffness", nan),
+            ("stiffness", inf),
+            ("stiffness", True),
+            ("stiffness", "1"),
+            ("max_amplitude", 0.0),
+            ("max_amplitude", 1.0),
+            ("max_amplitude", 1.5),
+            ("max_amplitude", -0.1),
+            ("max_amplitude", nan),
+            ("fit_memory", -1.0),
+            ("fit_memory", nan),
+            ("total_pressure", 0.0),
+            ("total_pressure", -1.0),
+            ("total_pressure", inf),
+        ]
+        for key, val in bad:
+            with (
+                self.subTest(key=key, val=val),
+                self.assertRaisesRegex(ValueError, key),
+            ):
+                self._resolve(**{key: val})
+
+    def test_a_stiff_face_needs_a_total_pressure(self):
+        with self.assertRaisesRegex(ValueError, "total_pressure"):
+            self._resolve(stiffness=0.5)
+        self.assertEqual(
+            1.5, self._resolve(stiffness=0.5, total_pressure=1.5).total_pressure
+        )
+        self.assertEqual(
+            0.0, self._resolve(stiffness=0.0).stiffness
+        )  # no reference needed
+
+    def test_populate_dict_writes_what_cpp_reads(self):
+        dp = _Recorder()
+        self._resolve(stiffness=0.5, total_pressure=1.5, fit_memory=2.0).populate_dict(
+            dp, "bc", 2
+        )
+        self.assertEqual(
+            {
+                "bc/type": "open",
+                "bc/stiffness": 0.5,
+                "bc/total_pressure": 1.5,
+                "bc/max_amplitude": 0.2,
+                "bc/fit_memory": 2.0,
+            },
+            dp.values,
+        )
+
+    def test_populate_dict_without_total_pressure_leaves_it_out(self):
+        dp = _Recorder()
+        self._resolve().populate_dict(dp, "bc", 2)
+        self.assertNotIn("bc/total_pressure", dp.values)
+        self.assertEqual(0.0, dp.values["bc/stiffness"])
+
+    def test_the_damping_layer_is_still_taken(self):
+        bc = self._resolve(
+            stiffness=0.5,
+            total_pressure=1.5,
+            damping_layer={"thickness": 10, "nu_max": 0.1},
+        )
+        self.assertEqual(
+            {"thickness": 10, "eta_max": 0.0, "nu_max": 0.1}, bc.damping_layer
+        )
+        dp = _Recorder()
+        bc.populate_dict(dp, "bc", 2)  # the layer goes to Ohm's law, not to the face
+        self.assertFalse(any("damping" in path for path in dp.values))
+
+    def test_hybrid_only_keys_refused_without_a_hybrid_model(self):
+        for keys in (
+            {"stiffness": 0.5, "total_pressure": 1.5},
+            {"max_amplitude": 0.1},
+            {"fit_memory": 1.0},
+            {"total_pressure": 1.5},
+        ):
+            with (
+                self.subTest(keys=keys),
+                self.assertRaisesRegex(ValueError, "HybridModel"),
+            ):
+                self._resolve(model="MHDModel", **keys)
+        self._resolve(model="MHDModel")  # a plain open face stays an MHD face
+        self._resolve(
+            model="MHDModel", stiffness=0.0, max_amplitude=0.2
+        )  # the defaults
+        self._resolve(
+            model=["MHDModel", "HybridModel"], stiffness=0.5, total_pressure=1.5
+        )
+
+
+class TestPrescribedFaceIsTheBaseOfTheInflow(unittest.TestCase):
+    """super-magnetofast-hybrid-inflow is a prescribed-hybrid-face with fixed_B = fixed_E = True
+    (not user keys) and a wind that does not leave the box (review finding 4)."""
+
+    @property
+    def wind(self):
+        return {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}}
+
+    def _resolve(self, **bc):
+        return boundary.resolve_boundaries(
+            1,
+            domain_boundaries={"xlower": bc, "xupper": {"type": "open"}},
+            model_options=["HybridModel"],
+        )[1]["xlower"]
+
+    def test_the_inflow_is_a_prescribed_face_with_both_fields_fixed(self):
+        bc = self._resolve(
+            type="super-magnetofast-hybrid-inflow",
+            velocity=1.0,
+            B=[1, 0, 0],
+            populations=self.wind,
+        )
+        self.assertIsInstance(bc, boundary.PrescribedHybridFaceBoundary)
+        self.assertTrue(bc.fixed_B)
+        self.assertTrue(bc.fixed_E)
+        prescribed = self._resolve(
+            type="prescribed-hybrid-face",
+            velocity=1.0,
+            B=[1, 0, 0],
+            populations=self.wind,
+        )
+        self.assertNotIsInstance(
+            prescribed, boundary.SuperMagnetofastHybridInflowBoundary
+        )
+
+    def test_the_inflow_takes_no_flags(self):
+        for key in ("fixed_B", "fixed_E"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self._resolve(
+                    type="super-magnetofast-hybrid-inflow",
+                    velocity=1.0,
+                    B=[1, 0, 0],
+                    populations=self.wind,
+                    **{key: False},
+                )
+
+    def test_the_inflow_requires_B(self):
+        with self.assertRaisesRegex(KeyError, "'B'"):
+            self._resolve(
+                type="super-magnetofast-hybrid-inflow",
+                velocity=1.0,
+                populations=self.wind,
+            )
+
+    def test_a_prescribed_face_needs_B_only_when_a_field_is_fixed(self):
+        bc = self._resolve(
+            type="prescribed-hybrid-face", velocity=-1.0, populations=self.wind
+        )
+        self.assertIsNone(bc.B)
+        dp = _Recorder()
+        bc.populate_dict(dp, "bc", 1)
+        self.assertFalse(any(path.startswith("bc/B/") for path in dp.values))
+        for flag in ("fixed_B", "fixed_E"):
+            with self.subTest(flag=flag), self.assertRaisesRegex(KeyError, "'B'"):
+                self._resolve(
+                    type="prescribed-hybrid-face",
+                    velocity=1.0,
+                    populations=self.wind,
+                    **{flag: True},
+                )
+
+    def test_the_normal_b_check_follows_fixed_B(self):
+        from types import SimpleNamespace
+
+        def check(bc):
+            sim = SimpleNamespace(
+                domain_boundaries={"xlower": bc},
+                simulation_domain=lambda: [1.0],
+                cells=[10],
+                dl=[0.1],
+                ndim=1,
+            )
+            # initial B_x = 0.5, the face's B_x = 1: a jump of B_n
+            boundary.check_inflow_normal_b(sim, [lambda x: 0.5 + 0 * x] * 3)
+
+        face = dict(
+            type="prescribed-hybrid-face",
+            velocity=1.0,
+            B=[1, 0, 0],
+            populations=self.wind,
+        )
+        check(self._resolve(**face))  # B not imposed: no check
+        check(self._resolve(**face, fixed_E=True))
+        with self.assertRaisesRegex(ValueError, "xlower"):
+            check(self._resolve(**face, fixed_B=True))
+        face["type"] = "super-magnetofast-hybrid-inflow"
+        with self.assertRaisesRegex(ValueError, "xlower"):
+            check(self._resolve(**face))
+
+
 if __name__ == "__main__":
     unittest.main()

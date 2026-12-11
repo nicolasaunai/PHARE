@@ -9,6 +9,8 @@
 //
 // The dict is built as pyphare/pharein/boundary.py writes it (SuperMagnetofastHybridInflowBoundary
 // .populate_dict).
+//
+// The prescribed-hybrid-face, daughton-open and open (hybrid) faces follow, each with its own map.
 
 #include "core/boundary/boundary_factory.hpp"
 #include "core/data/particles/particle_array.hpp"
@@ -23,6 +25,7 @@
 #include <array>
 #include <tuple>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -95,13 +98,19 @@ auto create(PHAREDict const& dict)
 }
 
 // V_q = sum q n V / sum q n, written here from its definition
-std::array<double, 3> chargeVelocity()
+std::array<double, 3> chargeVelocity(std::array<double, 3> const& protonVelocity,
+                                     std::array<double, 3> const& alphaVelocity)
 {
     double const qp = protonQ * protonN, qa = alphaQ * alphaN;
     std::array<double, 3> v;
     for (std::size_t d = 0; d < 3; ++d)
-        v[d] = (qp * protonV[d] + qa * alphaV[d]) / (qp + qa);
+        v[d] = (qp * protonVelocity[d] + qa * alphaVelocity[d]) / (qp + qa);
     return v;
+}
+
+std::array<double, 3> chargeVelocity()
+{
+    return chargeVelocity(protonV, alphaV);
 }
 
 // -V x B
@@ -109,6 +118,31 @@ std::array<double, 3> motionalE(std::array<double, 3> const& v, std::array<doubl
 {
     return {-(v[1] * B[2] - v[2] * B[1]), -(v[2] * B[0] - v[0] * B[2]),
             -(v[0] * B[1] - v[1] * B[0])};
+}
+
+// applies the E condition of the x-lower @p boundary to a field of sentinels, then reads every
+// ghost node of each component
+void expectTheGhostsOfEToHold(Factory::boundary_ptr_type const& boundary,
+                              std::array<double, 3> const& expected)
+{
+    auto bc = boundary->getFieldCondition(Vector::E);
+    ASSERT_NE(bc, nullptr);
+
+    GridLayout1D layout{{0.1}, {nCells}, {0.0}};
+    UsableTensorField<1, 1> E{"E", layout, Vector::E};
+    for (std::size_t c = 0; c < 3; ++c)
+        for (std::uint32_t i = 0; i < E[c].shape()[0]; ++i)
+            E[c](i) = ghostSentinel;
+
+    bc->apply(E.super(), BoundaryLocation::XLower, lowerGhostCellBox(), layout, 0.0);
+
+    for (std::size_t c = 0; c < 3; ++c)
+    {
+        auto const qty   = HybridQuantity::componentsQuantities(Vector::E)[c];
+        auto const start = layout.physicalStartIndex(qty, Direction::X);
+        for (std::uint32_t i = 0; i < start; ++i)
+            EXPECT_DOUBLE_EQ(expected[c], E[c](i)) << "component " << c << ", ghost node " << i;
+    }
 }
 
 } // namespace
@@ -135,26 +169,7 @@ TEST(SuperMagnetofastHybridInflowFactory, registersTheFieldConditions)
 
 TEST(SuperMagnetofastHybridInflowFactory, imposesTheMotionalElectricFieldInTheGhosts)
 {
-    auto boundary = create(inflowDict());
-    auto bc       = boundary->getFieldCondition(Vector::E);
-    ASSERT_NE(bc, nullptr);
-
-    GridLayout1D layout{{0.1}, {nCells}, {0.0}};
-    UsableTensorField<1, 1> E{"E", layout, Vector::E};
-    for (std::size_t c = 0; c < 3; ++c)
-        for (std::uint32_t i = 0; i < E[c].shape()[0]; ++i)
-            E[c](i) = ghostSentinel;
-
-    bc->apply(E.super(), BoundaryLocation::XLower, lowerGhostCellBox(), layout, 0.0);
-
-    auto const expected = motionalE(chargeVelocity(), faceB);
-    for (std::size_t c = 0; c < 3; ++c)
-    {
-        auto const qty   = HybridQuantity::componentsQuantities(Vector::E)[c];
-        auto const start = layout.physicalStartIndex(qty, Direction::X);
-        for (std::uint32_t i = 0; i < start; ++i)
-            EXPECT_DOUBLE_EQ(expected[c], E[c](i)) << "component " << c << ", ghost node " << i;
-    }
+    expectTheGhostsOfEToHold(create(inflowDict()), motionalE(chargeVelocity(), faceB));
 }
 
 
@@ -338,6 +353,47 @@ TEST(PrescribedHybridFaceFactory, eachFlagFixesItsOwnFieldOnly)
 }
 
 
+// the value of E is the drive of a driven face: -V_q x B whichever way the wind blows (on the
+// x-lower face, a positive V_x comes in, a negative one goes out)
+TEST(PrescribedHybridFaceFactory, aFixedEIsTheMotionalFieldOfTheWindInwardOrOutward)
+{
+    std::array<double, 3> const protonOut{-protonV[0], protonV[1], protonV[2]};
+    std::array<double, 3> const alphaOut{-alphaV[0], alphaV[1], alphaV[2]};
+    struct Wind
+    {
+        std::string direction;
+        std::array<double, 3> protonVelocity, alphaVelocity;
+    };
+    for (auto const& wind : {Wind{"inward", protonV, alphaV}, Wind{"outward", protonOut, alphaOut}})
+    {
+        SCOPED_TRACE(wind.direction);
+        auto dict = prescribedFaceDict(false, true);
+        addPopulation(dict, "protons", protonN, wind.protonVelocity, protonVth);
+        addPopulation(dict, "alpha", alphaN, wind.alphaVelocity, alphaVth);
+        expectTheGhostsOfEToHold(
+            create(dict),
+            motionalE(chargeVelocity(wind.protonVelocity, wind.alphaVelocity), faceB));
+    }
+}
+
+
+// with neither field fixed nothing reads B: pyphare may leave it out (as for an open face)
+TEST(PrescribedHybridFaceFactory, needsBOnlyWhenAFieldIsFixed)
+{
+    auto withoutB = [](bool const fixedB, bool const fixedE) {
+        PHAREDict dict;
+        dict["type"]    = static_cast<int>(BoundaryType::PrescribedHybridFace);
+        dict["fixed_B"] = fixedB;
+        dict["fixed_E"] = fixedE;
+        addPopulation(dict, "protons", protonN, protonV, protonVth);
+        return dict;
+    };
+    EXPECT_NO_THROW(create(withoutB(false, false)));
+    EXPECT_THROW(create(withoutB(true, false)), std::runtime_error);
+    EXPECT_THROW(create(withoutB(false, true)), std::runtime_error);
+}
+
+
 // ---------------------------------------------------------------- daughton-open
 //
 //     fields      rho -> None, E -> Neumann (as "open")
@@ -440,6 +496,164 @@ TEST(DaughtonOpenFactory, refusesAFaceWithoutPopulations)
     PHAREDict dict;
     dict["type"] = static_cast<int>(BoundaryType::DaughtonOpen);
     EXPECT_THROW(create(dict), std::runtime_error);
+}
+
+
+// ---------------------------------------------------------------- open (hybrid)
+//
+//     one ghost state (OpenFaceState) per face, held by the boundary and shared by:
+//     fields      rho -> None, B -> DivergenceFreeTransverseNeumann with the state ((1 + a) x
+//                 mirror), E -> OpenFaceE
+//     particles   every population -> Open with the state (it reads the face sums to fit it)
+//     options     stiffness (default 0), total_pressure (required > 0 when stiffness > 0),
+//                 max_amplitude (default 0.2, in (0, 1)), fit_memory (default 0, >= 0)
+
+namespace
+{
+PHAREDict openDict()
+{
+    PHAREDict dict;
+    dict["type"] = static_cast<int>(BoundaryType::Open);
+    return dict;
+}
+
+PHAREDict openDictWith(std::string const& key, double const value)
+{
+    auto dict = openDict();
+    dict[key] = value;
+    return dict;
+}
+} // namespace
+
+
+TEST(HybridOpenFaceFactory, theBoundaryHoldsAGhostStateWithTheFaceNormalAndTheDefaultOptions)
+{
+    auto boundary = create(openDict());
+    ASSERT_NE(boundary, nullptr);
+    EXPECT_EQ(BoundaryType::Open, boundary->getType());
+
+    auto const state = boundary->openFaceState();
+    ASSERT_NE(state, nullptr);
+    EXPECT_EQ(0u, state->normal()); // x-lower
+    EXPECT_DOUBLE_EQ(0., state->options().stiffness);
+    EXPECT_DOUBLE_EQ(0., state->options().totalPressureRef);
+    EXPECT_DOUBLE_EQ(0.2, state->options().maxAmplitude);
+    EXPECT_DOUBLE_EQ(0., state->options().fitMemory);
+}
+
+
+TEST(HybridOpenFaceFactory, theOptionsOfTheDictReachTheState)
+{
+    auto dict              = openDict();
+    dict["stiffness"]      = 0.5;
+    dict["total_pressure"] = 1.7;
+    dict["max_amplitude"]  = 0.1;
+    dict["fit_memory"]     = 3.0;
+    auto const state       = create(dict)->openFaceState();
+    ASSERT_NE(state, nullptr);
+    EXPECT_DOUBLE_EQ(0.5, state->options().stiffness);
+    EXPECT_DOUBLE_EQ(1.7, state->options().totalPressureRef);
+    EXPECT_DOUBLE_EQ(0.1, state->options().maxAmplitude);
+    EXPECT_DOUBLE_EQ(3.0, state->options().fitMemory);
+}
+
+
+TEST(HybridOpenFaceFactory, registersTheOpenFaceConditions)
+{
+    auto boundary = create(openDict());
+    EXPECT_EQ(FBC::None, boundary->getFieldCondition(Scalar::rho)->getType());
+    EXPECT_EQ(FBC::DivergenceFreeTransverseNeumann,
+              boundary->getFieldCondition(Vector::B)->getType());
+    EXPECT_EQ(FBC::OpenFaceE, boundary->getFieldCondition(Vector::E)->getType());
+    for (auto const& pop : populations)
+    {
+        auto bc = boundary->getParticleCondition(pop.name);
+        ASSERT_NE(bc, nullptr) << pop.name;
+        EXPECT_EQ(PBC::Open, bc->getType()) << pop.name;
+        EXPECT_TRUE(bc->usesFaceSums()) << pop.name; // true only with a ghost state
+    }
+}
+
+
+// the B condition reads the amplitude of the boundary's own state: ghost B_t = (1 + a) x mirror
+TEST(HybridOpenFaceFactory, theBConditionReadsTheStateOfTheBoundary)
+{
+    auto boundary    = create(openDict());
+    auto const state = boundary->openFaceState();
+    ASSERT_NE(state, nullptr);
+
+    GridLayout1D layout{{0.1}, {nCells}, {0.0}};
+    double const a = 0.1;
+    FaceNodeGhost ghost;
+    ghost.a = a;
+    state->set(layout.levelNumber(), {0}, ghost); // 1D: the face has a single node
+
+    UsableTensorField<1, 1> B{"B", layout, Vector::B};
+    for (std::size_t c = 0; c < 3; ++c)
+        for (std::uint32_t i = 0; i < B[c].shape()[0]; ++i)
+            B[c](i) = interiorValue;
+    // the ghosts of the transverse components only: their mirrors are inside and read 5
+    auto const byQty   = HybridQuantity::componentsQuantities(Vector::B)[1];
+    auto const byStart = layout.physicalStartIndex(byQty, Direction::X);
+    for (std::size_t c = 1; c < 3; ++c)
+        for (std::uint32_t i = 0; i < byStart; ++i)
+            B[c](i) = ghostSentinel;
+
+    boundary->getFieldCondition(Vector::B)->apply(B.super(), BoundaryLocation::XLower,
+                                                  lowerGhostCellBox(), layout, 0.0);
+
+    for (std::size_t c = 1; c < 3; ++c)
+        for (std::uint32_t i = 0; i < byStart; ++i)
+            EXPECT_DOUBLE_EQ((1. + a) * interiorValue, B[c](i)) << "component " << c << ", " << i;
+}
+
+
+TEST(HybridOpenFaceFactory, theNormalOfTheStateIsThatOfTheFace)
+{
+    using Factory2D = BoundaryFactory<GridLayout2D, Field2D>; // fields only: no particle array
+    for (auto const location : {BoundaryLocation::YLower, BoundaryLocation::YUpper})
+    {
+        auto const boundary = Factory2D::create(location, openDict(), scalars, vectors);
+        ASSERT_NE(boundary->openFaceState(), nullptr);
+        EXPECT_EQ(1u, boundary->openFaceState()->normal());
+    }
+}
+
+
+// pyphare refuses them too, but a dict written by hand reaches the C++ directly
+TEST(HybridOpenFaceFactory, refusesMeaninglessOptions)
+{
+    double const nan = std::numeric_limits<double>::quiet_NaN();
+    struct Bad
+    {
+        std::string key;
+        double value;
+    };
+    for (auto const& bad :
+         {Bad{"stiffness", -0.1}, Bad{"stiffness", nan}, Bad{"max_amplitude", 1.0},
+          Bad{"max_amplitude", 1.5}, Bad{"max_amplitude", 0.0}, Bad{"max_amplitude", nan},
+          Bad{"fit_memory", -1.0}, Bad{"fit_memory", nan}, Bad{"total_pressure", nan}})
+    {
+        EXPECT_THROW(create(openDictWith(bad.key, bad.value)), std::runtime_error)
+            << bad.key << " = " << bad.value;
+    }
+}
+
+
+TEST(HybridOpenFaceFactory, aStiffFaceNeedsAPositiveTotalPressure)
+{
+    EXPECT_THROW(create(openDictWith("stiffness", 0.5)), std::runtime_error);
+
+    auto negativePressure              = openDictWith("stiffness", 0.5);
+    negativePressure["total_pressure"] = -1.0;
+    EXPECT_THROW(create(negativePressure), std::runtime_error);
+
+    auto withPressure              = openDictWith("stiffness", 0.5);
+    withPressure["total_pressure"] = 1.0;
+    EXPECT_NO_THROW(create(withPressure));
+
+    // stiffness 0 is the mirror: no reference to pull to
+    EXPECT_NO_THROW(create(openDictWith("stiffness", 0.)));
 }
 
 

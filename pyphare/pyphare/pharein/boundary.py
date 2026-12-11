@@ -20,7 +20,8 @@ a dict[location] -> Boundary stored as Simulation.domain_boundaries.
 import math
 import numbers
 from abc import ABC
-from dataclasses import MISSING, InitVar, dataclass, fields
+from dataclasses import MISSING, InitVar, dataclass, field, fields
+from enum import Enum
 from inspect import signature
 
 from ..core import phare_utilities
@@ -37,6 +38,11 @@ class Boundary(ABC):
         dp.add_enum_int(
             f"{bc_path}/type", "BoundaryType", boundary_type_enum_member(self.type)
         )
+
+    def hybrid_only_keys_given(self):
+        """The keys of this face that only the hybrid model reads, given with a value other
+        than their default (resolve_boundaries refuses them in a run without a hybrid model)."""
+        return []
 
 
 def boundary_type_enum_member(boundary_type):
@@ -106,21 +112,105 @@ def normalize_damping_layer(location, layer):
     return out
 
 
+def _checked_number(where, key, val, rule, holds):
+    """val as a float if it is a finite number (not a bool) for which holds(val) is true;
+    otherwise a ValueError saying 'key' at 'where' must be a finite number 'rule'."""
+    if (
+        isinstance(val, bool)
+        or not isinstance(val, numbers.Real)
+        or not math.isfinite(val)
+        or not holds(val)
+    ):
+        raise ValueError(
+            f"'{key}' at {where} must be a finite number {rule}, got {val!r}"
+        )
+    return float(val)
+
+
 @dataclass
 class OpenBoundary(Boundary):
-    """Open face. MHD: zero-gradient. Hybrid: outflow (particles leave, nothing comes back),
-    with an optional damping layer (see normalize_damping_layer). The layer is taken by hybrid
-    open faces only; inflow, daughton-open and reflective faces refuse the key, and
-    in a mixed hybrid/MHD run the MHD levels ignore it."""
+    """Open face. MHD: zero-gradient.
+
+    Hybrid: particles leave, and a reservoir drawn from ONE ghost state per face node comes in;
+    B and E follow the same state (IMPL_SPEC_v1). The ghost state is the plasma fitted inside
+    plus one incoming fast wave of amplitude a, which pulls the normal stress at the face
+    towards a reference:
+
+        stiffness       r >= 0 (default 0): how fast the box is pulled to the reference;
+                        0 = no wave, the ghost state is the fit (neutral face)
+        total_pressure  P_tot,ref > 0, required when stiffness > 0; the normal stress
+                        reference is P_tot,ref - B_n^2 / 2
+        max_amplitude   0 < a_max < 1 (default 0.2): clamp of |a| (the formula is linear, and
+                        a >= 1 would give a negative ghost density)
+        fit_memory      tau >= 0 (default 0 = none): time filter of the fit
+
+    Optional damping layer (see normalize_damping_layer). The layer and the four keys above
+    are taken by hybrid open faces only: a run without a hybrid model refuses them, and in a
+    mixed hybrid/MHD run the MHD levels ignore them. Inflow, daughton-open and reflective
+    faces refuse the keys."""
 
     type = "open"
     damping_layer: object = None
+    stiffness: object = 0.0
+    total_pressure: object = None
+    max_amplitude: object = 0.2
+    fit_memory: object = 0.0
     location: InitVar[str] = None
     ndim: InitVar[int] = None
+
+    _HYBRID_ONLY_KEYS = (
+        "damping_layer",
+        "stiffness",
+        "total_pressure",
+        "max_amplitude",
+        "fit_memory",
+    )
 
     def __post_init__(self, location, ndim):
         if self.damping_layer is not None:
             self.damping_layer = normalize_damping_layer(location, self.damping_layer)
+        self._check_the_ghost_state_options(f"open boundary '{location}'")
+
+    def _check_the_ghost_state_options(self, where):
+        self.stiffness = _checked_number(
+            where, "stiffness", self.stiffness, ">= 0", lambda r: r >= 0
+        )
+        self.max_amplitude = _checked_number(
+            where,
+            "max_amplitude",
+            self.max_amplitude,
+            "> 0 and < 1",
+            lambda a: 0 < a < 1,
+        )
+        self.fit_memory = _checked_number(
+            where, "fit_memory", self.fit_memory, ">= 0", lambda tau: tau >= 0
+        )
+        if self.total_pressure is not None:
+            self.total_pressure = _checked_number(
+                where, "total_pressure", self.total_pressure, "> 0", lambda p: p > 0
+            )
+        pulls_towards_a_reference = self.stiffness > 0
+        if pulls_towards_a_reference and self.total_pressure is None:
+            raise ValueError(
+                f"'stiffness' > 0 at {where} pulls the face towards 'total_pressure': give it "
+                f"(> 0, the total pressure P + B^2 / 2 the face should hold)"
+            )
+
+    def hybrid_only_keys_given(self):
+        return [
+            f.name
+            for f in fields(self)
+            if f.name in self._HYBRID_ONLY_KEYS and getattr(self, f.name) != f.default
+        ]
+
+    def populate_dict(self, dp, bc_path, ndim):
+        # the damping layer goes to Ohm's law (initialize/hybrid.py), not to the face
+        super().populate_dict(dp, bc_path, ndim)
+        dp.add_double(f"{bc_path}/stiffness", self.stiffness)
+        dp.add_double(f"{bc_path}/max_amplitude", self.max_amplitude)
+        dp.add_double(f"{bc_path}/fit_memory", self.fit_memory)
+        if self.total_pressure is not None:
+            dp.add_double(f"{bc_path}/total_pressure", self.total_pressure)
 
 
 @dataclass
@@ -165,19 +255,25 @@ def _normalize_inflow_vector(location, key, vec, ndim):
     )
 
 
-def _normalize_inflow_velocity(
-    location, velocity, ndim, thermal_source=False, may_point_out=False
-):
+class NormalWind(Enum):
+    """Which directions the normal component V_n of a face's wind may take."""
+
+    # V_n into the box (super-magnetofast-inflow, MHD)
+    INWARD = "inward"
+    # V_n = 0 too: a thermal source, only the thermal motion of the particles enters
+    INWARD_OR_ZERO = "inward or zero"
+    # also out of the box: a prescribed face may let a known plasma out
+    ANY = "any"
+
+
+def _normalize_inflow_velocity(location, velocity, ndim, normal_wind=NormalWind.INWARD):
     """Return velocity as a (vx, vy, vz) tuple of floats.
 
     A scalar constant is interpreted as the inward-normal speed: it is stored with a
     positive sign for lower boundaries (flow enters in the +direction) and a
     negative sign for upper boundaries (flow enters in the -direction).
 
-    The normal component must point into the domain. With thermal_source
-    (super-magnetofast-hybrid-inflow), a zero normal component is accepted too: only the
-    thermal motion of the particles then carries them in. Only a velocity pointing out of the
-    box is refused. With may_point_out (prescribed-hybrid-face), any direction is accepted.
+    normal_wind (a NormalWind) says which normal directions are accepted.
     """
     normal_idx = _BOUNDARY_NORMAL_INDEX[location[0]]
     side = location[1:]
@@ -188,10 +284,10 @@ def _normalize_inflow_velocity(
         v = tuple(v)
     else:
         v = _normalize_inflow_vector(location, "velocity", velocity, ndim)
-    if may_point_out:
+    if normal_wind is NormalWind.ANY:
         return v
     inward = sign * v[normal_idx]
-    if thermal_source:
+    if normal_wind is NormalWind.INWARD_OR_ZERO:
         if inward < 0:
             raise ValueError(
                 f"'velocity' at inflow boundary '{location}': the wind must not point out of "
@@ -253,12 +349,13 @@ def warn_if_particles_cross_the_ghost_layer(
 
 
 def check_ghost_layer_crossing(boundaries, time_step, dl, interp_order):
-    """warn_if_particles_cross_the_ghost_layer for every population of every hybrid inflow
-    face. Nothing to check without a fixed time step (adaptive time stepping)."""
+    """warn_if_particles_cross_the_ghost_layer for every population of every face that draws a
+    known plasma (prescribed-hybrid-face and its special case super-magnetofast-hybrid-inflow).
+    Nothing to check without a fixed time step (adaptive time stepping)."""
     if time_step is None:
         return
     for location, bc in boundaries.items():
-        if not isinstance(bc, SuperMagnetofastHybridInflowBoundary):
+        if not isinstance(bc, PrescribedHybridFaceBoundary):
             continue
         normal = _BOUNDARY_NORMAL_INDEX[location[0]]
         for name, pop in bc.populations.items():
@@ -278,6 +375,8 @@ def check_ghost_layer_crossing(boundaries, time_step, dl, interp_order):
 class SuperMagnetofastInflowBoundary(Boundary):
     type = "super-magnetofast-inflow"
     models = frozenset({"MHDModel"})
+    # B along the face is imposed (check_inflow_normal_b); a class attribute, not a user key
+    fixed_B = True
     density: object
     pressure: object
     velocity: object
@@ -314,14 +413,12 @@ def _normalize_thermal_velocity(location, vth, ndim):
     return v
 
 
-def _normalize_inflow_population(
-    location, name, pop, face_velocity, ndim, may_point_out=False
-):
+def _normalize_inflow_population(location, name, pop, face_velocity, ndim, normal_wind):
     """Return the wind of one population as a dict {density, velocity, vth}.
 
-    'density' and 'vth' are required. 'velocity' is the population's own velocity; without it,
-    the population moves with the face velocity (SuperMagnetofastHybridInflowBoundary checks
-    that one of the two is given).
+    'density' and 'vth' are required. 'velocity' is the population's own velocity, whose normal
+    direction must be one normal_wind accepts; without it, the population moves with the face
+    velocity (PrescribedHybridFaceBoundary checks that one of the two is given).
     """
     if not isinstance(name, str):
         raise TypeError(
@@ -352,58 +449,70 @@ def _normalize_inflow_population(
         ),
         "velocity": face_velocity
         if velocity is None
-        else _normalize_inflow_velocity(
-            location, velocity, ndim, thermal_source=True, may_point_out=may_point_out
-        ),
+        else _normalize_inflow_velocity(location, velocity, ndim, normal_wind),
         "vth": _normalize_thermal_velocity(location, pop["vth"], ndim),
     }
 
 
-@dataclass
-class SuperMagnetofastHybridInflowBoundary(Boundary):
-    """Inflow of a drifting Maxwellian plasma into a hybrid simulation.
+@dataclass(kw_only=True)
+class PrescribedHybridFaceBoundary(Boundary):
+    """A hybrid face where a known plasma is drawn beyond the face, with B and E each either
+    imposed or free.
 
-    'populations' gives the wind of each population that enters through the face, for
-    example {"protons": {"density": 1.0, "vth": [...]}, "alpha": {...}}. Each one takes a
-    'density' and a 'vth'. Particles of these populations are drawn beyond the face and
-    enter the domain.
+    'populations' gives the plasma of each population drawn at the face, for example
+    {"protons": {"density": 1.0, "vth": [...]}, "alpha": {...}}. Each one takes a 'density' and
+    a 'vth'. Particles of these populations are drawn beyond the face; those that cross it enter
+    the domain. Populations that are not listed are not drawn: for them the face is open, their
+    particles leave freely.
 
-    The velocity of the wind is given in ONE of two ways, never both, never a mix:
+    The velocity of the plasma is given in ONE of two ways, never both, never a mix:
       - the face 'velocity': every population moves at it;
       - a 'velocity' for every population, and no face 'velocity'.
+    Its normal component may point in any direction (normal_wind).
 
-    B is imposed, and E = -V_q x B, with V_q = sum q n V / sum q n the charge-weighted velocity
-    of the wind populations (computed in C++, where the charges are known): the electron
-    velocity of Ohm's law in a uniform wind. With the face velocity, V_q is that velocity.
+    Fields, chosen by two flags (default False):
 
-    Super-magnetofast: these are the field conditions of super-magnetofast-inflow (MHD). They
-    are right only while the wind is faster than the fast wave. A slower wind piles B up
-    against the fixed ghost B and the run blows up. Only the field conditions depend on that;
-    the particle inflow does not.
+        fixed_B   True: B along the face set to 'B' (div B = 0 gives the normal one)
+                  False: zero gradient, as an open face
+        fixed_E   True: E = -V_q x B, with V_q = sum q n V / sum q n the charge-weighted
+                  velocity of the listed populations (computed in C++, where the charges are
+                  known): the electron velocity of Ohm's law in a uniform wind
+                  False: zero gradient, as an open face
 
-    Populations that are not listed do not enter: for them the face is open, their
-    particles leave freely.
+    'B' is required when a flag is True (E = -V_q x B reads it too); with both False it is not
+    used and may be left out. Both False: a known plasma through mirror fields. fixed_E only: a
+    driven face (E along the face is the drive, B along it floats). Both True:
+    super-magnetofast-hybrid-inflow, if the wind enters.
     """
 
-    type = "super-magnetofast-hybrid-inflow"
+    type = "prescribed-hybrid-face"
     models = frozenset({"HybridModel"})
-    wind_may_point_out = False
-    B: object
+    normal_wind = NormalWind.ANY
     populations: object
     location: InitVar[str]
     ndim: InitVar[int]
     velocity: object = None  # optional: see the class docstring
+    B: object = None  # required when fixed_B or fixed_E
+    fixed_B: object = False
+    fixed_E: object = False
 
     def __post_init__(self, location, ndim):
+        where = f"{self.type} boundary '{location}'"
+        for key in ("fixed_B", "fixed_E"):
+            if not isinstance(getattr(self, key), bool):
+                raise TypeError(
+                    f"'{key}' at {where} must be True or False, got {getattr(self, key)!r}"
+                )
         if self.velocity is not None:
             self.velocity = _normalize_inflow_velocity(
-                location,
-                self.velocity,
-                ndim,
-                thermal_source=True,
-                may_point_out=self.wind_may_point_out,
+                location, self.velocity, ndim, self.normal_wind
             )
-        self.B = _normalize_inflow_vector(location, "B", self.B, ndim)
+
+        fields_read_the_face_B = self.fixed_B or self.fixed_E
+        if self.B is not None:
+            self.B = _normalize_inflow_vector(location, "B", self.B, ndim)
+        elif fields_read_the_face_B:
+            raise KeyError(f"{where} requires 'B' when fixed_B or fixed_E is True")
 
         if not isinstance(self.populations, dict) or not self.populations:
             raise ValueError(
@@ -428,14 +537,17 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
             )
         self.populations = {
             name: _normalize_inflow_population(
-                location, name, pop, self.velocity, ndim, self.wind_may_point_out
+                location, name, pop, self.velocity, ndim, self.normal_wind
             )
             for name, pop in self.populations.items()
         }
 
     def populate_dict(self, dp, bc_path, ndim):
         super().populate_dict(dp, bc_path, ndim)
-        _add_inflow_vector(dp, bc_path, "B", self.B)
+        if self.B is not None:
+            _add_inflow_vector(dp, bc_path, "B", self.B)
+        dp.add_bool(f"{bc_path}/fixed_B", self.fixed_B)
+        dp.add_bool(f"{bc_path}/fixed_E", self.fixed_E)
         # one velocity per population: C++ computes the velocity of E from them
         for name, pop in self.populations.items():
             pop_path = f"{bc_path}/populations/{name}"
@@ -444,42 +556,25 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
             _add_inflow_vector(dp, pop_path, "vth", pop["vth"])
 
 
-@dataclass
-class PrescribedHybridFaceBoundary(SuperMagnetofastHybridInflowBoundary):
-    """A hybrid face where a known plasma is drawn beyond the face, with B and E each either
-    imposed or free.
+@dataclass(kw_only=True)
+class SuperMagnetofastHybridInflowBoundary(PrescribedHybridFaceBoundary):
+    """Inflow of a drifting Maxwellian plasma into a hybrid simulation: a prescribed-hybrid-face
+    with B and E both imposed (not user keys here) and a wind that does not leave the box.
 
-    Particles and keys: those of super-magnetofast-hybrid-inflow (B, populations, velocity),
-    except that the wind may point out of the domain. Fields, chosen by two flags (default
-    False):
+    The normal velocity of the wind may be zero: a thermal source, only the thermal motion of
+    the particles then carries them in. 'B' is required.
 
-        fixed_B   True: B along the face set to 'B' (div B = 0 gives the normal one)
-                  False: zero gradient, as an open face
-        fixed_E   True: E = -V_q x B, as super-magnetofast-hybrid-inflow
-                  False: zero gradient, as an open face
-
-    Both True is super-magnetofast-hybrid-inflow. Both False: a known plasma through mirror
-    fields. fixed_E only: a driven face (E along the face is the drive, B along it floats).
+    Super-magnetofast: these are the field conditions of super-magnetofast-inflow (MHD). They
+    are right only while the wind is faster than the fast wave. A slower wind piles B up
+    against the fixed ghost B and the run blows up. Only the field conditions depend on that;
+    the particle inflow does not.
     """
 
-    type = "prescribed-hybrid-face"
-    wind_may_point_out = True
-    fixed_B: object = False
-    fixed_E: object = False
-
-    def __post_init__(self, location, ndim):
-        for key in ("fixed_B", "fixed_E"):
-            if not isinstance(getattr(self, key), bool):
-                raise TypeError(
-                    f"'{key}' at prescribed-hybrid-face boundary '{location}' must be True or "
-                    f"False, got {getattr(self, key)!r}"
-                )
-        super().__post_init__(location, ndim)
-
-    def populate_dict(self, dp, bc_path, ndim):
-        super().populate_dict(dp, bc_path, ndim)
-        dp.add_bool(f"{bc_path}/fixed_B", self.fixed_B)
-        dp.add_bool(f"{bc_path}/fixed_E", self.fixed_E)
+    type = "super-magnetofast-hybrid-inflow"
+    normal_wind = NormalWind.INWARD_OR_ZERO
+    B: object  # required: both fields read it
+    fixed_B: object = field(default=True, init=False)
+    fixed_E: object = field(default=True, init=False)
 
 
 @dataclass
@@ -663,7 +758,9 @@ def resolve_boundaries(ndim, **kwargs):
                 f"{sorted(ctor.models)}; got model_options={model_options}"
             )
         params = {key: val for key, val in bc.items() if key != "type"}
-        expected = [field.name for field in fields(ctor)]
+        # the user keys: a field the type sets itself (init=False) is not one
+        user_fields = [f for f in fields(ctor) if f.init]
+        expected = [f.name for f in user_fields]
 
         unexpected = [key for key in params if key not in expected]
         if unexpected:
@@ -671,7 +768,7 @@ def resolve_boundaries(ndim, **kwargs):
                 f"Boundary type '{boundary_type}' at '{location}' does not take "
                 f"{unexpected}; expected keys: {expected}"
             )
-        required = [field.name for field in fields(ctor) if field.default is MISSING]
+        required = [f.name for f in user_fields if f.default is MISSING]
         for key in required:
             if key not in params:
                 raise KeyError(
@@ -685,21 +782,22 @@ def resolve_boundaries(ndim, **kwargs):
         else:
             resolved[location] = ctor(**params)
 
-        # the damping layer acts in the hybrid Ohm's law only
-        if getattr(resolved[location], "damping_layer", None) is not None:
-            if "HybridModel" not in model_options:
-                raise ValueError(
-                    f"'damping_layer' at '{location}' is only supported by the HybridModel; "
-                    f"got model_options={model_options}"
-                )
+        # e.g. the damping layer (Ohm's law) and the ghost state of an open face
+        hybrid_only = resolved[location].hybrid_only_keys_given()
+        if hybrid_only and "HybridModel" not in model_options:
+            raise ValueError(
+                f"{hybrid_only} at '{location}' only supported by the HybridModel; "
+                f"got model_options={model_options}"
+            )
 
     return periodicities, resolved
 
 
 def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
-    """On every inflow face (super-magnetofast-inflow, super-magnetofast-hybrid-inflow), the
-    initial normal magnetic field must equal the normal component of the boundary B, at every
-    cell centre of the face. The face keeps the normal B of the initial state (its ghosts are filled
+    """On every face that imposes B (fixed_B: super-magnetofast-inflow,
+    super-magnetofast-hybrid-inflow, prescribed-hybrid-face with fixed_B), the initial normal
+    magnetic field must equal the normal component of the boundary B, at every cell centre of
+    the face. The face keeps the normal B of the initial state (its ghosts are filled
     divergence-free): a different B_n in the inflow would be a jump of B_n, so div B != 0.
 
     b_functions: the initial (bx, by, bz) functions of the model. Raises ValueError.
@@ -708,9 +806,8 @@ def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
 
     domain = sim.simulation_domain()
     for location, bc in sim.domain_boundaries.items():
-        if not isinstance(
-            bc, (SuperMagnetofastInflowBoundary, SuperMagnetofastHybridInflowBoundary)
-        ):
+        imposes_B = getattr(bc, "fixed_B", False)
+        if not imposes_B:
             continue
 
         normal = "xyz".index(location[0])
@@ -747,7 +844,7 @@ def check_wind_populations_exist(sim, model_populations):
     (safety net for dicts written by hand). Raises ValueError naming the face, the name and the
     model's populations."""
     for location, bc in sim.domain_boundaries.items():
-        if not isinstance(bc, (SuperMagnetofastHybridInflowBoundary, DaughtonOpenBoundary)):
+        if not isinstance(bc, (PrescribedHybridFaceBoundary, DaughtonOpenBoundary)):
             continue
         for name in bc.populations:
             if name not in model_populations:

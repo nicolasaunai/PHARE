@@ -6,6 +6,7 @@
 #include "core/data/field/field_traits.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
 #include "core/models/quantities/mhd_quantities.hpp"
+#include "core/numerics/boundary_condition/open_face_state.hpp"
 #include "core/numerics/hybrid_inflow/hybrid_inflow_wind.hpp"
 #include "core/numerics/primite_conservative_converter/to_conservative_converter.hpp"
 
@@ -14,9 +15,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
+#include <cstddef>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -50,6 +54,7 @@ public:
     using boundary_ptr_type         = std::unique_ptr<boundary_type>;
     using scalar_quantity_list_type = std::vector<typename physical_quantity_type::Scalar>;
     using vector_quantity_list_type = std::vector<typename physical_quantity_type::Vector>;
+    using open_face_state_type      = boundary_type::open_face_state_type;
 
     static constexpr std::size_t dimension = GridLayoutT::dimension;
 
@@ -93,7 +98,7 @@ public:
             case BoundaryType::SuperMagnetofastInflow:
                 register_inflow_conditions_(boundary, dict, quantities, gamma);
                 break;
-            case BoundaryType::Open: register_open_conditions_(boundary, quantities); break;
+            case BoundaryType::Open: register_open_conditions_(boundary, dict, quantities); break;
             case BoundaryType::SuperMagnetofastHybridInflow:
                 register_super_magnetofast_hybrid_inflow_conditions_(boundary, dict, quantities);
                 break;
@@ -202,16 +207,11 @@ private:
 
     /** @brief Register boundary conditions to make an open boundary */
     static void register_open_conditions_(boundary_ptr_type& boundary,
+                                          initializer::PHAREDict const& data,
                                           _model_menu_type const& quantities)
     {
         if constexpr (IsHybridQuantity<physical_quantity_type>)
-        {
-            // Zero-gradient B and E: the particles kept beyond the face are pushed with the field
-            // just inside. The ion moments are not read in the physical ghost cells.
-            register_hybrid_fields_<FieldBoundaryConditionType::DivergenceFreeTransverseNeumann,
-                                    FieldBoundaryConditionType::Neumann>(boundary, quantities);
-            register_particles_<ParticleBoundaryConditionType::Open>(boundary, quantities);
-        }
+            register_hybrid_open_face_(boundary, data, quantities);
         else if constexpr (!IsMHDQuantity<physical_quantity_type>)
             throw std::runtime_error(
                 "Open boundary type is only supported by the MHD and hybrid models.");
@@ -252,6 +252,105 @@ private:
                 }
             }
         }
+    }
+
+    /** @brief Register boundary conditions to make a hybrid open face (IMPL_SPEC_v1 section
+     *  2.4): ONE ghost state, fitted by the messenger at each step, shared by all the
+     *  conditions of the face so that particles, B and E agree.
+     *
+     *      B            ->  DivergenceFreeTransverseNeumann with the state: (1 + a) x mirror
+     *      E            ->  OpenFaceE: ghosts take the face value of E_t, E_n is mirrored
+     *      each pop     ->  Open with the state: particles leave, a reservoir drawn from the
+     *                       ghost state comes in
+     *      scalars      ->  None (the particles give the moments)
+     *
+     *  Options, from the dict (defaults in brackets): "stiffness" [0, the mirror],
+     *  "total_pressure" [0, required > 0 when stiffness > 0], "max_amplitude" [0.2],
+     *  "fit_memory" [0, no time filter].
+     */
+    static void register_hybrid_open_face_(boundary_ptr_type& boundary,
+                                           initializer::PHAREDict const& data,
+                                           _model_menu_type const& quantities)
+    {
+        auto const normal = static_cast<std::size_t>(getDirection(boundary->getLocation()));
+        auto const state = std::make_shared<open_face_state_type>(open_face_options_(data), normal);
+        boundary->setOpenFaceState(state);
+
+        register_scalars_none_(boundary, quantities);
+        for (auto const quantity : quantities.vectors)
+        {
+            if (quantity == physical_quantity_type::Vector::B)
+                boundary->template registerFieldCondition<
+                    FieldBoundaryConditionType::DivergenceFreeTransverseNeumann>(quantity, state);
+            else if (quantity == physical_quantity_type::Vector::E)
+                boundary->template registerFieldCondition<FieldBoundaryConditionType::OpenFaceE>(
+                    quantity);
+            else
+                boundary->template registerFieldCondition<FieldBoundaryConditionType::None>(
+                    quantity);
+        }
+        register_open_face_particles_(boundary, quantities, state);
+    }
+
+    /** @brief One Open condition per population, sharing @p state. The index given to each is
+     *  its place among the populations, which is the ions' order (HybridModel builds them so):
+     *  the order in which the messenger fits the state (populationSumFields_). */
+    static void register_open_face_particles_(boundary_ptr_type& boundary,
+                                              _model_menu_type const& quantities,
+                                              std::shared_ptr<open_face_state_type> const& state)
+    {
+        if constexpr (!std::is_void_v<ParticleArrayT>)
+        {
+            auto const& pops = quantities.populations;
+            for (std::size_t populationIndex = 0; populationIndex < pops.size(); ++populationIndex)
+            {
+                auto const& pop = pops[populationIndex];
+                boundary->template registerParticleCondition<ParticleBoundaryConditionType::Open>(
+                    pop.name, pop, state, populationIndex);
+            }
+        }
+    }
+
+    static OpenFaceOptions open_face_options_(initializer::PHAREDict const& data)
+    {
+        OpenFaceOptions const options{
+            .stiffness        = cppdict::get_value(data, "stiffness", 0.),
+            .totalPressureRef = cppdict::get_value(data, "total_pressure", 0.),
+            .maxAmplitude     = cppdict::get_value(data, "max_amplitude", 0.2),
+            .fitMemory        = cppdict::get_value(data, "fit_memory", 0.)};
+        refuse_meaningless_open_face_options_(options);
+        return options;
+    }
+
+    /** @brief pyphare refuses these too, but a dict written by hand reaches this point
+     *  directly: a negative stiffness pushes the box away from the reference, an amplitude of 1
+     *  or more gives a negative ghost density, and a NaN reaches every ghost of the face. */
+    static void refuse_meaningless_open_face_options_(OpenFaceOptions const& options)
+    {
+        auto const refuse = [](std::string const& what, double const value) {
+            std::ostringstream message;
+            message << "BoundaryFactory: open face: " << what << ", got " << value << ".";
+            throw std::runtime_error(message.str());
+        };
+        auto const isFiniteAndNotNegative
+            = [](double const value) { return std::isfinite(value) and value >= 0.; };
+        auto const isStrictlyBetweenZeroAndOne
+            = [](double const value) { return value > 0. and value < 1.; }; // false for a NaN
+
+        if (!isFiniteAndNotNegative(options.stiffness))
+            refuse("'stiffness' must be a finite number >= 0", options.stiffness);
+        if (!std::isfinite(options.totalPressureRef))
+            refuse("'total_pressure' must be finite", options.totalPressureRef);
+        if (!isStrictlyBetweenZeroAndOne(options.maxAmplitude))
+            refuse("'max_amplitude' must be > 0 and < 1", options.maxAmplitude);
+        if (!isFiniteAndNotNegative(options.fitMemory))
+            refuse("'fit_memory' must be a finite number >= 0", options.fitMemory);
+
+        bool const pullsTowardsAReference = options.stiffness > 0.;
+        if (pullsTowardsAReference and !(options.totalPressureRef > 0.))
+            refuse("'stiffness' > 0 pulls the face towards 'total_pressure', which must then be "
+                   "given and > 0",
+                   options.totalPressureRef);
     }
 
     /** @brief Register boundary conditions to make a super-magnetofast inflow boundary.
@@ -379,8 +478,8 @@ private:
      *      else      E -> Neumann
      *
      *  Both fixed: the super-magnetofast hybrid inflow. Neither: a known plasma comes in (or
-     *  goes out, pyphare lets the wind point out for this type) through mirror fields. Fixed E
-     *  only: a driven face, E_t is the drive and B_t floats.
+     *  goes out, pyphare lets the wind point out for this type) through mirror fields, and
+     *  data["B"] is not needed. Fixed E only: a driven face, E_t is the drive and B_t floats.
      */
     static void register_prescribed_hybrid_face_conditions_(boundary_ptr_type& boundary,
                                                             initializer::PHAREDict const& data,
@@ -392,18 +491,20 @@ private:
                                      "hybrid model.");
         else
         {
-            for (auto const key : {"B", "populations"})
-                if (!data.contains(key))
-                    throw std::runtime_error(
-                        std::string{"BoundaryFactory: a hybrid inflow face requires '"} + key
-                        + "'.");
+            if (!data.contains("populations"))
+                throw std::runtime_error(
+                    "BoundaryFactory: a hybrid inflow face requires 'populations'.");
+            // E = -V_q x B reads B too; with neither field fixed, B is not used
+            bool const fieldsReadTheFaceB = fixed.B or fixed.E;
+            if (fieldsReadTheFaceB and !data.contains("B"))
+                throw std::runtime_error("BoundaryFactory: a hybrid inflow face with a fixed B or "
+                                         "E requires 'B'.");
 
             // first: windChargeVelocity skips an unknown name, and with a typo as the only wind
             // population it would only say "no positive charge density", without the name
             refuse_unknown_wind_populations_(data["populations"], quantities);
 
             auto const v = windChargeVelocity(data["populations"], quantities.populations);
-            auto const B = initializer::parseDimXYZType<double, 3>(data, "B");
 
             register_scalars_none_(boundary, quantities);
             for (auto const quantity : quantities.vectors)
@@ -414,7 +515,7 @@ private:
                         if (fixed.B)
                             boundary->template registerFieldCondition<
                                 FieldBoundaryConditionType::DivergenceFreeTransverseDirichlet>(
-                                quantity, B, DirichletExtrapolation::Constant);
+                                quantity, face_B_(data), DirichletExtrapolation::Constant);
                         else
                             boundary->template registerFieldCondition<
                                 FieldBoundaryConditionType::DivergenceFreeTransverseNeumann>(
@@ -424,10 +525,7 @@ private:
                         if (fixed.E)
                             boundary->template registerFieldCondition<
                                 FieldBoundaryConditionType::Dirichlet>(
-                                quantity,
-                                std::array<double, 3>{v[2] * B[1] - v[1] * B[2],
-                                                      v[0] * B[2] - v[2] * B[0],
-                                                      v[1] * B[0] - v[0] * B[1]},
+                                quantity, motional_electric_field_(v, face_B_(data)),
                                 DirichletExtrapolation::Constant);
                         else
                             boundary->template registerFieldCondition<
@@ -441,6 +539,19 @@ private:
             }
             register_hybrid_inflow_particles_(boundary, data["populations"], quantities);
         }
+    }
+
+    //! the "B" of a hybrid inflow face: present when a field reads it (checked by the caller)
+    static std::array<double, 3> face_B_(initializer::PHAREDict const& data)
+    {
+        return initializer::parseDimXYZType<double, 3>(data, "B");
+    }
+
+    //! E = -V x B, the electric field of a plasma moving at V across B
+    static std::array<double, 3> motional_electric_field_(std::array<double, 3> const& V,
+                                                          std::array<double, 3> const& B)
+    {
+        return {V[2] * B[1] - V[1] * B[2], V[0] * B[2] - V[2] * B[0], V[1] * B[0] - V[0] * B[1]};
     }
 
     /** @brief Register boundary conditions to make a hybrid open face with the Daughton
