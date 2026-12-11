@@ -408,6 +408,8 @@ namespace solver
             for (auto ilvl = hierarchy->getFinestLevelNumber() + 1; ilvl < nbrOfLevels_; ++ilvl)
                 getMessengerWithCoarser_(ilvl).removeLevel(ilvl);
 
+            pairFineToCoarseConnectors_(*hierarchy);
+
             core::clean_scratch<double>();
         }
 
@@ -757,6 +759,25 @@ namespace solver
 
 
     private:
+        /**
+         * SAMRAI's CascadePartitioner looks up the fine-to-coarse Connector at exactly the required
+         * width and dereferences its transpose. In a domain periodic in one direction and not in
+         * another, GriddingAlgorithm caches that Connector wider than required along the
+         * non-periodic directions, and the exact-width copy SAMRAI then extracts has no transpose:
+         * null dereference at the first regrid of an existing level. Asking for the exact-width
+         * pair here, after every level creation and regrid, makes SAMRAI find one with its
+         * transpose. Level 0 has no coarser level, whatever range SAMRAI reports.
+         */
+        void pairFineToCoarseConnectors_(SAMRAI::hier::PatchHierarchy const& hierarchy) const
+        {
+            for (auto ilvl = 1; ilvl <= hierarchy.getFinestLevelNumber(); ++ilvl)
+                hierarchy.getPatchLevel(ilvl)->findConnectorWithTranspose(
+                    *hierarchy.getPatchLevel(ilvl - 1),
+                    hierarchy.getRequiredConnectorWidth(ilvl, ilvl - 1),
+                    hierarchy.getRequiredConnectorWidth(ilvl - 1, ilvl),
+                    SAMRAI::hier::CONNECTOR_CREATE, /*exact_width_only=*/true);
+        }
+
         bool restartInitialized_ = false;
         double restartTime_      = 0;
         int nbrOfLevels_;
