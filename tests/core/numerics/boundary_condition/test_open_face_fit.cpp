@@ -175,14 +175,29 @@ struct OpenFaceFit2D : testing::Test
         return populations;
     }
 
-    //! fit @p location on @p patch, its ghost box reaching @p ghostBox along the face
+    std::vector<double> massesOf(Patch const& patch) const
+    {
+        return std::vector<double>(patch.sums.size(), mass);
+    }
+
+    //! the records of @p location on @p patch, its ghost box reaching @p ghostBox along the face
+    std::vector<FaceNodeRecord<2>> recordsOf(Patch& patch, BoundaryLocation const location,
+                                             Box<int, 2> const& ghostBox,
+                                             Field2D const* const electronPressure) const
+    {
+        return faceNodeRecords(OpenFaceOnPatch<2>{location, patch.layout.AMRBox(), ghostBox},
+                               populationsOf(patch), patch.B, electronPressure, patch.layout);
+    }
+
+    //! the face table of @p location from @p patch alone, P_e computed, no time filter
     void fit(OpenFaceState<2>& state, Patch& patch, BoundaryLocation const location,
              Box<int, 2> const& ghostBox) const
     {
-        Field2D const* const fittedPe = &patch.Pe;
-        fitOpenFace(state, 0, OpenFaceOnPatch<2>{location, patch.layout.AMRBox(), ghostBox},
-                    populationsOf(patch), patch.B, fittedPe, patch.layout);
+        state.rebuild(recordsOf(patch, location, ghostBox, &patch.Pe), massesOf(patch), xFace, 0.);
     }
+
+    //! an x face of the whole domain on level 0: the nodes 0 to nY along y, physical ends
+    static constexpr FaceExtent<2> xFace{{0, 0}, {0, nY}, {false, false}};
 
     // the x faces of the whole domain: no neighbour along y, the corners are physical ends
     Box<int, 2> const lowerFaceGhosts{{-1, 0}, {-1, nY - 1}};
@@ -268,7 +283,7 @@ TEST_F(OpenFaceFit2D, electronPressureIsReadAtNode1AndOnlyWhereItWasComputed)
 TEST_F(OpenFaceFit2D, aUniformDriftingPlasmaGivesItsMomentsAtEveryFaceNode)
 {
     // stiffness 0: the ghost state is the fit. Cell ghosts are the mean of their 2 face nodes;
-    // rows 0 and nY - 1 hold the end nodes, half covered and doubled
+    // rows 0 and nY - 1 hold the end nodes, half covered and doubled by the table
     Patch patch{domain, 1};
     depositAsAfterTheBorderSums(patch, BoundaryLocation::XLower);
     depositAsAfterTheBorderSums(patch, BoundaryLocation::XUpper);
@@ -278,7 +293,7 @@ TEST_F(OpenFaceFit2D, aUniformDriftingPlasmaGivesItsMomentsAtEveryFaceNode)
     {
         bool const lower = location == BoundaryLocation::XLower;
         SCOPED_TRACE(lower ? "lower face" : "upper face");
-        OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, 0};
+        OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, location};
         fit(state, patch, location, lower ? lowerFaceGhosts : upperFaceGhosts);
 
         int const faceCell = lower ? 0 : nX - 1;
@@ -308,9 +323,11 @@ TEST_F(OpenFaceFit2D, theAmplitudeIsZeroAtTheReferencePressureAndFollowsItsOffse
 
     double const offset = 0.5;
     OpenFaceState<2> atReference{
-        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure()}, 0};
+        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure()},
+        BoundaryLocation::XLower};
     OpenFaceState<2> aboveReference{
-        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + offset}, 0};
+        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + offset},
+        BoundaryLocation::XLower};
     fit(atReference, patch, BoundaryLocation::XLower, lowerFaceGhosts);
     fit(aboveReference, patch, BoundaryLocation::XLower, lowerFaceGhosts);
 
@@ -329,10 +346,13 @@ TEST_F(OpenFaceFit2D, withoutElectronPressureTheStateIsTheFitAlone)
     depositAsAfterTheBorderSums(patch, BoundaryLocation::XLower);
     setUniformFields(patch);
     OpenFaceState<2> state{
-        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + 1.}, 0};
+        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + 1.},
+        BoundaryLocation::XLower};
     Field2D const* const notComputedYet = nullptr;
-    fitOpenFace(state, 0, OpenFaceOnPatch<2>{BoundaryLocation::XLower, domain, lowerFaceGhosts},
-                populationsOf(patch), patch.B, notComputedYet, patch.layout);
+    auto const records
+        = recordsOf(patch, BoundaryLocation::XLower, lowerFaceGhosts, notComputedYet);
+    ASSERT_TRUE(std::isnan(records.front().Pe));
+    state.rebuild(records, massesOf(patch), xFace, 0.);
 
     for (int j = 0; j <= nY; ++j)
         EXPECT_EQ(0., state.amplitude(0, {0, j}, onANode)) << "node " << j;
@@ -353,10 +373,13 @@ TEST_F(OpenFaceFit2D, populationsKeepTheirOrderAndAPopulationWithoutSumsInjectsN
 
     auto populations = populationsOf(patch);
     populations.push_back(SumFieldsT{{}, mass});
-    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, 0};
+    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.},
+                           BoundaryLocation::XLower};
     Field2D const* const fittedPe = &patch.Pe;
-    fitOpenFace(state, 0, OpenFaceOnPatch<2>{BoundaryLocation::XLower, domain, lowerFaceGhosts},
-                populations, patch.B, fittedPe, patch.layout);
+    state.rebuild(
+        faceNodeRecords(OpenFaceOnPatch<2>{BoundaryLocation::XLower, domain, lowerFaceGhosts},
+                        populations, patch.B, fittedPe, patch.layout),
+        {mass, mass, mass}, xFace, 0.);
 
     auto const first  = state.cellGhost(0, {0, 3}, 0);
     auto const second = state.cellGhost(0, {0, 3}, 1);
@@ -365,66 +388,68 @@ TEST_F(OpenFaceFit2D, populationsKeepTheirOrderAndAPopulationWithoutSumsInjectsN
     EXPECT_EQ(0., state.cellGhost(0, {0, 3}, 2).n);
 }
 
-TEST_F(OpenFaceFit2D, twoPatchesAlongTheFaceGiveTheSameStateAsOne)
+TEST_F(OpenFaceFit2D, twoPatchesAlongTheFaceGiveTheSameTableAsOne)
 {
-    // the patches split the face at row 4: each reads the other's border-summed nodes one node
-    // beyond (smoothing), so the shared node and its neighbours get the same values as with one
+    // the patches split the face at row 4, both measure node 4; their records gathered in either
+    // order give the table of the whole patch
     OpenFaceOptions const options{.stiffness = 1., .totalPressureRef = totalPressure() + 0.3};
 
     Patch whole{domain, 1};
     depositAsAfterTheBorderSums(whole, BoundaryLocation::XLower);
     setUniformFields(whole);
-    OpenFaceState<2> fromOne{options, 0};
+    OpenFaceState<2> fromOne{options, BoundaryLocation::XLower};
     fit(fromOne, whole, BoundaryLocation::XLower, lowerFaceGhosts);
 
     Patch below{Box<int, 2>{{0, 0}, {nX - 1, 3}}, 1};
     Patch above{Box<int, 2>{{0, 4}, {nX - 1, nY - 1}}, 1};
-    OpenFaceState<2> fromBelow{options, 0}, fromAbove{options, 0};
     for (auto* patch : {&below, &above})
     {
         depositAsAfterTheBorderSums(*patch, BoundaryLocation::XLower);
         setUniformFields(*patch);
     }
-    fit(fromBelow, below, BoundaryLocation::XLower, Box<int, 2>{{-1, 0}, {-1, 4}});
-    fit(fromAbove, above, BoundaryLocation::XLower, Box<int, 2>{{-1, 3}, {-1, nY - 1}});
+    auto const fromBelow
+        = recordsOf(below, BoundaryLocation::XLower, Box<int, 2>{{-1, 0}, {-1, 4}}, &below.Pe);
+    auto const fromAbove
+        = recordsOf(above, BoundaryLocation::XLower, Box<int, 2>{{-1, 3}, {-1, nY - 1}}, &above.Pe);
 
-    auto const expectSameNode = [&](OpenFaceState<2> const& split, int const j) {
-        EXPECT_NEAR(fromOne.amplitude(0, {0, j}, onANode), split.amplitude(0, {0, j}, onANode),
-                    1e-12)
-            << "node " << j;
-    };
-    auto const expectSameCell = [&](OpenFaceState<2> const& split, int const j) {
-        auto const one = fromOne.cellGhost(0, {0, j}, 0);
-        auto const two = split.cellGhost(0, {0, j}, 0);
-        EXPECT_NEAR(one.n, two.n, 1e-12 * density) << "cell " << j;
-        EXPECT_NEAR(one.U[0], two.U[0], 1e-12) << "cell " << j;
-        EXPECT_NEAR(one.P[0], two.P[0], 1e-12) << "cell " << j;
-    };
-    for (int j = 0; j <= 4; ++j)
-        expectSameNode(fromBelow, j);
-    for (int j = 4; j <= nY; ++j)
-        expectSameNode(fromAbove, j);
-    for (int j = 0; j < 4; ++j)
-        expectSameCell(fromBelow, j);
-    for (int j = 4; j < nY; ++j)
-        expectSameCell(fromAbove, j);
+    for (bool const belowFirst : {true, false})
+    {
+        SCOPED_TRACE(belowFirst ? "below first" : "above first");
+        auto records       = belowFirst ? fromBelow : fromAbove;
+        auto const& others = belowFirst ? fromAbove : fromBelow;
+        records.insert(records.end(), others.begin(), others.end());
+        OpenFaceState<2> fromTwo{options, BoundaryLocation::XLower};
+        fromTwo.rebuild(records, massesOf(whole), xFace, 0.);
+
+        for (int j = -1; j <= nY + 1; ++j)
+        {
+            EXPECT_NEAR(fromOne.amplitude(0, {0, j}, onANode),
+                        fromTwo.amplitude(0, {0, j}, onANode), 1e-12)
+                << "node " << j;
+            auto const one = fromOne.cellGhost(0, {0, j}, 0);
+            auto const two = fromTwo.cellGhost(0, {0, j}, 0);
+            EXPECT_NEAR(one.n, two.n, 1e-12 * density) << "cell " << j;
+            EXPECT_NEAR(one.U[0], two.U[0], 1e-12) << "cell " << j;
+            EXPECT_NEAR(one.P[0], two.P[0], 1e-12) << "cell " << j;
+        }
+    }
 }
 
 TEST_F(OpenFaceFit2D, beyondAPhysicalEndOfTheFaceTheStateIsThatOfTheEndNode)
 {
-    // the corner ghost boxes that the face rules read nodes beyond its ends: the fit continues the
-    // end node there (zero gradient along the face), over the ghost width (2 nodes at order 1).
-    // With a wave, the amplitude differs from node to node
+    // the corner ghost boxes that the face rules read nodes beyond its ends: the table continues
+    // the end node there (zero gradient along the face), at any distance. With a wave, the
+    // amplitude differs from node to node
     Patch patch{domain, 1};
     depositAsAfterTheBorderSums(patch, BoundaryLocation::XLower);
     setUniformFields(patch);
     OpenFaceState<2> state{
-        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + 0.5}, 0};
+        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + 0.5},
+        BoundaryLocation::XLower};
     fit(state, patch, BoundaryLocation::XLower, lowerFaceGhosts);
 
-    int const overhang = faceEndOverhang<GridLayout2D>;
     ASSERT_NE(0., state.amplitude(0, {0, 0}, onANode));
-    for (int beyond = 1; beyond <= overhang; ++beyond)
+    for (int beyond = 1; beyond <= 5; ++beyond)
     {
         EXPECT_EQ(state.amplitude(0, {0, 0}, onANode), state.amplitude(0, {0, -beyond}, onANode));
         EXPECT_EQ(state.amplitude(0, {0, nY}, onANode),
@@ -432,8 +457,8 @@ TEST_F(OpenFaceFit2D, beyondAPhysicalEndOfTheFaceTheStateIsThatOfTheEndNode)
     }
 
     // the cells of the corner: both their nodes hold the end node's state, exactly. The cell -1
-    // has the nodes -1 (a copy of the end node) and 0 (the end node): it is the end node's state
-    auto const cornerCell = state.cellGhost(0, {-1, -overhang}, 0);
+    // has the nodes -1 (the end node continued) and 0 (the end node): it is the end node's state
+    auto const cornerCell = state.cellGhost(0, {-1, -4}, 0);
     auto const nextToEnd  = state.cellGhost(0, {-1, -1}, 0);
     EXPECT_EQ(nextToEnd.n, cornerCell.n);
     EXPECT_EQ(nextToEnd.U, cornerCell.U);
@@ -447,31 +472,40 @@ TEST_F(OpenFaceFit2D, beyondAPhysicalEndOfTheFaceTheStateIsThatOfTheEndNode)
     double const sigma        = std::sqrt(5. / (9. * ppc));
     EXPECT_NEAR((1. + endAmplitude) * density, cornerCell.n,
                 4. * sigma * (1. + endAmplitude) * density);
-
-    // nothing beyond the ghost width
-    EXPECT_EQ(0., state.amplitude(0, {0, -overhang - 1}, onANode));
-    EXPECT_THROW((void)state.cellGhost(0, {-1, -overhang - 1}, 0), std::runtime_error);
 }
 
-TEST_F(OpenFaceFit2D, whereTheFaceGoesOnTheNeighbourSetsTheNodesNotThisPatch)
+TEST_F(OpenFaceFit2D, aTableNeedsEveryFaceNode)
 {
-    // the patch holds rows 0 to 3: its face goes on above (a neighbour), ends below (physical)
+    // the patch holds rows 0 to 3: alone, its records cover the nodes 0 to 4 of 0 to nY
     Patch below{Box<int, 2>{{0, 0}, {nX - 1, 3}}, 1};
     depositAsAfterTheBorderSums(below, BoundaryLocation::XLower);
     setUniformFields(below);
-    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, 0};
-    fit(state, below, BoundaryLocation::XLower, Box<int, 2>{{-1, 0}, {-1, 4}});
+    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.},
+                           BoundaryLocation::XLower};
+    auto const records
+        = recordsOf(below, BoundaryLocation::XLower, Box<int, 2>{{-1, 0}, {-1, 4}}, &below.Pe);
+    EXPECT_THROW(state.rebuild(records, massesOf(below), xFace, 0.), std::runtime_error);
+}
 
-    EXPECT_NO_THROW((void)state.cellGhost(0, {-1, -1}, 0)); // below the physical end
-    EXPECT_NO_THROW((void)state.cellGhost(0, {-1, 3}, 0));  // its last own cell: nodes 3 and 4
-    EXPECT_THROW((void)state.cellGhost(0, {-1, 4}, 0), std::runtime_error); // node 5: neighbour's
+// replaced by the face table: remove with fitOpenFace, once the messenger no longer calls it
+TEST_F(OpenFaceFit2D, theLegacyFitStillFillsTheTable)
+{
+    Patch patch{domain, 1};
+    depositAsAfterTheBorderSums(patch, BoundaryLocation::XLower);
+    setUniformFields(patch);
+    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, 0};
+    Field2D const* const fittedPe = &patch.Pe;
+    fitOpenFace(state, 0, OpenFaceOnPatch<2>{BoundaryLocation::XLower, domain, lowerFaceGhosts},
+                populationsOf(patch), patch.B, fittedPe, patch.layout);
+    EXPECT_NEAR(density, state.cellGhost(0, {0, 3}, 0).n, 0.05 * density);
 }
 
 TEST_F(OpenFaceFit2D, aPatchTooThinForNode2IsRefused)
 {
     Patch thin{Box<int, 2>{{0, 0}, {1, nY - 1}}, 1};
     setUniformFields(thin);
-    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, 0};
+    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.},
+                           BoundaryLocation::XLower};
     EXPECT_THROW(fit(state, thin, BoundaryLocation::XLower, lowerFaceGhosts), std::runtime_error);
 }
 

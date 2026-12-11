@@ -181,7 +181,9 @@ namespace solver
 
             // add what the physical faces give to the moments (the stock beyond an inflow or
             // open face, the mirror of a reflective face), as the solver does after each push.
-            // Root level only, it does nothing on the other levels.
+            // On every level for an open face with a ghost state (its ghost layer completes the
+            // face nodes, read from the level-0 table); the conditions that keep their stock in
+            // levelGhostParticles act on the root level only (usesLevelGhostStock).
             messenger.applyParticleBoundaryConditions(ions, level, time, /*dt=*/0.,
                                                       core::ParticleBoundaryStage::Moments);
 

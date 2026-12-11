@@ -13,15 +13,18 @@
 
 #include "core/def.hpp"
 #include "core/numerics/boundary_condition/daughton_face_sums.hpp"
+#include "core/numerics/boundary_condition/open_face_domain.hpp"
 #include "core/numerics/boundary_condition/open_face_fit.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 #include "core/utilities/box/box.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
 #include <vector>
 #include <memory>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -110,11 +113,60 @@ public:
     }
 
     /**
+     * @brief True if a face of this population fits its state at StepStart from the sums of the
+     * last Init or Moments stage (Daughton): they are then deposited at those stages, on the root
+     * level. The open faces' fit deposits its own sums when it runs (depositDomainSums).
+     */
+    NO_DISCARD bool fitsFromMomentsSums() const
+    {
+        auto const fitsFromMomentsSums = [&](std::size_t const location) {
+            auto const* boundary
+                = boundaryManager_.getBoundary(static_cast<core::BoundaryLocation>(location));
+            if (!boundary)
+                return false;
+            auto const condition = boundary->getParticleCondition(populationName_);
+            return condition and condition->usesFaceSums()
+                   and condition->getType() == core::ParticleBoundaryConditionType::Daughton;
+        };
+        return hasSums()
+               and std::ranges::any_of(std::views::iota(std::size_t{0}, 2 * dimension),
+                                       fitsFromMomentsSums);
+    }
+
+    /**
+     * @brief Zero the 10 sum fields of @p patch and deposit, with the order-1 hat, its domain
+     * particles whose cell is in one of @p bands (the open faces' fit). It runs where every
+     * particle is in exactly one domain array (the particle exchange is done), so the domain
+     * arrays are all it needs. Nothing if the population has no sum fields.
+     *
+     * Every patch zeroes its fields, also one that the bands miss: they are allocated with NaNs,
+     * and the border sums add a patch's ghost nodes into its neighbours' nodes.
+     */
+    void depositDomainSums(SAMRAI::hier::Patch const& patch,
+                           std::vector<core::Box<int, dimension>> const& bands) const
+    {
+        if (!hasSums())
+            return;
+        auto const fields = sumFields(patch);
+        for (auto* field : fields)
+            field->zero();
+
+        auto const patchCells = phare_box_from<dimension>(patch.getBox());
+        if (!core::intersectsAny(patchCells, bands))
+            return;
+        auto const& layout = field_data_type::getLayout(patch, sumIds_[0]);
+        auto const inBands = [&](auto const& cell) { return core::isIn(core::Point{cell}, bands); };
+        core::daughton::depositSums(getParticlesData_(patch).domainParticles, fields, layout,
+                                    inBands);
+    }
+
+    /**
      * @brief Apply, on @p patch, the boundary conditions that act at this moment of the step.
      *
      * For each box of ghost cells beyond a face, the condition of that face is asked if it acts
      * at @p stage. If not, the box is skipped. So, for example, at the Refill moment only the
-     * inflow faces do something.
+     * inflow faces do something. On a refined level, a condition that keeps its stock in
+     * levelGhostParticles is skipped: that array holds the particles of the coarser level there.
      *
      * @param patch the patch. Nothing happens if it does not touch a physical face.
      * @param stage the moment of the step.
@@ -126,17 +178,20 @@ public:
     {
         assertIDsSet_();
 
-        // the 10 sums near the faces whose condition reads them: deposited once per patch,
-        // before the conditions act; the messenger border-sums them after this stage
-        if (hasSums()
-            and (stage == core::ParticleBoundaryStage::Init
-                 or stage == core::ParticleBoundaryStage::Moments))
+        bool const onRootLevel = patch.getPatchLevelNumber() == 0;
+
+        // the 10 sums near the Daughton faces: deposited once per patch, before the conditions
+        // act; the messenger border-sums them after this stage
+        bool const depositsMomentsSums = stage == core::ParticleBoundaryStage::Init
+                                         or stage == core::ParticleBoundaryStage::Moments;
+        if (onRootLevel and depositsMomentsSums and fitsFromMomentsSums())
             depositSums_(patch);
 
         forEachPhysicalBoundaryBox<dimension>(
             patch, ghostWidth_, boundaryManager_, [&](boundary_box_type const& boundaryBox) {
-                auto const condition = getCondition_(boundaryBox);
-                if (!condition->actsAt(stage))
+                auto const condition        = getCondition_(boundaryBox);
+                bool const stockIsTakenHere = !onRootLevel and condition->usesLevelGhostStock();
+                if (stockIsTakenHere or !condition->actsAt(stage))
                     return;
 
                 // the data is reached only here, so a face with nothing to do costs nothing
@@ -156,11 +211,11 @@ public:
 private:
     /**
      * @brief Zero the 10 sum fields of @p patch and deposit, with the order-1 hat, the particles
-     * that the fits of the faces read: those in the core::faceSumBandDepth (3) cells next to each
-     * face whose condition usesFaceSums(), along the whole face and the ghost overhang. With the
-     * order-1 hat node k gathers the cells k - 1 and k, so the face node (with the ghost layer),
-     * node 1 (Daughton) and node 2 (open face, which reads nodes 1 and 2) are complete; a third
-     * cell only adds to nodes 2 and 3, which the Daughton fit does not read. That is the domain
+     * that the Daughton fits read: those in the core::faceSumBandDepth (3) cells next to each
+     * Daughton face, along the whole face and the ghost overhang. With the order-1 hat node k
+     * gathers the cells k - 1 and k, so the face node (with the ghost layer) and node 1 are
+     * complete; the third cell only adds to nodes 2 and 3, which the Daughton fit does not read
+     * (the band is the open faces' one, see depositDomainSums). That is the domain
      * particles, the ones in transit to a neighbour (patchGhostParticles: this patch deposits
      * them, the border sums carry it over) and the strays (in levelGhostParticles, in a
      * neighbour's cells, this patch holds the only copy).
@@ -180,7 +235,10 @@ private:
         std::vector<core::Box<int, dimension>> bands, strays;
         forEachPhysicalBoundaryBox<dimension>(
             patch, ghostWidth_, boundaryManager_, [&](boundary_box_type const& boundaryBox) {
-                if (!getCondition_(boundaryBox)->usesFaceSums())
+                auto const condition = getCondition_(boundaryBox);
+                bool const isDaughtonFace
+                    = condition->getType() == core::ParticleBoundaryConditionType::Daughton;
+                if (!isDaughtonFace or !condition->usesFaceSums())
                     return;
                 bands.push_back(core::faceSumBand(domainBox, boundaryBox.location, ghostWidth_[0]));
                 auto const s = core::strayBoxes(boundaryBox.box, domainBox);

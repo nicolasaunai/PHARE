@@ -133,6 +133,7 @@ public:
 
     //! the fit of the ghost state reads the border-summed sums of the nodes inside the face
     bool usesFaceSums() const override { return hasGhostState_(); }
+    bool usesLevelGhostStock() const override { return !hasGhostState_(); }
 
     //! true once the depth warning was given (see the class documentation)
     NO_DISCARD bool depthWarningIssued() const { return depthWarningIssued_; }

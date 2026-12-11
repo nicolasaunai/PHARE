@@ -120,10 +120,10 @@ std::array<double, 3> motionalE(std::array<double, 3> const& v, std::array<doubl
             -(v[0] * B[1] - v[1] * B[0])};
 }
 
-// applies the E condition of the x-lower @p boundary to a field of sentinels, then reads every
-// ghost node of each component
+// applies the E condition of the x-lower @p boundary at @p time to a field of sentinels, then
+// reads every ghost node of each component
 void expectTheGhostsOfEToHold(Factory::boundary_ptr_type const& boundary,
-                              std::array<double, 3> const& expected)
+                              std::array<double, 3> const& expected, double const time = 0.)
 {
     auto bc = boundary->getFieldCondition(Vector::E);
     ASSERT_NE(bc, nullptr);
@@ -134,14 +134,15 @@ void expectTheGhostsOfEToHold(Factory::boundary_ptr_type const& boundary,
         for (std::uint32_t i = 0; i < E[c].shape()[0]; ++i)
             E[c](i) = ghostSentinel;
 
-    bc->apply(E.super(), BoundaryLocation::XLower, lowerGhostCellBox(), layout, 0.0);
+    bc->apply(E.super(), BoundaryLocation::XLower, lowerGhostCellBox(), layout, time);
 
     for (std::size_t c = 0; c < 3; ++c)
     {
         auto const qty   = HybridQuantity::componentsQuantities(Vector::E)[c];
         auto const start = layout.physicalStartIndex(qty, Direction::X);
         for (std::uint32_t i = 0; i < start; ++i)
-            EXPECT_DOUBLE_EQ(expected[c], E[c](i)) << "component " << c << ", ghost node " << i;
+            EXPECT_DOUBLE_EQ(expected[c], E[c](i))
+                << "t = " << time << ", component " << c << ", ghost node " << i;
     }
 }
 
@@ -374,6 +375,60 @@ TEST(PrescribedHybridFaceFactory, aFixedEIsTheMotionalFieldOfTheWindInwardOrOutw
             create(dict),
             motionalE(chargeVelocity(wind.protonVelocity, wind.alphaVelocity), faceB));
     }
+}
+
+
+// ramp_time: the driven face starts smoothly. The imposed E and the bulk velocity of the drawn
+// particles are both factor(t) x their value (Ramp: sin^2(pi t / (2 ramp_time))).
+TEST(PrescribedHybridFaceFactory, theRampReachesTheEConditionAndTheInflowParticles)
+{
+    double const rampTime = 2.;
+    auto dict             = prescribedFaceDict(false, true);
+    dict["ramp_time"]     = rampTime;
+    auto const boundary   = create(dict);
+
+    auto const E = motionalE(chargeVelocity(), faceB);
+    auto const half
+        = std::array<double, 3>{0.5 * E[0], 0.5 * E[1], 0.5 * E[2]}; // sin^2(pi / 4) = 1 / 2
+    expectTheGhostsOfEToHold(boundary, half, 0.5 * rampTime);
+    expectTheGhostsOfEToHold(boundary, E, 2. * rampTime);
+
+    for (auto const name : {"protons", "alpha"})
+    {
+        auto inflow = std::dynamic_pointer_cast<Inflow_t>(boundary->getParticleCondition(name));
+        ASSERT_NE(inflow, nullptr) << name;
+        EXPECT_DOUBLE_EQ(rampTime, inflow->ramp().duration) << name;
+    }
+}
+
+
+TEST(PrescribedHybridFaceFactory, withoutARampTimeNothingIsRamped)
+{
+    auto const boundary = create(prescribedFaceDict(false, true));
+    expectTheGhostsOfEToHold(boundary, motionalE(chargeVelocity(), faceB), 0.);
+    auto inflow = std::dynamic_pointer_cast<Inflow_t>(boundary->getParticleCondition("protons"));
+    ASSERT_NE(inflow, nullptr);
+    EXPECT_FALSE(inflow->ramp().ramps());
+}
+
+
+TEST(PrescribedHybridFaceFactory, refusesAMeaninglessRampTime)
+{
+    for (double const rampTime : {-1., std::numeric_limits<double>::quiet_NaN()})
+    {
+        auto dict         = prescribedFaceDict(false, true);
+        dict["ramp_time"] = rampTime;
+        EXPECT_THROW(create(dict), std::runtime_error) << "ramp_time " << rampTime;
+    }
+}
+
+
+// the super-magnetofast inflow imposes its wind from the start
+TEST(SuperMagnetofastHybridInflowFactory, refusesARampTime)
+{
+    auto dict         = inflowDict();
+    dict["ramp_time"] = 1.;
+    EXPECT_THROW(create(dict), std::runtime_error);
 }
 
 

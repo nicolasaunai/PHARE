@@ -367,15 +367,15 @@ namespace amr
 
 
         /**
-         * @brief Fit the ghost state of every open face on @p level (see
-         * HybridHybridMessengerStrategy::updateOpenFaceStates): the particle and field conditions
-         * of these faces read it during the step.
+         * @brief Fit the table of every open face, for the coarse step of duration @p dt that
+         * starts at @p time (see HybridHybridMessengerStrategy::updateOpenFaceStates): on level 0
+         * only, the particle and field conditions of every level read it. MPI collective.
          */
         void updateOpenFaceStates(IonsT& ions, VecFieldT& B,
                                   typename VecFieldT::field_type& electronPressure, level_t& level,
-                                  double const time)
+                                  double const time, double const dt)
         {
-            strat_->updateOpenFaceStates(ions, B, electronPressure, level, time);
+            strat_->updateOpenFaceStates(ions, B, electronPressure, level, time, dt);
         }
 
         /* -------------------------------------------------------------------------

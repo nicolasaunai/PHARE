@@ -295,10 +295,18 @@ public:
 
     /**
      * @brief True if the condition reads the 10 sums of the Daughton fit from the sum fields
-     * (ParticleBoundaryData::sums): the messenger then deposits and border-sums them for its
-     * population at Init and Moments.
+     * (ParticleBoundaryData::sums): the messenger then allocates them for its population. A
+     * Daughton face has them deposited and border-summed at Init and Moments, an open face at
+     * the fit of its table (updateOpenFaceStates).
      */
     virtual bool usesFaceSums() const { return false; }
+
+    /**
+     * @brief True if the condition keeps its stock in levelGhostParticles. It then acts on the
+     * root level only: on a refined level that array holds the particles that come from the
+     * coarser level. A condition with a private reservoir acts on every level.
+     */
+    virtual bool usesLevelGhostStock() const { return true; }
 
     /**
      * @brief Do the work of this moment of the step, in one box of ghost cells beyond a face.

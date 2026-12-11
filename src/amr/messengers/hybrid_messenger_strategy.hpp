@@ -128,9 +128,10 @@ namespace amr
                                                      core::ParticleBoundaryStage const stage)
             = 0;
 
-        // fit the ghost state of the open faces from the ions, B and the electron pressure
+        // fit the table of the open faces from the ions, B and the electron pressure, for the
+        // coarse step of duration dt that starts at time (level 0 only)
         virtual void updateOpenFaceStates(IonsT& ions, VecFieldT& B, FieldT& electronPressure,
-                                          level_t& level, double const time)
+                                          level_t& level, double const time, double const dt)
             = 0;
 
 

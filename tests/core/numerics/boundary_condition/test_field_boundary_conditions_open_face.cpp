@@ -50,21 +50,24 @@ void fillLinear(UsableTensorField<2, 1>& vecField)
 } // namespace
 
 
-// A layout that is not at the origin of level 1: the amplitude must be read at the AMR index.
-struct OpenFaceBFieldBC2D : testing::Test
+// A layout that is not at the origin of its level: the amplitude must be read at the AMR index.
+// The face table is on level 0: a layout of level L reads it at the level-0 position t / 2^L.
+template<int levelNumber>
+struct OpenFaceBField2D : testing::Test
 {
-    static constexpr int level = 1;
+    static constexpr int level              = levelNumber;
+    static constexpr int nodesPerLevel0Node = 1 << levelNumber;
     Box<int, 2> const amrBox{Point<int, 2>{20, 30}, Point<int, 2>{29, 37}};
     GridLayout2D layout{{0.1, 0.1}, {nCellsX2D, nCellsY2D}, {0.0, 0.0}, amrBox, level};
 
     static constexpr auto vecQty = HybridQuantity::Vector::B;
     UsableTensorField<2, 1> B{"B", layout, vecQty};
 
-    OpenFaceBFieldBC2D() { fillLinear(B); }
+    OpenFaceBField2D() { fillLinear(B); }
 
 
-    //! a state with the amplitude @p amplitudeOf(t) on the face node t along the face of normal
-    //! @p normal, on the level of the layout (margin: a dual point reads the node t + 1)
+    //! a table with the amplitude @p amplitudeOf(t) on the level-0 face node t along the face of
+    //! normal @p normal (margin: a dual point reads the node t + 1)
     std::shared_ptr<OpenFaceState<2>> faceState(std::size_t const normal, auto amplitudeOf) const
     {
         auto state = std::make_shared<OpenFaceState<2>>(
@@ -72,15 +75,28 @@ struct OpenFaceBFieldBC2D : testing::Test
 
         std::size_t const tangent = 1 - normal;
         int const margin          = static_cast<int>(ghostWidth) + 2;
-        for (int t = amrBox.lower[tangent] - margin; t <= amrBox.upper[tangent] + margin; ++t)
+        for (int t = amrBox.lower[tangent] / nodesPerLevel0Node - margin;
+             t <= amrBox.upper[tangent] / nodesPerLevel0Node + margin; ++t)
         {
             std::array<int, 2> node{0, 0};
             node[tangent] = t;
             FaceNodeGhost ghost;
             ghost.a = amplitudeOf(t);
-            state->set(level, node, ghost);
+            state->set(0, node, ghost);
         }
         return state;
+    }
+
+    //! a at the face node t of the layout's level (t > 0 here): linear between the two level-0
+    //! nodes around it
+    static double onTheLayoutLevel(auto amplitudeOf, int const t)
+    {
+        int const below  = t / nodesPerLevel0Node;
+        int const offset = t - below * nodesPerLevel0Node;
+        if (offset == 0)
+            return amplitudeOf(below);
+        double const fraction = static_cast<double>(offset) / nodesPerLevel0Node;
+        return (1. - fraction) * amplitudeOf(below) + fraction * amplitudeOf(below + 1);
     }
 
 
@@ -123,8 +139,10 @@ struct OpenFaceBFieldBC2D : testing::Test
                 int const t       = static_cast<int>(index[tangent]) + amrBox.lower[tangent]
                               - static_cast<int>(ghostWidth);
                 double const a = alongFace == QtyCentering::primal
-                                     ? amplitudeOf(t)
-                                     : 0.5 * (amplitudeOf(t) + amplitudeOf(t + 1));
+                                     ? onTheLayoutLevel(amplitudeOf, t)
+                                     : 0.5
+                                           * (onTheLayoutLevel(amplitudeOf, t)
+                                              + onTheLayoutLevel(amplitudeOf, t + 1));
                 EXPECT_DOUBLE_EQ(field(index), (1.0 + a) * field(mirror))
                     << "comp=" << comp << " index=(" << index[0] << "," << index[1] << ")";
             });
@@ -132,6 +150,10 @@ struct OpenFaceBFieldBC2D : testing::Test
         checkGhostCellsDivergenceFree(ghostBox);
     }
 };
+
+
+using OpenFaceBFieldBC2D         = OpenFaceBField2D<0>;
+using OpenFaceBFieldBC2DOnLevel1 = OpenFaceBField2D<1>;
 
 
 TEST_F(OpenFaceBFieldBC2D, UniformAmplitudeScalesTheMirrorAtXFaces)
@@ -153,6 +175,20 @@ TEST_F(OpenFaceBFieldBC2D, AmplitudeIsReadAtTheTangentialPositionOfEachGhostAtXF
 }
 
 TEST_F(OpenFaceBFieldBC2D, AmplitudeIsReadAtTheTangentialPositionOfEachGhostAtYFaces)
+{
+    applyAndCheckScaledMirror(BoundaryLocation::YLower, yLowerGhostCellBox2D(), nodeAmplitude);
+    applyAndCheckScaledMirror(BoundaryLocation::YUpper, yUpperGhostCellBox2D(), nodeAmplitude);
+}
+
+
+// A8: on level 1 the B condition reads the level-0 table, interpolated along the face
+TEST_F(OpenFaceBFieldBC2DOnLevel1, TheAmplitudeIsInterpolatedFromTheLevel0TableAtXFaces)
+{
+    applyAndCheckScaledMirror(BoundaryLocation::XLower, xLowerGhostCellBox2D(), nodeAmplitude);
+    applyAndCheckScaledMirror(BoundaryLocation::XUpper, xUpperGhostCellBox2D(), nodeAmplitude);
+}
+
+TEST_F(OpenFaceBFieldBC2DOnLevel1, TheAmplitudeIsInterpolatedFromTheLevel0TableAtYFaces)
 {
     applyAndCheckScaledMirror(BoundaryLocation::YLower, yLowerGhostCellBox2D(), nodeAmplitude);
     applyAndCheckScaledMirror(BoundaryLocation::YUpper, yUpperGhostCellBox2D(), nodeAmplitude);

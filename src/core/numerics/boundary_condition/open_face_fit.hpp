@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
@@ -25,12 +26,13 @@
 
 /**
  * @file
- * The fit of an open face on one patch (IMPL_SPEC_v1 section 1.4), with plain fields and a
- * GridLayout, no SAMRAI: the messenger calls it on every patch that touches an open face.
+ * What a patch measures at an open face (IMPL_SPEC_AMR_v1 section 1.4), with plain fields and a
+ * GridLayout, no SAMRAI: the messenger calls faceNodeRecords on every level-0 patch that touches
+ * an open face, gathers the records of every rank and builds the face table from them
+ * (OpenFaceState::rebuild: smoothing along the face, time filter, ghost state).
  *
- * For each face node: each population's n, U, P / m from its 10 border-summed sum fields, read
- * at nodes 1 and 2 inside the face (same tangential index), smoothed along the face; B and P_e
- * next to the face. That is a FaceNodeInput, turned into the node's ghost state (ghostState).
+ * For each face node of the patch: each population's 10 border-summed sums, read at nodes 1 and
+ * 2 inside the face (same tangential index); B and P_e next to the face.
  *
  *              face
  *     node      0         1         2
@@ -48,8 +50,9 @@ inline constexpr int faceSumBandDepth = 3;
 
 
 /**
- * @brief How many nodes beyond a physical end of the face the fit continues its state: the ghosts
- * that the conditions of the face fill in the corner ghost boxes it rules, fields and particles.
+ * @brief Replaced by the face table. How many nodes beyond a physical end of the face the fit
+ * continues its state: the ghosts that the conditions of the face fill in the corner ghost boxes
+ * it rules, fields and particles.
  */
 template<typename GridLayoutT>
 inline constexpr int faceEndOverhang
@@ -139,7 +142,8 @@ struct OpenFaceOnPatch
                    [normal = normal](std::size_t const direction) { return direction != normal; });
     }
 
-    //! 2 per tangent along which @p node ends the face with nothing beyond: half its hat is empty
+    //! replaced by the face table. 2 per tangent along which @p node ends the face with nothing
+    //! beyond: half its hat is empty
     NO_DISCARD double halfHatCorrection(Point const& node) const
     {
         double correction = 1.;
@@ -150,8 +154,9 @@ struct OpenFaceOnPatch
     }
 
     /**
-     * @brief faceNodes, and @p overhang nodes more beyond each physical end of the face (a tangent
-     * along which it does not go on): where the ghost boxes of the corners it rules read it.
+     * @brief Replaced by the face table. faceNodes, and @p overhang nodes more beyond each physical
+     * end of the face (a tangent along which it does not go on): where the ghost boxes of the
+     * corners it rules read it.
      */
     NO_DISCARD Box<int, dim> nodesWithEndsContinued(int const overhang) const
     {
@@ -166,7 +171,7 @@ struct OpenFaceOnPatch
         return nodes;
     }
 
-    //! the face node nearest to @p node: the end node, for a node beyond an end of the face
+    //! replaced by the face table. The face node nearest to @p node: the end node, beyond an end
     NO_DISCARD Point nearestFaceNode(Point node) const
     {
         for (std::size_t direction = 0; direction < dim; ++direction)
@@ -283,13 +288,6 @@ namespace open_face_fit_detail
         });
         return smoothed;
     }
-
-    //! the fit alone, no wave (a = 0): for a node where P_e is not known
-    inline OpenFaceOptions withoutWave(OpenFaceOptions options)
-    {
-        options.stiffness = 0.;
-        return options;
-    }
 } // namespace open_face_fit_detail
 
 
@@ -314,24 +312,35 @@ localIndexOf(GridLayoutT const& layout,
 
 
 /**
- * @brief One population's sums at a face node: the mean of the sums at nodes 1 and 2 inside the
- * face, with the empty half hat beyond a physical end of the face made up for.
+ * @brief One population's slab at a face node: the mean of the sums at nodes 1 and 2 inside the
+ * face. At a physical end of the face the node holds half its hat along that tangent: the face
+ * table makes up for it (OpenFaceState::rebuild), not this.
  */
+template<std::size_t dim, typename FieldT, typename GridLayoutT>
+NO_DISCARD daughton::Sums meanSlabSums(std::array<FieldT*, daughton::nbrSums> const& sums,
+                                       GridLayoutT const& layout, OpenFaceOnPatch<dim> const& face,
+                                       std::array<int, dim> const& faceNode)
+{
+    auto const atNode1 = daughton::readSums(sums, layout, face.inside(faceNode, 1));
+    auto const atNode2 = daughton::readSums(sums, layout, face.inside(faceNode, 2));
+    return 0.5 * (atNode1 + atNode2);
+}
+
+
+//! replaced by the face table: meanSlabSums with the empty half hat at a physical end made up for
 template<std::size_t dim, typename FieldT, typename GridLayoutT>
 NO_DISCARD daughton::Sums slabSums(std::array<FieldT*, daughton::nbrSums> const& sums,
                                    GridLayoutT const& layout, OpenFaceOnPatch<dim> const& face,
                                    std::array<int, dim> const& faceNode)
 {
-    auto const atNode1 = daughton::readSums(sums, layout, face.inside(faceNode, 1));
-    auto const atNode2 = daughton::readSums(sums, layout, face.inside(faceNode, 2));
-    return (0.5 * face.halfHatCorrection(faceNode)) * (atNode1 + atNode2);
+    return face.halfHatCorrection(faceNode) * meanSlabSums(sums, layout, face, faceNode);
 }
 
 
 /**
- * @brief One population's sums at every face node of the patch (in for_each_point order of
- * face.faceNodes): slabSums smoothed along the face, (1/4, 1/2, 1/4) along each tangent in turn,
- * reading one node beyond the patch where the face goes on.
+ * @brief Replaced by the face table. One population's sums at every face node of the patch (in
+ * for_each_point order of face.faceNodes): slabSums smoothed along the face, (1/4, 1/2, 1/4) along
+ * each tangent in turn, reading one node beyond the patch where the face goes on.
  */
 template<std::size_t dim, typename FieldT, typename GridLayoutT>
 NO_DISCARD std::vector<daughton::Sums>
@@ -441,9 +450,71 @@ NO_DISCARD std::optional<double> electronPressureAt(FieldT const* Pe, GridLayout
 }
 
 
+namespace open_face_fit_detail
+{
+    template<std::size_t dim>
+    void throwIfTooThin(OpenFaceOnPatch<dim> const& face)
+    {
+        if (face.cellsAlongNormal < faceSumBandDepth)
+            throw std::runtime_error("open face: the fit reads nodes 1 and 2 inside the face, so a "
+                                     "patch touching it needs "
+                                     + std::to_string(faceSumBandDepth)
+                                     + " cells along the normal, got "
+                                     + std::to_string(face.cellsAlongNormal));
+    }
+} // namespace open_face_fit_detail
+
+
 /**
- * @brief The ghost state of every face node of one patch, in for_each_point order of
- * face.faceNodes.
+ * @brief What this patch measures at its own face nodes (face.faceNodes): one record per node,
+ * for the face table (OpenFaceState::rebuild).
+ *
+ * @param populations the sum fields and mass of every population, in the ions' order: the slab
+ * of a record keeps it (a population without sum fields has an empty slab: zero sums).
+ * @param B the magnetic field, its ghosts filled (the mean along a dual tangent reads one).
+ * @param Pe the electron pressure; null where it is not computed yet: the records then hold NaN,
+ * and the table has no wave there.
+ */
+template<std::size_t dim, typename FieldT, typename PressureFieldT, typename VecFieldT,
+         typename GridLayoutT>
+NO_DISCARD std::vector<FaceNodeRecord<dim>>
+faceNodeRecords(OpenFaceOnPatch<dim> const& face,
+                std::vector<PopulationSumFields<FieldT>> const& populations, VecFieldT const& B,
+                PressureFieldT const* Pe, GridLayoutT const& layout)
+{
+    using namespace open_face_fit_detail;
+    throwIfTooThin(face);
+
+    auto const slabAt = [&](std::array<int, dim> const& faceNode) {
+        std::vector<daughton::Sums> slab;
+        slab.reserve(populations.size());
+        std::ranges::transform(populations, std::back_inserter(slab), [&](auto const& population) {
+            return population.hasSums() ? meanSlabSums(population.sums, layout, face, faceNode)
+                                        : daughton::Sums{};
+        });
+        return slab;
+    };
+
+    std::vector<FaceNodeRecord<dim>> records;
+    records.reserve(face.faceNodes.size());
+    for_each_point(face.faceNodes, [&](auto const& point) {
+        auto const faceNode        = asNode<dim>(point);
+        auto const magneticSquares = magneticSquaresAt(B, layout, face, faceNode);
+        records.push_back(
+            FaceNodeRecord<dim>{.node = faceNode,
+                                .slab = slabAt(faceNode),
+                                .Bt2  = magneticSquares.Bt2,
+                                .Bn2  = magneticSquares.Bn2,
+                                .Pe   = electronPressureAt(Pe, layout, face, faceNode)
+                                          .value_or(std::numeric_limits<double>::quiet_NaN())});
+    });
+    return records;
+}
+
+
+/**
+ * @brief Replaced by the face table. The ghost state of every face node of one patch, in
+ * for_each_point order of face.faceNodes.
  *
  * @param populations the sum fields and mass of every population, in the ions' order: the ghost
  * state keeps it, so the particle conditions index it the same way.
@@ -491,15 +562,18 @@ faceNodeGhosts(OpenFaceOptions const& options, OpenFaceOnPatch<dim> const& face,
                                   .Pe          = electronPressure.value_or(0.),
                                   .side        = face.side,
                                   .normal      = face.normal};
-        auto const nodeOptions = electronPressure ? options : withoutWave(options);
-        ghosts[nodeIndex]      = ghostState(input, nodeOptions);
+        auto const nodeOptions
+            = electronPressure ? options : open_face_detail::withoutWave(options);
+        ghosts[nodeIndex] = ghostState(input, nodeOptions);
     });
     return ghosts;
 }
 
 
 /**
- * @brief Set, in @p state, the ghost state of every face node of one patch, for level
+ * @brief Replaced by the face table (faceNodeRecords, OpenFaceState::rebuild): kept while the
+ * messenger still calls it. Set, in @p state, the ghost state of every face node of one patch, for
+ * level
  * @p levelNumber (faceNodeGhosts), and beyond each physical end of the face the state of its end
  * node (zero gradient along the face), over faceEndOverhang nodes: the corner ghost boxes that
  * the face rules read them.
@@ -515,13 +589,7 @@ void fitOpenFace(OpenFaceState<dim>& state, int const levelNumber, OpenFaceOnPat
                  PressureFieldT const* Pe, GridLayoutT const& layout)
 {
     using namespace open_face_fit_detail;
-
-    if (face.cellsAlongNormal < faceSumBandDepth)
-        throw std::runtime_error("open face: the fit reads nodes 1 and 2 inside the face, so a "
-                                 "patch touching it needs "
-                                 + std::to_string(faceSumBandDepth)
-                                 + " cells along the normal, got "
-                                 + std::to_string(face.cellsAlongNormal));
+    throwIfTooThin(face);
 
     auto const ghosts = faceNodeGhosts(state.options(), face, populations, B, Pe, layout);
     for_each_point(face.nodesWithEndsContinued(faceEndOverhang<GridLayoutT>),

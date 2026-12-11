@@ -261,6 +261,14 @@ namespace open_face_detail
     }
 
 
+    //! the fit alone, no wave (a = 0): for a node where P_e is not known
+    inline OpenFaceOptions withoutWave(OpenFaceOptions options)
+    {
+        options.stiffness = 0.;
+        return options;
+    }
+
+
     //! +1 on an upper face, -1 on a lower one: the sign of the normal pointing out of the box
     inline double outwardSign(Side const side)
     {

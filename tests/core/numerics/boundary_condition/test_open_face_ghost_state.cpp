@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -549,39 +550,44 @@ TEST(OpenFaceState, InThreeDimensionsTheAmplitudeIsAveragedAlongTheDualTangentsO
 }
 
 
-TEST(OpenFaceState, AnUnknownNodeHasNoAmplitudeButACellReadingItThrows)
+TEST(OpenFaceState, BeyondTheNodesSetTheEndNodeIsContinued)
 {
     auto const face = faceWithThreeNodes();
 
+    EXPECT_EQ(face.amplitude(0, {0, 10}, primalAlongY), -0.1); // node 5
+    EXPECT_EQ(face.amplitude(0, {0, -4}, primalAlongY), 0.1);  // node 3
+    EXPECT_EQ(face.cellGhost(0, {0, 9}, 0).n, 1.);             // nodes 5, 5
+    EXPECT_EQ(face.cellGhost(0, {0, 3}, 1).n, 0.);             // this face has one population only
+}
+
+
+TEST(OpenFaceState, AnEmptyTableHasNoAmplitudeAndACellReadingItThrows)
+{
+    OpenFaceState<2> face{options(1.), 0};
     // the amplitude: 0 on purpose (B is then the plain mirror)
-    EXPECT_EQ(face.amplitude(0, {0, 10}, primalAlongY), 0.);
-    EXPECT_EQ(face.amplitude(0, {0, 10}, dualAlongY), 0.);
-    // a cell: a node never set would inject a half-empty cell silently
-    EXPECT_THROW((void)face.cellGhost(0, {0, 5}, 0), std::runtime_error); // node 6 is not set
-    EXPECT_THROW((void)face.cellGhost(0, {0, 10}, 0), std::runtime_error);
+    EXPECT_EQ(face.amplitude(0, {0, 3}, primalAlongY), 0.);
+    // a cell: a fill before the first fit would inject nothing silently
     try
     {
-        (void)face.cellGhost(1, {0, 3}, 0); // known on level 0 only
-        ADD_FAILURE() << "a cell of level 1 must throw";
+        (void)face.cellGhost(1, {0, 3}, 0);
+        ADD_FAILURE() << "a cell of an empty table must throw";
     }
     catch (std::runtime_error const& error)
     {
         EXPECT_NE(std::string{error.what()}.find("level 1"), std::string::npos) << error.what();
     }
-    EXPECT_EQ(face.cellGhost(0, {0, 3}, 1).n, 0.); // this face has one population only
 }
 
 
-TEST(OpenFaceState, ClearForgetsOnlyThatLevel)
+TEST(OpenFaceState, ForgetEmptiesTheTableAndOnlyLevel0CanBeSet)
 {
     auto face = faceWithThreeNodes();
-    face.set(1, {0, 6}, ghostOf(0.3, 2., 0., 1.));
+    EXPECT_THROW(face.set(1, {0, 6}, ghostOf(0.3, 2., 0., 1.)), std::runtime_error);
 
-    face.clear(0);
+    face.forget();
 
     EXPECT_EQ(face.amplitude(0, {0, 4}, primalAlongY), 0.);
     EXPECT_THROW((void)face.cellGhost(0, {0, 3}, 0), std::runtime_error);
-    EXPECT_NEAR(face.amplitude(1, {0, 6}, primalAlongY), 0.3, tolerance);
 }
 
 
@@ -593,6 +599,377 @@ TEST(OpenFaceState, WorksInOneDimension)
     // the only entry of the centering is the normal one: ignored, the node itself
     EXPECT_NEAR(face.amplitude(0, {5}, {QtyCentering::dual}), 0.1, tolerance);
     EXPECT_NEAR(face.cellGhost(0, {-1}, 0).n, 2., tolerance);
+    EXPECT_NEAR(face.amplitude(2, {7}, {QtyCentering::primal}), 0.1, tolerance); // any level
+}
+
+
+// ------------------------------------------------------------------------- the face table
+
+namespace
+{
+constexpr double notFinite = std::numeric_limits<double>::quiet_NaN();
+
+// one population of mass 1 at rest with P / m = 1, B and Pe of the reference setup
+FaceNodeRecord<2> recordAt(int const j, double const n, double const Pe = 1.)
+{
+    return {.node = {0, j},
+            .slab = {daughton::maxwellianSums(n, {0., 0., 0.}, {1., 1., 1.})},
+            .Bt2  = 2.,
+            .Bn2  = 0.,
+            .Pe   = Pe};
+}
+
+std::vector<FaceNodeRecord<2>> recordsFor(int const lower, int const upper, auto densityOf)
+{
+    std::vector<FaceNodeRecord<2>> records;
+    for (int j = lower; j <= upper; ++j)
+        records.push_back(recordAt(j, densityOf(j)));
+    return records;
+}
+
+// an x face (normal 0) along y, nodes lower to upper
+FaceExtent<2> alongY(int const lower, int const upper, bool const periodic)
+{
+    return {.lowerNode = {0, lower}, .upperNode = {0, upper}, .periodic = {false, periodic}};
+}
+
+std::vector<double> const oneMass{1.};
+
+OpenFaceOptions withMemory(double const fitMemory)
+{
+    auto withIt      = options(0.);
+    withIt.fitMemory = fitMemory;
+    return withIt;
+}
+
+void expectSameTable(OpenFaceState<2> const& table, OpenFaceState<2> const& other, int const from,
+                     int const to)
+{
+    for (int j = from; j <= to; ++j)
+    {
+        EXPECT_EQ(table.amplitude(0, {0, j}, primalAlongY),
+                  other.amplitude(0, {0, j}, primalAlongY))
+            << "node " << j;
+        auto const cell      = table.cellGhost(0, {0, j}, 0);
+        auto const otherCell = other.cellGhost(0, {0, j}, 0);
+        EXPECT_EQ(cell.n, otherCell.n) << "cell " << j;
+        EXPECT_EQ(cell.U, otherCell.U) << "cell " << j;
+        EXPECT_EQ(cell.P, otherCell.P) << "cell " << j;
+    }
+}
+} // namespace
+
+
+TEST(OpenFaceTable, TheTableDoesNotDependOnTheOrderNorOnTheSplitOfTheRecords)
+{
+    // nodes 0 to 8, a density that varies (so does a); a second rebuild runs the time filter
+    auto const densityOf   = [](int const j) { return 1. + 0.1 * j + 0.01 * j * j; };
+    auto const denserOf    = [&](int const j) { return 1.2 * densityOf(j); };
+    auto tableOptions      = withMemory(0.5);
+    tableOptions.stiffness = 1.;
+
+    // one rank, its records in order
+    OpenFaceState<2> fromOne{tableOptions, BoundaryLocation::XUpper};
+    fromOne.rebuild(recordsFor(0, 8, densityOf), oneMass, alongY(0, 8, false), 0.);
+    fromOne.rebuild(recordsFor(0, 8, denserOf), oneMass, alongY(0, 8, false), 0.1);
+
+    // two ranks sharing node 4, gathered the other way round, each list reversed
+    auto const gathered = [](auto valueOf) {
+        auto below = recordsFor(0, 4, valueOf);
+        auto above = recordsFor(4, 8, valueOf);
+        std::vector<FaceNodeRecord<2>> records(above.rbegin(), above.rend());
+        records.insert(records.end(), below.rbegin(), below.rend());
+        return records;
+    };
+    OpenFaceState<2> fromTwo{tableOptions, BoundaryLocation::XUpper};
+    fromTwo.rebuild(gathered(densityOf), oneMass, alongY(0, 8, false), 0.);
+    fromTwo.rebuild(gathered(denserOf), oneMass, alongY(0, 8, false), 0.1);
+
+    ASSERT_NE(fromOne.amplitude(0, {0, 2}, primalAlongY),
+              fromOne.amplitude(0, {0, 3}, primalAlongY));
+    expectSameTable(fromOne, fromTwo, -2, 10);
+}
+
+
+TEST(OpenFaceTable, AUniformPlasmaGivesTheUniformStateUpToAndBeyondBothKindsOfEnds)
+{
+    // the end nodes of a non-periodic face gather half their hat along it: their records hold
+    // half the sums, which the table makes up for
+    double const n          = 1.5;
+    auto const uniformGhost = ghostState(
+        FaceNodeInput{.populations = std::vector<PopulationFit>{{maxwellian(n, {}, n), 1.}},
+                      .Bt2         = 2.,
+                      .Bn2         = 0.,
+                      .Pe          = 1.,
+                      .side        = Side::Lower,
+                      .normal      = 0},
+        options(1.));
+
+    OpenFaceState<2> physicalEnds{options(1.), BoundaryLocation::XLower};
+    physicalEnds.rebuild(
+        recordsFor(0, 8, [&](int const j) { return j == 0 or j == 8 ? n / 2 : n; }), oneMass,
+        alongY(0, 8, false), 0.);
+    OpenFaceState<2> periodic{options(1.), BoundaryLocation::XLower};
+    periodic.rebuild(recordsFor(0, 7, [&](int) { return n; }), oneMass, alongY(0, 8, true), 0.);
+
+    for (auto const* table : {&physicalEnds, &periodic})
+        for (int j = -3; j <= 11; ++j)
+        {
+            EXPECT_NEAR(uniformGhost.a, table->amplitude(0, {0, j}, primalAlongY), tolerance)
+                << "node " << j;
+            auto const cell = table->cellGhost(0, {0, j}, 0);
+            EXPECT_NEAR(uniformGhost.populations[0].n, cell.n, tolerance) << "cell " << j;
+            EXPECT_NEAR(uniformGhost.populations[0].U[0], cell.U[0], tolerance) << "cell " << j;
+        }
+}
+
+
+TEST(OpenFaceTable, TheSmoothingWrapsAlongAPeriodicTangent)
+{
+    // n = 2 on node 0, 1 elsewhere. Smoothed: node 0 = 1.5, nodes 1 and 7 = 1.25 (periodic: 8
+    // nodes, node 8 is node 0, given too here), the others 1. stiffness 0: the ghost is the fit
+    auto const spikeAt0 = [](int const j) { return j == 0 or j == 8 ? 2. : 1.; };
+    OpenFaceState<2> periodic{options(0.), BoundaryLocation::XLower};
+    periodic.rebuild(recordsFor(0, 8, spikeAt0), oneMass, alongY(0, 8, true), 0.);
+
+    EXPECT_NEAR(periodic.cellGhost(0, {0, 6}, 0).n, 0.5 * (1. + 1.25), tolerance);
+    EXPECT_NEAR(periodic.cellGhost(0, {0, 7}, 0).n, 0.5 * (1.25 + 1.5), tolerance);
+    EXPECT_NEAR(periodic.cellGhost(0, {0, 0}, 0).n, 0.5 * (1.5 + 1.25), tolerance);
+    // beyond the periodic ends: the nodes wrap
+    EXPECT_NEAR(periodic.cellGhost(0, {0, -1}, 0).n, 0.5 * (1.25 + 1.5), tolerance);
+    EXPECT_NEAR(periodic.cellGhost(0, {0, 16}, 0).n, 0.5 * (1.5 + 1.25), tolerance);
+
+    // not periodic: node 7 does not see node 0 (the end node 8, half a hat: n = 1 once doubled)
+    auto const halfAt8 = [&](int const j) { return j == 8 ? 0.5 : spikeAt0(j); };
+    OpenFaceState<2> physical{options(0.), BoundaryLocation::XLower};
+    physical.rebuild(recordsFor(0, 8, halfAt8), oneMass, alongY(0, 8, false), 0.);
+    EXPECT_NEAR(physical.cellGhost(0, {0, 7}, 0).n, 1., tolerance);
+}
+
+
+TEST(OpenFaceTable, RecordsMissingANodeOrBeyondTheFaceOrWithoutTheSideAreRefused)
+{
+    auto const unit = [](int) { return 1.; };
+    OpenFaceState<2> table{options(0.), BoundaryLocation::XLower};
+    EXPECT_THROW(table.rebuild(recordsFor(0, 7, unit), oneMass, alongY(0, 8, false), 0.),
+                 std::runtime_error);
+    EXPECT_THROW(table.rebuild(recordsFor(0, 9, unit), oneMass, alongY(0, 8, false), 0.),
+                 std::runtime_error);
+    EXPECT_THROW(
+        table.rebuild(recordsFor(0, 8, unit), std::vector<double>{1., 1.}, alongY(0, 8, false), 0.),
+        std::runtime_error);
+
+    OpenFaceState<2> noSide{options(0.), 0};
+    EXPECT_THROW(noSide.rebuild(recordsFor(0, 8, unit), oneMass, alongY(0, 8, false), 0.),
+                 std::runtime_error);
+}
+
+
+TEST(OpenFaceTable, WithoutElectronPressureThereIsNoWave)
+{
+    OpenFaceState<2> table{options(1., 10.), BoundaryLocation::XLower}; // far from the reference
+    auto records = recordsFor(0, 4, [](int) { return 1.; });
+    for (auto& record : records)
+        record.Pe = notFinite;
+    table.rebuild(records, oneMass, alongY(0, 4, true), 0.);
+
+    EXPECT_EQ(table.amplitude(0, {0, 2}, primalAlongY), 0.);
+}
+
+
+// ------------------------------------------------------------------------- the time filter
+
+namespace
+{
+// the density of a uniform periodic table after a first fit at @p first and @p steps fits at
+// @p then, @p dt apart
+double filteredDensity(OpenFaceOptions const& options, double const first, double const then,
+                       int const steps, double const dt)
+{
+    OpenFaceState<2> table{options, BoundaryLocation::XLower};
+    table.rebuild(recordsFor(0, 3, [&](int) { return first; }), oneMass, alongY(0, 4, true), 0.);
+    for (int step = 0; step < steps; ++step)
+        table.rebuild(recordsFor(0, 3, [&](int) { return then; }), oneMass, alongY(0, 4, true), dt);
+    return table.cellGhost(0, {0, 1}, 0).n;
+}
+} // namespace
+
+
+TEST(OpenFaceTable, AConstantInputStaysThroughTheTimeFilter)
+{
+    EXPECT_NEAR(1.5, filteredDensity(withMemory(1.), 1.5, 1.5, 5, 0.2), tolerance);
+}
+
+
+TEST(OpenFaceTable, AStepInputIsApproachedAsOneMinusExpOfMinusTOverTau)
+{
+    // from 1 to 2 at t = 0, tau = 1: n(t) = 2 - exp(-t), whatever the step
+    double const tau = 1.;
+    for (double const t : {0.5, 1.})
+    {
+        double const expected = 2. - std::exp(-t / tau);
+        EXPECT_NEAR(expected,
+                    filteredDensity(withMemory(tau), 1., 2., static_cast<int>(t / 0.1 + 0.5), 0.1),
+                    tolerance)
+            << "t " << t;
+        EXPECT_NEAR(
+            expected,
+            filteredDensity(withMemory(tau), 1., 2., static_cast<int>(t / 0.25 + 0.5), 0.25),
+            tolerance)
+            << "t " << t;
+    }
+}
+
+
+TEST(OpenFaceTable, NoMemoryOrNoTimeStepMeansNoFilter)
+{
+    EXPECT_EQ(2., filteredDensity(withMemory(0.), 1., 2., 1, 0.1));
+    EXPECT_EQ(2., filteredDensity(withMemory(1.), 1., 2., 1, 0.));
+}
+
+
+// ------------------------------------------------------------------------- refined levels
+
+namespace
+{
+// nodes j = 0 to 5 of an x face, a(j) = 0.1 + 0.01 j^2, n(j) = 1 + 0.2 j, U_y(j) = 0.1 j
+double amplitudeAt0(int const j)
+{
+    return 0.1 + 0.01 * j * j;
+}
+
+OpenFaceState<2> faceWithSixNodes()
+{
+    OpenFaceState<2> face{options(1.), 0};
+    for (int j = 0; j <= 5; ++j)
+        face.set(0, {0, j}, ghostOf(amplitudeAt0(j), 1. + 0.2 * j, 0.1 * j, 1.));
+    return face;
+}
+} // namespace
+
+
+TEST(OpenFaceTable, OnLevel1TheEvenNodesAreTheLevel0NodesAndTheOddOnesTheirMean)
+{
+    auto const face = faceWithSixNodes();
+    for (int i = 0; i <= 5; ++i)
+        EXPECT_EQ(amplitudeAt0(i), face.amplitude(1, {7, 2 * i}, primalAlongY)) << "node " << i;
+    for (int i = 0; i < 5; ++i)
+        EXPECT_NEAR(0.5 * (amplitudeAt0(i) + amplitudeAt0(i + 1)),
+                    face.amplitude(1, {7, 2 * i + 1}, primalAlongY), tolerance)
+            << "node " << 2 * i + 1;
+    // level 2: a quarter of the way
+    EXPECT_NEAR(0.75 * amplitudeAt0(1) + 0.25 * amplitudeAt0(2),
+                face.amplitude(2, {0, 5}, primalAlongY), tolerance);
+}
+
+
+TEST(OpenFaceTable, ADualPositionOnLevel1IsTheMeanOfTheTwoLevel1Nodes)
+{
+    // position 3 on level 1: between the level-1 nodes 3 (mean of level-0 nodes 1, 2) and 4
+    auto const face    = faceWithSixNodes();
+    double const node3 = 0.5 * (amplitudeAt0(1) + amplitudeAt0(2));
+    double const node4 = amplitudeAt0(2);
+    EXPECT_NEAR(0.5 * (node3 + node4), face.amplitude(1, {0, 3}, dualAlongY), tolerance);
+}
+
+
+TEST(OpenFaceTable, ACellOnLevel1IsInterpolatedInConservedForm)
+{
+    // the level-1 cell 2 has the level-1 nodes 2 (level-0 node 1) and 3 (half 1, half 2)
+    auto const face   = faceWithSixNodes();
+    auto const sumsOf = [](int const j) {
+        return daughton::toSums(ghostOf(0., 1. + 0.2 * j, 0.1 * j, 1.).populations[0]);
+    };
+    auto const expected
+        = daughton::toMoments(0.5 * (sumsOf(1) + (0.5 * sumsOf(1) + 0.5 * sumsOf(2))));
+    auto const cell = face.cellGhost(1, {0, 2}, 0);
+
+    EXPECT_NEAR(expected.n, cell.n, tolerance);
+    EXPECT_NEAR(expected.U[1], cell.U[1], tolerance);
+    EXPECT_NEAR(expected.P[pairIndex(1, 1)], cell.P[pairIndex(1, 1)], tolerance);
+}
+
+
+TEST(OpenFaceTable, OnLevel1BeyondAPhysicalEndTheEndNodeIsContinued)
+{
+    auto const face = faceWithSixNodes();
+    EXPECT_EQ(amplitudeAt0(0), face.amplitude(1, {0, -3}, primalAlongY));
+    EXPECT_EQ(amplitudeAt0(5), face.amplitude(1, {0, 13}, primalAlongY));
+}
+
+
+TEST(OpenFaceTable, OnLevel1BeyondAPeriodicEndTheTableWraps)
+{
+    // 8 nodes (node 8 is node 0); a density that varies, so does a
+    OpenFaceState<2> periodic{options(1.), BoundaryLocation::XLower};
+    periodic.rebuild(recordsFor(0, 7, [](int const j) { return 1. + 0.1 * j; }), oneMass,
+                     alongY(0, 8, true), 0.);
+    auto const at0 = [&](int const j) { return periodic.amplitude(0, {0, j}, primalAlongY); };
+
+    ASSERT_NE(at0(0), at0(7));
+    EXPECT_NEAR(0.5 * (at0(0) + at0(1)), periodic.amplitude(1, {0, 17}, primalAlongY), tolerance);
+    EXPECT_NEAR(0.5 * (at0(7) + at0(0)), periodic.amplitude(1, {0, -1}, primalAlongY), tolerance);
+}
+
+
+TEST(OpenFaceTable, InThreeDimensionsALevel1NodeIsBilinear)
+{
+    OpenFaceState<3> face{options(1.), 0};
+    auto const amplitudeOf = [](int const j, int const k) { return 0.01 * j + 0.1 * k * k; };
+    for (int j = 2; j <= 3; ++j)
+        for (int k = 3; k <= 4; ++k)
+        {
+            FaceNodeGhost ghost;
+            ghost.a = amplitudeOf(j, k);
+            face.set(0, {0, j, k}, ghost);
+        }
+
+    using enum QtyCentering;
+    double const mean
+        = 0.25 * (amplitudeOf(2, 3) + amplitudeOf(2, 4) + amplitudeOf(3, 3) + amplitudeOf(3, 4));
+    EXPECT_NEAR(mean, face.amplitude(1, {0, 5, 7}, {primal, primal, primal}), tolerance);
+}
+
+
+// ------------------------------------------------------------------------- packing for MPI
+
+TEST(OpenFaceTable, RecordsArePackedAndUnpackedAsTheyWere)
+{
+    std::vector<FaceNodeRecord<2>> records{
+        {.node = {4, 2},
+         .slab = {daughton::maxwellianSums(1.5, {0.1, -0.2, 0.3}, {1., 0.8, 0.6}),
+                  daughton::maxwellianSums(0.5, {0., 0., 0.}, {0.3, 0.3, 0.3})},
+         .Bt2  = 1.25,
+         .Bn2  = 0.5,
+         .Pe   = 0.4},
+        {.node = {4, -3},
+         .slab = {daughton::Sums{}, daughton::maxwellianSums(2., {1., 0., 0.}, {1., 1., 1.})},
+         .Bt2  = 0.,
+         .Bn2  = 2.,
+         .Pe   = notFinite}};
+
+    auto const flat = packed(records);
+    ASSERT_EQ(flat.size(), 2u * (2u + 10u * 2u + 3u));
+    auto const unpacked = unpackedFaceNodeRecords<2>(flat, 2);
+
+    ASSERT_EQ(records.size(), unpacked.size());
+    for (std::size_t r = 0; r < records.size(); ++r)
+    {
+        EXPECT_EQ(records[r].node, unpacked[r].node);
+        for (std::size_t population = 0; population < 2; ++population)
+        {
+            EXPECT_EQ(records[r].slab[population].s0, unpacked[r].slab[population].s0);
+            EXPECT_EQ(records[r].slab[population].s1, unpacked[r].slab[population].s1);
+            EXPECT_EQ(records[r].slab[population].s2, unpacked[r].slab[population].s2);
+        }
+        EXPECT_EQ(records[r].Bt2, unpacked[r].Bt2);
+        EXPECT_EQ(records[r].Bn2, unpacked[r].Bn2);
+    }
+    EXPECT_EQ(records[0].Pe, unpacked[0].Pe);
+    EXPECT_TRUE(std::isnan(unpacked[1].Pe));
+
+    EXPECT_THROW((void)unpackedFaceNodeRecords<2>(std::span{flat}.first(flat.size() - 1), 2),
+                 std::runtime_error);
 }
 
 

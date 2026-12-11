@@ -7,6 +7,7 @@
 #include "core/models/quantities/hybrid_quantities.hpp"
 #include "core/models/quantities/mhd_quantities.hpp"
 #include "core/numerics/boundary_condition/open_face_state.hpp"
+#include "core/numerics/boundary_condition/ramp.hpp"
 #include "core/numerics/hybrid_inflow/hybrid_inflow_wind.hpp"
 #include "core/numerics/primite_conservative_converter/to_conservative_converter.hpp"
 
@@ -272,8 +273,10 @@ private:
                                            initializer::PHAREDict const& data,
                                            _model_menu_type const& quantities)
     {
-        auto const normal = static_cast<std::size_t>(getDirection(boundary->getLocation()));
-        auto const state = std::make_shared<open_face_state_type>(open_face_options_(data), normal);
+        // the state needs the side of its face too: the incoming wave shifts the normal velocity
+        // toward the box
+        auto const state = std::make_shared<open_face_state_type>(open_face_options_(data),
+                                                                  boundary->getLocation());
         boundary->setOpenFaceState(state);
 
         register_scalars_none_(boundary, quantities);
@@ -464,6 +467,11 @@ private:
                                                          initializer::PHAREDict const& data,
                                                          _model_menu_type const& quantities)
     {
+        // a ramp starts a driven face; this wind is imposed from the start (pyphare refuses the
+        // key too, this is the safety net for a dict written by hand)
+        if (ramp_of_(data).ramps())
+            throw std::runtime_error("BoundaryFactory: a super-magnetofast hybrid inflow face "
+                                     "takes no 'ramp_time'.");
         register_prescribed_hybrid_face_conditions_(boundary, data, quantities,
                                                     {.B = true, .E = true});
     }
@@ -480,6 +488,10 @@ private:
      *  Both fixed: the super-magnetofast hybrid inflow. Neither: a known plasma comes in (or
      *  goes out, pyphare lets the wind point out for this type) through mirror fields, and
      *  data["B"] is not needed. Fixed E only: a driven face, E_t is the drive and B_t floats.
+     *
+     *  data["ramp_time"] (default 0, none): the drive rises smoothly from 0 (Ramp): the imposed
+     *  E and the bulk velocity of the drawn particles are both factor(t) x their value, so they
+     *  stay consistent. B, the densities and the thermal velocities are not ramped.
      */
     static void register_prescribed_hybrid_face_conditions_(boundary_ptr_type& boundary,
                                                             initializer::PHAREDict const& data,
@@ -504,7 +516,8 @@ private:
             // population it would only say "no positive charge density", without the name
             refuse_unknown_wind_populations_(data["populations"], quantities);
 
-            auto const v = windChargeVelocity(data["populations"], quantities.populations);
+            auto const v    = windChargeVelocity(data["populations"], quantities.populations);
+            auto const ramp = ramp_of_(data);
 
             register_scalars_none_(boundary, quantities);
             for (auto const quantity : quantities.vectors)
@@ -526,7 +539,7 @@ private:
                             boundary->template registerFieldCondition<
                                 FieldBoundaryConditionType::Dirichlet>(
                                 quantity, motional_electric_field_(v, face_B_(data)),
-                                DirichletExtrapolation::Constant);
+                                DirichletExtrapolation::Constant, ramp);
                         else
                             boundary->template registerFieldCondition<
                                 FieldBoundaryConditionType::Neumann>(quantity);
@@ -537,8 +550,23 @@ private:
                         break;
                 }
             }
-            register_hybrid_inflow_particles_(boundary, data["populations"], quantities);
+            register_hybrid_inflow_particles_(boundary, data["populations"], quantities, ramp);
         }
+    }
+
+    //! the ramp of a driven face, data["ramp_time"]; pyphare refuses a bad one too, but a dict
+    //! written by hand reaches this point directly, and a NaN duration would mean no ramp
+    static Ramp ramp_of_(initializer::PHAREDict const& data)
+    {
+        Ramp const ramp{.duration = cppdict::get_value(data, "ramp_time", 0.)};
+        if (!std::isfinite(ramp.duration) or ramp.duration < 0.)
+        {
+            std::ostringstream message;
+            message << "BoundaryFactory: 'ramp_time' must be a finite number >= 0, got "
+                    << ramp.duration << ".";
+            throw std::runtime_error(message.str());
+        }
+        return ramp;
     }
 
     //! the "B" of a hybrid inflow face: present when a field reads it (checked by the caller)
@@ -658,10 +686,12 @@ private:
     }
 
     /** @brief Particle conditions of a hybrid inflow face: Inflow for the populations of the
-     *  wind, Open for the others. See register_super_magnetofast_hybrid_inflow_conditions_. */
+     *  wind, their bulk velocity ramped by @p ramp, Open for the others. See
+     *  register_super_magnetofast_hybrid_inflow_conditions_. */
     static void register_hybrid_inflow_particles_(boundary_ptr_type& boundary,
                                                   initializer::PHAREDict const& windPopulations,
-                                                  _model_menu_type const& quantities)
+                                                  _model_menu_type const& quantities,
+                                                  Ramp const ramp)
     {
         if constexpr (!std::is_void_v<ParticleArrayT>)
         {
@@ -677,8 +707,9 @@ private:
                     auto const density = wind["density"].template to<double>();
                     auto const v   = initializer::parseDimXYZType<double, 3>(wind, "velocity");
                     auto const vth = initializer::parseDimXYZType<double, 3>(wind, "vth");
-                    boundary->template registerParticleCondition<
-                        ParticleBoundaryConditionType::Inflow>(pop.name, density, v, vth, pop);
+                    boundary
+                        ->template registerParticleCondition<ParticleBoundaryConditionType::Inflow>(
+                            pop.name, density, v, vth, pop, ramp);
                 }
                 else
                     boundary->template registerParticleCondition<
