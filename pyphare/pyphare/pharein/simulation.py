@@ -289,6 +289,22 @@ def as_list_per_level(refinement_boxes):
     return list_per_level
 
 
+def shrink_by_nesting_buffer(coarser_box, nesting_buffer, level_domain_box, periodicities):
+    """
+    The region of coarser_box in which a finer box may lie.
+    Every edge is pulled in by the nesting buffer, except an edge lying on a
+    non-periodic domain face: a fine patch may touch the physical boundary
+    (tagging-driven refinement produces such patches), whereas a periodic edge
+    is not an edge and the fine level must nest properly across it.
+    """
+    nonperiodic = ~np.asarray(periodicities, dtype=bool)
+    on_lower_face = nonperiodic & (coarser_box.lower == level_domain_box.lower)
+    on_upper_face = nonperiodic & (coarser_box.upper == level_domain_box.upper)
+    lower_buffer = np.where(on_lower_face, 0, nesting_buffer)
+    upper_buffer = np.where(on_upper_face, 0, nesting_buffer)
+    return Box(coarser_box.lower + lower_buffer, coarser_box.upper - upper_buffer)
+
+
 def check_refinement_boxes(ndim, **kwargs):
     """
     returns tuple ( { "L0" : [Boxes]}, max_nbr_levels)
@@ -307,6 +323,8 @@ def check_refinement_boxes(ndim, **kwargs):
 
     refinement_boxes = as_list_per_level(refinement_boxes)
     domain_box = Box([0] * ndim, np.asarray(kwargs["cells"]) - 1)
+
+    periodicities = kwargs["periodicities"]
 
     boxes_per_level = {0: [domain_box]}
 
@@ -329,10 +347,13 @@ def check_refinement_boxes(ndim, **kwargs):
 
         for box in boxes:
             refined_coarser_boxes = boxes_per_level[ilvl]
+            level_domain_box = boxm.refine(domain_box, refinement_ratio**ilvl)
 
             coarse_nCell = 0
             for refined_coarser in refined_coarser_boxes:
-                intersection = box * boxm.shrink(refined_coarser, nesting_buffer)
+                intersection = box * shrink_by_nesting_buffer(
+                    refined_coarser, nesting_buffer, level_domain_box, periodicities
+                )
                 coarse_nCell += 0 if intersection is None else intersection.nCells()
 
             if coarse_nCell != box.nCells():

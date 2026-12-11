@@ -610,6 +610,60 @@ class TestSimulation(unittest.TestCase):
             )
             self.assertEqual(self.model_method(mhd, "mhd_method"), method)
 
+    # ---- static refinement boxes may touch a non-periodic face, never a periodic edge ----
+
+    def _boxes_sim(self, refinement_boxes, nonperiodic_x=True, nonperiodic_y=False):
+        global_vars.sim = None
+        domain_boundaries = {}
+        for direction, nonperiodic in (("x", nonperiodic_x), ("y", nonperiodic_y)):
+            if nonperiodic:
+                domain_boundaries[direction + "lower"] = {"type": "open"}
+                domain_boundaries[direction + "upper"] = {"type": "open"}
+        kwargs = dict(
+            time_step=0.001,
+            final_time=0.01,
+            cells=(40, 40),
+            dl=(0.1, 0.1),
+            refinement="boxes",
+            refinement_boxes=refinement_boxes,
+        )
+        if domain_boundaries:
+            kwargs["domain_boundaries"] = domain_boundaries
+        return simulation.Simulation(**kwargs)
+
+    def test_refinement_box_touching_nonperiodic_face_accepted(self):
+        s = self._boxes_sim({"L0": {"B0": [(20, 10), (39, 20)]}})  # touches x upper
+        self.assertEqual(1, len(s.refinement_boxes["L0"]))
+        self._boxes_sim({"L0": {"B0": [(0, 10), (10, 20)]}})  # touches x lower
+
+    def test_refinement_box_crossing_nonperiodic_face_refused(self):
+        with self.assertRaises(ValueError):
+            self._boxes_sim({"L0": {"B0": [(20, 10), (40, 20)]}})
+
+    def test_refinement_box_touching_periodic_x_edge_refused(self):
+        with self.assertRaises(ValueError):
+            self._boxes_sim({"L0": {"B0": [(20, 10), (39, 20)]}}, nonperiodic_x=False)
+
+    def test_refinement_box_touching_periodic_y_edge_refused(self):
+        for nonperiodic_x in (True, False):
+            with self.assertRaises(ValueError):
+                self._boxes_sim({"L0": {"B0": [(20, 0), (30, 20)]}}, nonperiodic_x=nonperiodic_x)
+
+    def test_refinement_box_two_levels_keep_buffer_except_at_nonperiodic_face(self):
+        # the level-1 box covers level-1 cells x 40..79 (x upper face is 79), y 20..41 (nesting buffer 1)
+        level1 = {"B0": [(20, 10), (39, 20)]}
+
+        touches_face_buffer_kept_in_y = {"B0": [(60, 26), (79, 36)]}
+        self._boxes_sim({"L0": level1, "L1": touches_face_buffer_kept_in_y})
+
+        inside_y_buffer = {"B0": [(60, 20), (79, 36)]}  # y allowed from 21 to 40
+        with self.assertRaises(ValueError):
+            self._boxes_sim({"L0": level1, "L1": inside_y_buffer})
+
+        inside_interior_x_buffer = {"B0": [(40, 26), (60, 36)]}  # x edge 40 is not a face
+        with self.assertRaises(ValueError):
+            self._boxes_sim({"L0": level1, "L1": inside_interior_x_buffer})
+
 
 class FakeDictPopulator:
     def __init__(self):
