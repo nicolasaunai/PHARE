@@ -110,6 +110,17 @@ struct Patch
 
     Boxing_t boxing;
 
+    //! the stray boxes of a patch whose condition hands its strays over, none otherwise
+    static FaceStrays<dim> faceStraysOf(bool const handsStraysOver, Box_t const& faceGhostBox,
+                                        Box_t const& box)
+    {
+        if (!handsStraysOver)
+            return FaceStrays<dim>{};
+        std::vector<typename FaceStrays<dim>::Boxes> boxes;
+        boxes.push_back({"protons", strayBoxes(faceGhostBox, box)});
+        return FaceStrays<dim>{std::move(boxes)};
+    }
+
     Patch(Box_t const& box, Box_t const& neighbour, bool const handsStraysOver = false)
         : layout{{dx, dx},
                  {static_cast<std::uint32_t>(box.shape()[0]),
@@ -143,8 +154,7 @@ struct Patch
                  {box, *(grow(box, GridLayout::options.particle_ghost_width) * neighbour)},
                  {},
                  true, // root level: levelGhost is the stock
-                 handsStraysOver ? FaceStrays<dim>{{{"protons", strayBoxes(faceGhostBox(), box)}}}
-                                 : FaceStrays<dim>{}}
+                 faceStraysOf(handsStraysOver, faceGhostBox(), box)}
     {
         E.set_on(em.E);
         B.set_on(em.B);
@@ -265,7 +275,9 @@ TEST(StockParticleNearASeam, entersTheNeighbourOnce)
     EXPECT_EQ(1u, countTracked(P.levelGhost));
     for (auto const& p : P.levelGhost)
         if (p.weight == tracked)
+        {
             EXPECT_FALSE(isIn(p.iCell, P.faceGhostBox()));
+        }
 
     // the inflow rule erases it at the Leavers moment
     auto inflow = makeInflow();
