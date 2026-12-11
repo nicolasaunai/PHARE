@@ -92,6 +92,7 @@ def parse():
     parser.add_argument("--final-time", type=float, default=150.0)
     parser.add_argument("--dump-dt", type=float, default=1.0)
     parser.add_argument("--analyse-only", action="store_true")
+    parser.add_argument("--no-movie", action="store_true", help="skip harris.mp4")
     parser.add_argument("--out", default=None)
     parser.add_argument("--tag", default="")
     return parser.parse_args()
@@ -254,7 +255,8 @@ def inward_over_outward(n, u, P_xx):
     return inward / np.where(np.abs(n * u) > 1e-12, np.abs(n * u), np.nan)
 
 
-def one_dump(run, t, args, sheet):
+def one_dump(run, t, args, sheet, maps=None):
+    """The numbers of one dump; if `maps` is a dict of lists, the 2D maps of the movie are appended to it."""
     cells, dl = tuple(args.cells), args.dx
     nx, ny = cells
     n = level0_nodes(run.GetNi(t), "value", cells)
@@ -285,6 +287,14 @@ def one_dump(run, t, args, sheet):
         numbers[f"mass_out_{name}"] = along((n * outward_velocity)[where], dl)
         numbers[f"Ez_mean_{name}"] = Ez[where].mean()
         numbers[f"Ez_spread_{name}"] = Ez[where].std()
+    if maps is not None:
+        from movies import flux_function
+
+        maps["Jz"].append(np.gradient(By, dl, axis=0) - np.gradient(Bx, dl, axis=1))
+        maps["n"].append(n)
+        maps["Vx"].append(Vx)
+        maps["Ez"].append(Ez)
+        maps["A"].append(flux_function(Bx, By, dl, dl))
     numbers["Ez_int_xlower"], numbers["Ez_int_xupper"] = along(Ez[0, :], dl), along(Ez[-1, :], dl)
     numbers["Ez_int_ylower"], numbers["Ez_int_yupper"] = along(Ez[:, 0], dl), along(Ez[:, -1], dl)
     inside = 10
@@ -314,10 +324,12 @@ def analyse(args, sheet, out):
         from pyphare.pharesee.run import Run
 
         run, times = Run(str(out)), timestamps_of(args)
-        dumps = [one_dump(run, t, args, sheet) for t in times]
+        maps = {name: [] for name in ("Jz", "n", "Vx", "Ez", "A")}
+        dumps = [one_dump(run, t, args, sheet, maps) for t in times]
         series = {key: np.array([dump[key] for dump in dumps]) for key in dumps[0]}
         series["t"] = times
         np.savez(path, **series)
+        np.savez(out / "maps.npz", t=times, **{name: np.array(value, dtype=np.float32) for name, value in maps.items()})
 
     t = series["t"]
     faces = ("xlower", "xupper", "ylower", "yupper")
@@ -352,6 +364,39 @@ def analyse(args, sheet, out):
     text = "\n".join(lines)
     print("\n" + text)
     (out / "report.txt").write_text(text + "\n")
+    if not args.no_movie and (out / "maps.npz").exists():
+        movie(args, sheet, out, series)
+
+
+def movie(args, sheet, out, series):
+    """harris.mp4: J_z with field lines, n, V_x, E_z (faces: orange = open, blue = driven), and the rate."""
+    from movies import assemble, map_frame, render_frames
+
+    maps = dict(np.load(out / "maps.npz"))
+    t = maps["t"]
+    extent = (0.0, args.cells[0] * args.dx, 0.0, args.cells[1] * args.dx)
+    faces = {"xlower": "open", "xupper": "open", "ylower": "driven", "yupper": "driven"}
+    rate = series["Ez_X"] / sheet.drive
+
+    def draw(fig, k):
+        def rate_plot(ax):
+            ax.plot(t, rate, color="0.7", lw=1)
+            ax.plot(t[: k + 1], rate[: k + 1], color="tab:red", lw=1.5, label="E_z(X) / E_drive")
+            for name, colour in (("xlower", "tab:orange"), ("xupper", "tab:orange")):
+                ax.plot(t[: k + 1], series[f"Ez_mean_{name}"][: k + 1] / sheet.drive, color=colour, lw=0.8)
+            ax.axhline(1.0, color="k", ls=":", lw=0.8)
+            ax.set_xlabel("t")
+            ax.set_ylabel("/ E_drive")
+            ax.set_ylim(-0.2, 1.6)
+            ax.set_title("rate at the X point (red) and mean E_z on the open faces (orange)", fontsize=9)
+
+        map_frame(fig, {"J_z (lines: field lines)": maps["Jz"][k], "n": maps["n"][k], "V_x": maps["Vx"][k],
+                        "E_z": maps["Ez"][k]}, extent, faces,
+                  f"{out.name}   t = {t[k]:.1f}   (orange: open faces, blue: driven faces)",
+                  contours=maps["A"][k], side_plot=rate_plot)
+
+    frames = render_frames(out / "frames", t.size, draw, figsize=(13, 10))
+    assemble(frames, out / "harris.mp4")
 
 
 def main():

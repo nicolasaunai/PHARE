@@ -50,13 +50,13 @@ PULSE_HALF_EXTENT = 3.0  # the pulse is "inside" within 3 widths of its centre
 def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kind", required=True, choices=("fast", "sound"))
-    parser.add_argument("--faces", default="s1", choices=("s1", "open", "periodic"))
+    parser.add_argument("--faces", default="open", choices=("s1", "open", "periodic"))
     parser.add_argument("--eps", type=float, default=0.1, help="relative amplitude of the pulse")
     parser.add_argument("--width", type=float, default=10.0, help="Gaussian width of the pulse, in cells")
     parser.add_argument("--b0", type=float, default=1.0)
     parser.add_argument("--vth", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.5)
-    parser.add_argument("--stiffness", type=float, default=0.0)
+    parser.add_argument("--stiffness", type=float, default=0.5, help="r of the open faces (0 drifts: not for sub-fast)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
     parser.add_argument("--fit-memory", type=float, default=None, help="open face key fit_memory")
     parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open faces)")
@@ -70,6 +70,7 @@ def parse():
     parser.add_argument("--dump-dt", type=float, default=0.5)
     parser.add_argument("--ref", default=None, help="profiles.npz of the longer periodic run")
     parser.add_argument("--analyse-only", action="store_true")
+    parser.add_argument("--no-movie", action="store_true", help="skip pulse.mp4")
     parser.add_argument("--out", default=None)
     parser.add_argument("--tag", default="")
     return parser.parse_args()
@@ -280,6 +281,11 @@ def analyse(args, pulse, out):
     text = "\n".join(lines)
     print("\n" + text)
     (out / "report.txt").write_text(text + "\n")
+    if not args.no_movie:
+        from movies import pulse_movie
+
+        background = {"n": DENSITY, **({"Bz": float(pulse.B[2])} if args.kind == "fast" else {})}
+        pulse_movie(out, Path(args.ref).parent if args.ref else None, background, title=out.name)
 
 
 def main():

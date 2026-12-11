@@ -90,8 +90,14 @@ def parse(argv=None):
     parser.add_argument("--final-time", type=float, default=80.0)
     parser.add_argument("--dump-dt", type=float, default=1.0)
     parser.add_argument("--late-span", type=float, default=20.0, help="the gates average over the last span")
-    parser.add_argument("--ref", default=None, help="profiles.npz of the periodic reference run")
+    parser.add_argument("--ref", default=None, help="profiles.npz of a reference run (see --ref-mode)")
+    parser.add_argument("--ref-mode", default="nominal", choices=("nominal", "direct", "aged"),
+                        help="nominal: target = the wind, noise sigma from the reference (a periodic run); "
+                             "direct: the reference is a run of the same wind box (s1 / exact), compared node by "
+                             "node, sigma of the difference series; aged: the periodic box at the age x / V of the "
+                             "plasma (does not describe a wind box: diagnostic only)")
     parser.add_argument("--analyse-only", action="store_true", help="do not run, read <out> again")
+    parser.add_argument("--no-movie", action="store_true", help="skip spacetime.png and profiles.mp4")
     parser.add_argument("--out", default=None, help="output directory")
     parser.add_argument("--tag", default="")
     return parser.parse_args(argv)
@@ -294,6 +300,44 @@ def report_reference_drift(report, reference, data, wind, args, late):
         report.say("  (a slowing of this size is the box's own, not a pile-up made by the face)")
 
 
+def reference_target(name, value, data, late, reference, wind, args):
+    """Late mean of `name` per node, the target and the sigma of (mean - target), per --ref-mode."""
+    mean, sigma = mean_and_sigma(data[name][late])
+    if reference is None:
+        return mean, np.full_like(mean, value), sigma
+    if reference[name].shape[1] != mean.size:
+        raise ValueError("--ref: the reference run has another number of cells along x")
+    span = data["t"][-1] - data["t"][late][0]
+    if args.ref_mode == "direct":
+        nbr = min(data["t"].size, reference["t"].size)
+        common_late = late[:nbr]
+        difference = data[name][:nbr][common_late] - reference[name][:nbr][common_late]
+        # same seed: the two runs share their noise until the face's influence arrives, so the sigma is the
+        # one of the difference series (0 where they are identical)
+        target = reference[name][:nbr][common_late].mean(axis=0)
+        sigma = difference.std(axis=0) / np.sqrt(effective_samples(difference))
+        return data[name][:nbr][common_late].mean(axis=0), target, sigma
+    _, ref_sigma = mean_and_sigma(reference[name][late_of(reference, span)])
+    if args.ref_mode == "aged":
+        return mean, aged_reference(reference, name, wind, args, data["t"][late]).mean(axis=0), np.sqrt(sigma**2 + ref_sigma**2)
+    return mean, np.full_like(mean, value), np.sqrt(sigma**2 + ref_sigma**2)  # nominal
+
+
+def reference_label(reference, args):
+    if reference is None:
+        return "the wind (no --ref given)"
+    return {"nominal": "the wind, with the noise of the reference run",
+            "direct": "the reference run of the same box, node by node",
+            "aged": "the periodic reference at the age of the plasma"}[args.ref_mode]
+
+
+def z_score(difference, sigma):
+    """difference / sigma, 0 where both are 0 (identical runs), inf where only sigma is 0."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = np.where(sigma > 0, difference / sigma, np.where(difference == 0, 0.0, np.inf))
+    return z
+
+
 def tangential_fields(wind):
     """(name, index) of the B components along the face that the wind carries."""
     return [(name, c) for name, c in (("By", 1), ("Bz", 2)) if wind.B[c] != 0.0]
@@ -319,21 +363,12 @@ def report_profiles(report, data, wind, late, reference, args):
     """Gate: late profiles within 3 sigma of the periodic reference (of the wind, without one)."""
     expected = {"n": DENSITY, "Vx": wind.V[0], "Vy": wind.V[1], "By": wind.B[1], "Bz": wind.B[2],
                 "Ey": wind.E[1], "Ez": wind.E[2]}
-    against = ("the periodic reference at the age of the plasma" if reference is not None
-               else "the wind (no --ref given)")
-    report.say(f"Profiles, late mean, in sigma of {against}  [inner worst | last 5 nodes ... face]")
+    report.say(f"Profiles, late mean, in sigma of {reference_label(reference, args)}  "
+               "[inner worst | last 5 nodes ... face]")
     report.say("  (35 values near the face: one isolated value near 3 is expected by chance in 1 run out of 10)")
     for name, value in expected.items():
-        mean, sigma = mean_and_sigma(data[name][late])
-        if reference is not None:
-            if reference[name].shape[1] != mean.size:
-                raise ValueError("--ref: the reference run has another number of cells along x")
-            _, ref_sigma = mean_and_sigma(reference[name][late_of(reference, data["t"][-1] - data["t"][late][0])])
-            target = aged_reference(reference, name, wind, args, data["t"][late]).mean(axis=0)
-            sigma = np.sqrt(sigma**2 + ref_sigma**2)
-        else:
-            target = value
-        z = (mean - target) / np.where(sigma > 0, sigma, np.inf)
+        mean, target, sigma = reference_target(name, value, data, late, reference, wind, args)
+        z = z_score(mean - target, sigma)
         inner = slice(SKIPPED_NEAR_FACES, mean.size - SKIPPED_NEAR_FACES)
         worst_inner, near_face = np.max(np.abs(z[inner])), z[-5:]
         scale = abs(value) if value != 0 else 1.0
@@ -360,33 +395,49 @@ def report_flux(report, data, late):
                 f" ({relative:+.2f} %)")
 
 
-def report_trends(report, data, wind, args):
-    """Gate: no trend of the box mass and magnetic flux over the second half of the run."""
-    t, dx = data["t"], args.dx
-    second_half = t >= 0.5 * t[-1]
-    mass = dx * (data["n"].sum(axis=1) - 0.5 * (data["n"][:, 0] + data["n"][:, -1]))
-    periods = (t[-1] - t[second_half][0]) / wind.period
-    kind = "transits" if np.isfinite(wind.transit) and wind.transit <= wind.fast_crossing else "fast crossings"
-    report.say(f"Trends over the second half ({periods:.1f} {kind}), in % per {kind[:-1]}  [total change since t = 0]")
-    series = {"box mass": mass}
+def box_series(data, wind, args):
+    """Box mass and box magnetic flux of each tangential B component, per dump."""
+    dx = args.dx
+    series = {"box mass": dx * (data["n"].sum(axis=1) - 0.5 * (data["n"][:, 0] + data["n"][:, -1]))}
     for name, _ in tangential_fields(wind):
         series[f"box flux of {name}"] = dx * data[name].sum(axis=1)
-    for name, values in series.items():
+    return series
+
+
+def report_trends(report, data, wind, args, reference):
+    """Gate: no trend of the box mass and magnetic flux over the second half of the run; with a direct
+    reference (same box), the trend minus the reference's own."""
+    t = data["t"]
+    second_half = t >= 0.5 * t[-1]
+    periods = (t[-1] - t[second_half][0]) / wind.period
+    kind = "transits" if np.isfinite(wind.transit) and wind.transit <= wind.fast_crossing else "fast crossings"
+    relative = reference is not None and args.ref_mode == "direct"
+    report.say(f"Trends over the second half ({periods:.1f} {kind}), in % per {kind[:-1]}"
+               + (", minus the reference run's" if relative else "") + "  [total change since t = 0]")
+    own = box_series(data, wind, args)
+    theirs = box_series(reference, wind, args) if relative else {}
+    for name, values in own.items():
         slope = 100 * trend(t[second_half], values[second_half], wind.period)
         total = 100 * (values[-1] / values[0] - 1)
-        report.gate(name, bool(abs(slope) <= 0.1), f"{slope:+.3f} %   [{total:+.2f} %]")
+        text = f"{slope:+.3f} %   [{total:+.2f} %]"
+        if relative:
+            ref_t = reference["t"]
+            ref_half = ref_t >= 0.5 * t[-1]
+            ref_slope = 100 * trend(ref_t[ref_half], theirs[name][ref_half], wind.period)
+            slope -= ref_slope
+            text = f"{slope:+.3f} %   (own {slope + ref_slope:+.3f}, reference {ref_slope:+.3f})   [{total:+.2f} %]"
+        report.gate(name, bool(abs(slope) <= 0.1), text)
 
 
 def report_face_E(report, data, wind, late, reference, args):
     """Gate: bias of the tangential E on the face nodes below 1 % (it is the flux of B through the face)."""
-    expected = "-V x B" if reference is None else "the periodic reference at the age of the plasma"
-    report.say(f"E_t on the face nodes, late mean (expected {expected})")
+    expected = "-V x B" if reference is None else reference_label(reference, args)
+    report.say(f"E_t on the face nodes, late mean (expected: {expected})")
     scale = max(np.abs(wind.E[1:]).max(), 1e-12)
     for name, wind_value in (("Ey", wind.E[1] + 0.0), ("Ez", wind.E[2] + 0.0)):  # + 0.0: no "-0"
-        aged = None if reference is None else aged_reference(reference, name, wind, args, data["t"][late]).mean(axis=0)
+        means, targets, sigmas = reference_target(name, wind_value, data, late, reference, wind, args)
         for where, node in (("x-lower", 0), ("x-upper", -1)):
-            value = wind_value if aged is None else aged[node]
-            mean, sigma = mean_and_sigma(data[name][late][:, node])
+            mean, value, sigma = means[node], targets[node], sigmas[node]
             bias = mean - value
             if scale > 1e-12:
                 text = f"{mean:+.5f} (expected {value:+.5f}): bias {100 * bias / scale:+.2f} % of |E_t|, {bias / sigma if sigma > 0 else np.nan:+.1f} sigma"
@@ -505,11 +556,11 @@ def analyse(args, wind, out):
         f"{effective_samples(data['n'][late]):.1f} independent)"
     )
     report.say()
-    if reference is not None:
+    if reference is not None and args.ref_mode != "direct":
         report_reference_drift(report, reference, data, wind, args, late)
     report_profiles(report, data, wind, late, reference, args)
     report_flux(report, data, late)
-    report_trends(report, data, wind, args)
+    report_trends(report, data, wind, args, reference)
     report_face_E(report, data, wind, late, reference, args)
     report_frozen_in(report, data, wind, late)
     report_odd_even(report, data, wind, late)
@@ -521,6 +572,11 @@ def analyse(args, wind, out):
     print("\n" + text)
     (out / "report.txt").write_text(text + "\n")
     write_gates(out, args, report, key_numbers(data, wind, args, late))
+    if not args.no_movie:
+        from movies import wind_movie
+
+        same_box_reference = Path(args.ref).parent if (args.ref and args.ref_mode == "direct") else None
+        wind_movie(out, same_box_reference, wind, title=out.name)
     return not report.failed
 
 

@@ -6,7 +6,10 @@ summary table.
     fields   Bz, By (along the face), Bx (normal), oblique (Bx = By = 1/sqrt 2), lobe (Bx with u_y 0.2)
     winds    sub-fast V 0.5, super-fast V 2.5, rest V 0
     faces    open stiffness 0, open stiffness 0.5 (total_pressure = the wind's)
-Each case is compared with its own periodic reference, at the age of the plasma (wind.py --ref).
+Each case is compared with the same box whose x-upper face draws the KNOWN wind (s1: prescribed-hybrid-face,
+fixed_B = fixed_E = False), node by node (wind.py --ref-mode direct), same seed: the difference is what the open
+face does, and the box's own slowing (grid instability of the drifting plasma) cancels. A periodic run per case
+is optional (--with-periodic): it only tells how far the box itself drifts.
 Two more checks, on the open face (stiffness 0, B_z, V 0.5):
     layout   --cells-y 20 against --cells-y 20 --patch-y 10 (the face cut in two patches)
     ranks    1 rank against 2 ranks
@@ -70,7 +73,8 @@ def parse():
     parser.add_argument("--final-time", default="160")
     parser.add_argument("--extra", default="", help="more wind.py arguments for every run, one string")
     parser.add_argument("--nice", type=int, default=10)
-    parser.add_argument("--force", action="store_true", help="run the periodic references again")
+    parser.add_argument("--force", action="store_true", help="run the references again")
+    parser.add_argument("--with-periodic", action="store_true", help="also one periodic run per case (information)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--summary-only", action="store_true")
     return parser.parse_args()
@@ -112,13 +116,16 @@ def plan(args):
     for field in args.fields:
         for wind in args.winds:
             base = common_args(args, field, wind)
-            reference = Run(f"{field} {wind} periodic", base + ["--upper", "periodic", "--tag", f"_{args.tag}"],
+            if args.with_periodic:
+                runs.append(Run(f"{field} {wind} periodic", base + ["--upper", "periodic", "--tag", f"_{args.tag}"],
+                                args.ranks))
+            reference = Run(f"{field} {wind} s1 (reference)", base + ["--upper", "s1", "--tag", f"_{args.tag}"],
                             args.ranks)
             runs.append(reference)
             for face in args.faces:
                 runs.append(Run(f"{field} {wind} {face}",
                                 base + FACES[face] + ["--ref", str(reference.directory / "profiles.npz"),
-                                                      "--tag", f"_{args.tag}"], args.ranks))
+                                                      "--ref-mode", "direct", "--tag", f"_{args.tag}"], args.ranks))
     checks = {}
     base = common_args(args, "bz", "sub") + FACES["open_r0"]
     if "layout" in args.checks:
@@ -132,8 +139,12 @@ def plan(args):
     return runs, checks
 
 
+def is_reference(run):
+    return "periodic" in run.label or "reference" in run.label
+
+
 def is_reusable_reference(run, args):
-    return run.wind_args.count("periodic") and not args.force and run.gates() is not None
+    return is_reference(run) and not args.force and run.gates() is not None
 
 
 def execute(run, args):
@@ -215,16 +226,16 @@ def write_summary(args, runs, checks):
         "",
         f"Plasma vth {args.vth}, T_e {args.te}, ppc {args.ppc}, T {args.final_time}, {args.ranks} ranks"
         + (f", extra `{args.extra}`" if args.extra else "") + ". Gates of PLAN_v4 section 4, against the periodic"
-        " reference at the age of the plasma. Numbers in % (face = x-upper face node; V_x absolute at rest).",
+        " s1 run of the same box, node by node. Numbers in % (face = x-upper face node; V_x absolute at rest).",
         "",
         f"| case | verdict | {header_gates} | face n | face V_x | E_t bias | flux out-in | mass trend / period |",
         "|" + "---|" * (len(GATE_COLUMNS) + 7),
     ]
-    lines += [case_row(run) for run in runs if "periodic" not in run.label]
-    lines += ["", "## Periodic references (their own drift, in %)", "",
+    lines += [case_row(run) for run in runs if not is_reference(run)]
+    lines += ["", "## References (s1: the known wind drawn at the face; periodic: the box alone), their own numbers in %", "",
               "| reference | face n | V_x | mass trend / period |", "|---|---|---|---|"]
     for run in runs:
-        if "periodic" in run.label:
+        if is_reference(run):
             result = run.gates()
             if result is None:
                 lines.append(f"| {run.label} | not run | | |")
