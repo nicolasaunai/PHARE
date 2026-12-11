@@ -994,6 +994,10 @@ namespace amr
             if (!isRootLevel or !hasOpenFace_())
                 return;
 
+            // once per level, before its patches set their nodes: a patch shares the state of its
+            // face with the other patches of this rank, and one that left the rank leaves nothing
+            forgetOpenFaceNodes_(level.getLevelNumber());
+
             FieldT const* const Pe
                 = pressure == ElectronPressure::computed ? &electronPressure : nullptr;
             for (auto& patch : level)
@@ -1021,15 +1025,29 @@ namespace amr
             return populations;
         }
 
+        //! the ghost state of the face at @p location, null if that face is not open
+        auto openFaceStateAt_(std::size_t const location) const
+        {
+            auto const* boundary
+                = boundaryManager_->getBoundary(static_cast<core::BoundaryLocation>(location));
+            using state_pointer = decltype(boundary->openFaceState());
+            return boundary ? boundary->openFaceState() : state_pointer{};
+        }
+
         //! true if a face of the domain is open: it has a ghost state to fit
         bool hasOpenFace_() const
         {
-            auto const isOpen = [&](std::size_t const location) {
-                auto const* boundary
-                    = boundaryManager_->getBoundary(static_cast<core::BoundaryLocation>(location));
-                return boundary and boundary->openFaceState();
-            };
+            auto const isOpen
+                = [&](std::size_t const location) { return openFaceStateAt_(location) != nullptr; };
             return std::ranges::any_of(std::views::iota(std::size_t{0}, 2 * dimension), isOpen);
+        }
+
+        //! the nodes of @p levelNumber are forgotten on every open face, the other levels kept
+        void forgetOpenFaceNodes_(int const levelNumber) const
+        {
+            for (auto const location : std::views::iota(std::size_t{0}, 2 * dimension))
+                if (auto const state = openFaceStateAt_(location))
+                    state->clear(levelNumber);
         }
 
         //! call @p fn(state, face) for each open face that @p patch touches

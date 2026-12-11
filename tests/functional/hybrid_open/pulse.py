@@ -10,7 +10,7 @@ splits in two halves that travel to the two x faces. What comes back is the refl
     --kind sound   B = B_x (normal to the faces). n raised by eps: two sound waves along B.
                    Tests the face where B is normal (lobe side of a Harris x face).
 
-    faces: --faces s1 (known state at rest, mirror fields), open (--stiffness), mirror, periodic
+    faces: --faces s1 (known state at rest, mirror fields), open (--stiffness, 0 = neutral face), periodic
 
 How the reflection is measured: against a longer periodic box holding the same pulse in its
 middle (--faces periodic --cells 4 x). Until the pulse comes round, the middle window of that run
@@ -50,14 +50,14 @@ PULSE_HALF_EXTENT = 3.0  # the pulse is "inside" within 3 widths of its centre
 def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kind", required=True, choices=("fast", "sound"))
-    parser.add_argument("--faces", default="s1", choices=("s1", "open", "mirror", "periodic"))
+    parser.add_argument("--faces", default="s1", choices=("s1", "open", "periodic"))
     parser.add_argument("--eps", type=float, default=0.1, help="relative amplitude of the pulse")
     parser.add_argument("--width", type=float, default=10.0, help="Gaussian width of the pulse, in cells")
     parser.add_argument("--b0", type=float, default=1.0)
     parser.add_argument("--vth", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.5)
     parser.add_argument("--stiffness", type=float, default=0.0)
-    parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open, mirror)")
+    parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open faces)")
     parser.add_argument("--seed", type=int, default=12334)
     parser.add_argument("--ppc", type=int, default=400)
     parser.add_argument("--cells", type=int, default=200, help="cells along x")
@@ -115,11 +115,9 @@ def face(args, pulse):
             "fixed_B": False,
             "fixed_E": False,
         }
-    entry = {"type": "open"}
-    if args.faces == "open":
-        entry["stiffness"] = args.stiffness
-        if args.stiffness > 0:
-            entry["total_pressure"] = pulse.total_pressure
+    entry = {"type": "open", "stiffness": args.stiffness}
+    if args.stiffness > 0:
+        entry["total_pressure"] = pulse.total_pressure
     if args.layer_nu > 0:
         entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
     return entry

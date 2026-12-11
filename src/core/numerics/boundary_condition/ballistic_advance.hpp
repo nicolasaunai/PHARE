@@ -5,16 +5,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <type_traits>
-#include <utility>
 
 namespace PHARE::core
 {
-//! the particle type of a range of particles (a ParticleArray, a std::vector of particles, ...)
-template<typename Particles>
-using ParticleOf = std::remove_cvref_t<decltype(*std::declval<Particles&>().begin())>;
-
-
 /**
  * @brief Advance one particle in a straight line for a time @p dt: no force, its velocity is kept.
  *
@@ -57,7 +50,7 @@ void ballisticAdvance(Particle& particle, std::array<double, Particle::dimension
  */
 template<typename Particles>
 void ballisticAdvance(Particles& particles,
-                      std::array<double, ParticleOf<Particles>::dimension> const& meshSize,
+                      std::array<double, Particles::value_type::dimension> const& meshSize,
                       double const dt)
 {
     std::for_each(particles.begin(), particles.end(),

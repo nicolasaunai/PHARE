@@ -14,10 +14,12 @@ The face under test, --upper:
     s1        known ghost state: prescribed-hybrid-face, fixed_B = fixed_E = False (mirror fields),
               particles drawn from the known wind, also when it points out of the box
     exact     the same with fixed_B = fixed_E = True (B and E imposed)
-    open      the open face of IMPL_SPEC_v1 (keys stiffness, total_pressure)
-    mirror    today's "open": mirror fields, particles leave, none comes in (known-bad control)
+    open      the open face of IMPL_SPEC_v1 (keys stiffness, total_pressure); stiffness 0 = a
+              neutral face: the ghost state is the fit, no wave
     periodic  no face at all: the noise reference of the same box
---lower: inflow (super-magnetofast-hybrid-inflow, default), or s1 / exact / open / mirror.
+--lower: inflow (super-magnetofast-hybrid-inflow, default), or s1 / exact / open.
+(The old "mirror" control, particles leave and nothing comes in, no longer exists: {"type": "open"}
+is now the open face with stiffness 0.)
 
 Cases of the ladder (speeds in units of the fast speed c_f printed at start-up):
     fields    --bz 1 (across, in plane E)   --by 1 (across, out-of-plane E)   --bx 1 (normal)
@@ -52,7 +54,7 @@ from open_common import (  # noqa: E402
 WORKTREE = Path(__file__).resolve().parents[3]
 DENSITY = 1.0
 CELLS_Y = 10  # PHARE needs >= 10 cells per direction
-FACE_KINDS = ("s1", "exact", "open", "mirror")
+FACE_KINDS = ("s1", "exact", "open")
 SKIPPED_NEAR_FACES = 10  # nodes left out at both ends when a gate says "away from the faces"
 
 
@@ -67,14 +69,18 @@ def parse():
     parser.add_argument("--te", type=float, default=0.5)
     parser.add_argument("--upper", default="s1", choices=FACE_KINDS + ("periodic",))
     parser.add_argument("--lower", default="inflow", choices=("inflow",) + FACE_KINDS)
-    parser.add_argument("--stiffness", type=float, default=0.0, help="r of the open face (0 = mirror)")
+    parser.add_argument("--stiffness", type=float, default=0.0, help="r of the open face (0 = no wave, neutral face)")
     parser.add_argument("--pref-factor", type=float, default=1.0,
                         help="open face: total_pressure = factor x the wind's total pressure")
     parser.add_argument("--layer-nu", type=float, default=0.0,
-                        help="nu_max of a 10-cell damping layer at an open / mirror x-upper face (0: none)")
+                        help="nu_max of a 10-cell damping layer at an open x-upper face (0: none)")
     parser.add_argument("--seed", type=int, default=12334)
     parser.add_argument("--ppc", type=int, default=200)
     parser.add_argument("--cells", type=int, default=200, help="cells along x")
+    parser.add_argument("--cells-y", type=int, default=CELLS_Y, help="cells along the face")
+    parser.add_argument("--patch-y", type=int, default=None,
+                        help="largest patch along the face (default: one patch); half of --cells-y "
+                             "cuts the face in two: the results must not depend on it")
     parser.add_argument("--dx", type=float, default=0.5)
     parser.add_argument("--dt", type=float, default=0.005)
     parser.add_argument("--nu", type=float, default=0.01, help="hyper-resistivity")
@@ -110,7 +116,9 @@ def run_name(args):
     flow = f"_uy{args.uy:g}" if args.uy != 0.0 else ""
     faces = "periodic" if args.upper == "periodic" else f"{args.lower}-{args.upper}"
     stiff = f"_r{args.stiffness:g}" if "open" in (args.upper, args.lower) else ""
-    return f"V{args.velocity:g}{flow}{fields or '_b0'}_{faces}{stiff}_seed{args.seed}{args.tag}"
+    plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
+    layout = f"_ny{args.cells_y}p{args.patch_y}" if args.patch_y else ""
+    return f"V{args.velocity:g}{flow}{fields or '_b0'}{plasma}_{faces}{stiff}{layout}_seed{args.seed}{args.tag}"
 
 
 def out_dir(args):
@@ -130,12 +138,10 @@ def face(kind, args, wind):
         return {"type": "prescribed-hybrid-face", **known, "fixed_B": False, "fixed_E": False}
     if kind == "exact":
         return {"type": "prescribed-hybrid-face", **known, "fixed_B": True, "fixed_E": True}
-    if kind == "open":
-        entry = {"type": "open", "stiffness": args.stiffness}
-        if args.stiffness > 0:
-            entry["total_pressure"] = args.pref_factor * wind.total_pressure
-        return entry
-    return {"type": "open"}  # mirror: today's open face
+    entry = {"type": "open", "stiffness": args.stiffness}  # kind == "open"
+    if args.stiffness > 0:
+        entry["total_pressure"] = args.pref_factor * wind.total_pressure
+    return entry
 
 
 def boundaries(args, wind):
@@ -143,8 +149,8 @@ def boundaries(args, wind):
         return {}
     upper = face(args.upper, args, wind)
     if args.layer_nu > 0:
-        if args.upper not in ("open", "mirror"):
-            raise ValueError("--layer-nu: only open and mirror faces take a damping layer")
+        if args.upper != "open":
+            raise ValueError("--layer-nu: only an open face takes a damping layer")
         upper["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
     return {"xlower": face(args.lower, args, wind), "xupper": upper}
 
@@ -159,10 +165,10 @@ def setup(args, wind, out):
 
     sim = ph.Simulation(
         smallest_patch_size=10,
-        largest_patch_size=(40, CELLS_Y),
+        largest_patch_size=(40, args.patch_y or args.cells_y),
         time_step=args.dt,
         final_time=args.final_time,
-        cells=(args.cells, CELLS_Y),
+        cells=(args.cells, args.cells_y),
         dl=(args.dx, args.dx),
         interp_order=1,
         refined_particle_nbr=4,  # the only 2D permutation built
@@ -234,6 +240,52 @@ def mean_and_sigma(series):
     return series.mean(axis=0), series.std(axis=0) / np.sqrt(effective_samples(series))
 
 
+def aged_reference(reference, name, wind, args, times):
+    """What the periodic reference says `name` should be at each node of the wind box, at `times`.
+
+    The periodic box is not steady (a cold beam crossing the grid slows down, see the report of
+    the reference run). Its plasma has been in the box since t = 0; in the wind box the plasma at x
+    came in through x-lower x / V ago. So the reference is read at the AGE of the plasma:
+
+        age(x, t) = min(t, x / V)          (t everywhere for a box at rest)
+
+    and its box mean at that age is the target. This is an upper bound of what the drag does in
+    the wind box: there the inflow face holds E_t, which resists a loss of V_x B_t.
+    Returns [time, node] for the nodes of `name` (primal or dual along x)."""
+    series = reference[name].mean(axis=1)  # box mean of the reference at each of its dumps
+    nodes = reference[name].shape[1]
+    offset = 0.5 if nodes == args.cells else 0.0  # dual fields sit half a cell further
+    x = (np.arange(nodes) + offset) * args.dx
+    age_of_arrival = x / wind.V[0] if wind.V[0] > 0 else np.full(nodes, np.inf)
+    age = np.minimum(np.asarray(times)[:, None], age_of_arrival[None, :])
+    return np.interp(age, reference["t"], series)
+
+
+def report_reference_drift(report, reference, data, wind, args, late):
+    """What the periodic box does on its own, and the deceleration it implies in the wind box."""
+    t = reference["t"]
+    last = t <= data["t"][-1] + 1e-9
+    report.say("Periodic reference, box means: it is NOT a steady state if these move")
+    for name, value in (("Vx", wind.V[0]), ("Ey", wind.E[1]), ("Ez", wind.E[2]), ("n", DENSITY)):
+        if value == 0:
+            continue
+        series = reference[name].mean(axis=1)[last]
+        report.say(f"    {name}: {100 * (series[-1] / series[0] - 1):+.2f} % from t = 0 to {t[last][-1]:g}"
+                   f"   (rate at the end {100 * np.gradient(series, t[last])[-10:].mean() / value:+.4f} % per unit time)")
+    grid_noise = reference["n"].std(axis=1)[last]
+    report.say(f"    rms of n along x: {grid_noise[:5].mean():.4f} at the start, {grid_noise.max():.4f} at most, "
+               f"{grid_noise[-5:].mean():.4f} at the end")
+    if wind.V[0] > 0:
+        implied = aged_reference(reference, "Vx", wind, args, data["t"][late]).mean(axis=0)
+        measured = data["Vx"][late].mean(axis=0)
+        where = [0, args.cells // 4, args.cells // 2, 3 * args.cells // 4, args.cells]
+        report.say("  V_x along x implied by this drag at the age x / V of the plasma, and measured, in % of the wind")
+        report.say("    x        " + "  ".join(f"{i * args.dx:7.1f}" for i in where))
+        report.say("    implied  " + "  ".join(f"{100 * (implied[i] / wind.V[0] - 1):+7.2f}" for i in where))
+        report.say("    measured " + "  ".join(f"{100 * (measured[i] / wind.V[0] - 1):+7.2f}" for i in where))
+        report.say("  (a slowing of this size is the box's own, not a pile-up made by the face)")
+
+
 def tangential_fields(wind):
     """(name, index) of the B components along the face that the wind carries."""
     return [(name, c) for name, c in (("By", 1), ("Bz", 2)) if wind.B[c] != 0.0]
@@ -254,20 +306,22 @@ class Report:
             self.failed.append(name)
 
 
-def report_profiles(report, data, wind, late, reference):
+def report_profiles(report, data, wind, late, reference, args):
     """Gate: late profiles within 3 sigma of the periodic reference (of the wind, without one)."""
     expected = {"n": DENSITY, "Vx": wind.V[0], "Vy": wind.V[1], "By": wind.B[1], "Bz": wind.B[2],
                 "Ey": wind.E[1], "Ez": wind.E[2]}
-    against = "the periodic reference" if reference is not None else "the wind (no --ref given)"
+    against = ("the periodic reference at the age of the plasma" if reference is not None
+               else "the wind (no --ref given)")
     report.say(f"Profiles, late mean, in sigma of {against}  [inner worst | last 5 nodes ... face]")
     report.say("  (35 values near the face: one isolated value near 3 is expected by chance in 1 run out of 10)")
     for name, value in expected.items():
         mean, sigma = mean_and_sigma(data[name][late])
         if reference is not None:
-            ref_mean, ref_sigma = mean_and_sigma(reference[name][late_of(reference, data["t"][-1] - data["t"][late][0])])
-            if ref_mean.size != mean.size:
+            if reference[name].shape[1] != mean.size:
                 raise ValueError("--ref: the reference run has another number of cells along x")
-            target, sigma = ref_mean, np.sqrt(sigma**2 + ref_sigma**2)
+            _, ref_sigma = mean_and_sigma(reference[name][late_of(reference, data["t"][-1] - data["t"][late][0])])
+            target = aged_reference(reference, name, wind, args, data["t"][late]).mean(axis=0)
+            sigma = np.sqrt(sigma**2 + ref_sigma**2)
         else:
             target = value
         z = (mean - target) / np.where(sigma > 0, sigma, np.inf)
@@ -314,12 +368,15 @@ def report_trends(report, data, wind, args):
         report.gate(name, bool(abs(slope) <= 0.1), f"{slope:+.3f} %   [{total:+.2f} %]")
 
 
-def report_face_E(report, data, wind, late):
+def report_face_E(report, data, wind, late, reference, args):
     """Gate: bias of the tangential E on the face nodes below 1 % (it is the flux of B through the face)."""
-    report.say("E_t on the face nodes, late mean (expected -V x B)")
+    expected = "-V x B" if reference is None else "the periodic reference at the age of the plasma"
+    report.say(f"E_t on the face nodes, late mean (expected {expected})")
     scale = max(np.abs(wind.E[1:]).max(), 1e-12)
-    for name, value in (("Ey", wind.E[1] + 0.0), ("Ez", wind.E[2] + 0.0)):  # + 0.0: no "-0"
+    for name, wind_value in (("Ey", wind.E[1] + 0.0), ("Ez", wind.E[2] + 0.0)):  # + 0.0: no "-0"
+        aged = None if reference is None else aged_reference(reference, name, wind, args, data["t"][late]).mean(axis=0)
         for where, node in (("x-lower", 0), ("x-upper", -1)):
+            value = wind_value if aged is None else aged[node]
             mean, sigma = mean_and_sigma(data[name][late][:, node])
             bias = mean - value
             if scale > 1e-12:
@@ -412,10 +469,12 @@ def analyse(args, wind, out):
         f"{effective_samples(data['n'][late]):.1f} independent)"
     )
     report.say()
-    report_profiles(report, data, wind, late, reference)
+    if reference is not None:
+        report_reference_drift(report, reference, data, wind, args, late)
+    report_profiles(report, data, wind, late, reference, args)
     report_flux(report, data, late)
     report_trends(report, data, wind, args)
-    report_face_E(report, data, wind, late)
+    report_face_E(report, data, wind, late, reference, args)
     report_frozen_in(report, data, wind, late)
     report_odd_even(report, data, wind, late)
     report_momentum_budget(report, data, wind, late, args)

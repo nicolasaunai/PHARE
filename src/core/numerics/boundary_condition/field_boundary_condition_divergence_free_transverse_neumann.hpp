@@ -104,7 +104,7 @@ public:
                     for_each_point(fieldBox, [&](auto const& index) {
                         auto const mirrorIndex
                             = gridLayout.boundaryMirrored(direction, side, centering, index);
-                        double const a = amplitudeAt(Bc, index, iNormal, gridLayout);
+                        double const a = amplitudeAt(Bc, index, gridLayout);
                         Bc(index)      = (1.0 + a) * Bc(mirrorIndex);
                     });
                 }
@@ -128,37 +128,16 @@ public:
 private:
     /**
      * @brief The amplitude of the open face state at the ghost point @p index of the component
-     * @p Bc (local index), along the face.
-     *
-     * The state lives on face nodes. Along a tangent where the component is primal the ghost point
-     * sits on a node; along a tangent where it is dual it sits between two nodes, so the amplitude
-     * is the mean of the nodes around it (the mean over the 2^(dual tangents) nodes covers a
-     * component that is primal along one tangent and dual along the other, as in 3D).
+     * @p Bc (local index), along the face: the state averages the face nodes along the tangents
+     * where the component is dual (OpenFaceState::amplitude).
      */
     template<typename Index, typename GridLayoutType>
-    double amplitudeAt(field_type const& Bc, Index const& index, std::size_t const iNormal,
+    double amplitudeAt(field_type const& Bc, Index const& index,
                        GridLayoutType const& gridLayout) const
     {
-        auto const centerings = GridLayoutT::centering(Bc.physicalQuantity());
-
-        std::array<std::size_t, dimension> dualTangents{};
-        std::size_t dualCount = 0;
-        for (std::size_t direction = 0; direction < dimension; ++direction)
-            if (direction != iNormal and centerings[direction] == QtyCentering::dual)
-                dualTangents[dualCount++] = direction;
-
-        auto const node         = gridLayout.localToAMR(index).toArray();
-        std::size_t const count = std::size_t{1} << dualCount;
-        double total            = 0.0;
-        for (std::size_t corner = 0; corner < count; ++corner)
-        {
-            auto cornerNode = node;
-            for (std::size_t dual = 0; dual < dualCount; ++dual)
-                cornerNode[dualTangents[dual]] += static_cast<int>((corner >> dual) & 1u);
-            total += openFaceState_->amplitude(gridLayout.levelNumber(), cornerNode,
-                                               QtyCentering::primal);
-        }
-        return total / static_cast<double>(count);
+        return openFaceState_->amplitude(gridLayout.levelNumber(),
+                                         gridLayout.localToAMR(index).toArray(),
+                                         GridLayoutT::centering(Bc.physicalQuantity()));
     }
 
 

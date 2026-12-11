@@ -14,6 +14,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace PHARE::core;
@@ -42,15 +45,11 @@ PopulationFit referenceFit(double const normalVelocity = 0.)
 }
 
 
-FaceNodeInput referenceInput(std::vector<PopulationFit> const& populations, int const outward,
+FaceNodeInput referenceInput(std::vector<PopulationFit> const& populations, Side const side,
                              double const Pe = 1., double const Bt2 = 2., double const Bn2 = 0.)
 {
-    return {.populations = populations,
-            .Bt2         = Bt2,
-            .Bn2         = Bn2,
-            .Pe          = Pe,
-            .outward     = outward,
-            .normal      = 0};
+    return {
+        .populations = populations, .Bt2 = Bt2, .Bn2 = Bn2, .Pe = Pe, .side = side, .normal = 0};
 }
 
 
@@ -68,7 +67,7 @@ OpenFaceOptions options(double const stiffness, double const totalPressureRef = 
 TEST(OpenFaceGhostState, NoStiffnessGivesNoWaveAndTheGhostIsTheFit)
 {
     std::vector<PopulationFit> const populations{referenceFit()};
-    auto const ghost = ghostState(referenceInput(populations, +1), options(0.));
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(0.));
 
     EXPECT_EQ(ghost.a, 0.);
     ASSERT_EQ(ghost.populations.size(), 1u);
@@ -82,7 +81,7 @@ TEST(OpenFaceGhostState, NoStiffnessGivesNoWaveAndTheGhostIsTheFit)
 TEST(OpenFaceGhostState, StressBelowTheReferenceScalesDensityAndPressure)
 {
     std::vector<PopulationFit> const populations{referenceFit()};
-    auto const ghost = ghostState(referenceInput(populations, +1), options(1.));
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(1.));
 
     double const a = 0.1; // 1 * (3.6 - 3) / (1 * 6)
     EXPECT_NEAR(ghost.a, a, tolerance);
@@ -99,7 +98,7 @@ TEST(OpenFaceGhostState, StressBelowTheReferenceScalesDensityAndPressure)
 TEST(OpenFaceGhostState, VelocityIsShiftedTowardTheBoxOnAnUpperFace)
 {
     std::vector<PopulationFit> const populations{referenceFit()};
-    auto const ghost = ghostState(referenceInput(populations, +1), options(1.));
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(1.));
 
     auto const& U = ghost.populations[0].U;
     EXPECT_NEAR(U[0], -0.1 * std::sqrt(6.), tolerance); // 0 - outward cf a: toward smaller x
@@ -111,7 +110,7 @@ TEST(OpenFaceGhostState, VelocityIsShiftedTowardTheBoxOnAnUpperFace)
 TEST(OpenFaceGhostState, VelocityIsShiftedTowardTheBoxOnALowerFace)
 {
     std::vector<PopulationFit> const populations{referenceFit()};
-    auto const ghost = ghostState(referenceInput(populations, -1), options(1.));
+    auto const ghost = ghostState(referenceInput(populations, Side::Lower), options(1.));
 
     auto const& U = ghost.populations[0].U;
     EXPECT_NEAR(U[0], +0.1 * std::sqrt(6.), tolerance); // toward larger x
@@ -123,7 +122,7 @@ TEST(OpenFaceGhostState, VelocityIsShiftedTowardTheBoxOnALowerFace)
 TEST(OpenFaceGhostState, StressAboveTheReferenceTakesDensityAway)
 {
     std::vector<PopulationFit> const populations{referenceFit()};
-    auto const ghost = ghostState(referenceInput(populations, +1), options(0.5, 2.7));
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(0.5, 2.7));
 
     double const a = -0.025; // 0.5 * (2.7 - 3) / 6
     EXPECT_NEAR(ghost.a, a, tolerance);
@@ -136,7 +135,8 @@ TEST(OpenFaceGhostState, TheNormalMagneticPressureIsPartOfTheReference)
 {
     std::vector<PopulationFit> const populations{referenceFit()};
     // Bn2 / 2 = 0.3 is taken off the reference: 3.6 - 0.3 - 3 = 0.3, a = 0.3 / 6
-    auto const ghost = ghostState(referenceInput(populations, +1, 1., 2., 0.6), options(1.));
+    auto const ghost
+        = ghostState(referenceInput(populations, Side::Upper, 1., 2., 0.6), options(1.));
 
     EXPECT_NEAR(ghost.a, 0.05, tolerance);
 }
@@ -145,7 +145,7 @@ TEST(OpenFaceGhostState, TheNormalMagneticPressureIsPartOfTheReference)
 TEST(OpenFaceGhostState, NothingComesInWhenTheOutflowIsSuperFast)
 {
     std::vector<PopulationFit> const populations{referenceFit(3.)}; // Mn = 3 / sqrt(6) > 1
-    auto const ghost = ghostState(referenceInput(populations, +1), options(1.));
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(1.));
 
     EXPECT_EQ(ghost.a, 0.);
     EXPECT_EQ(ghost.populations[0].n, 1.);
@@ -157,7 +157,7 @@ TEST(OpenFaceGhostState, TheAmplitudeIsReducedByTheMachNumber)
 {
     // outflow u_n = 1 on an upper face: Mn^2 = 1 / 6, the wave is (1 - 1/6) of the Mn = 0 one
     std::vector<PopulationFit> const populations{referenceFit(1.)};
-    auto const ghost = ghostState(referenceInput(populations, +1), options(1.));
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(1.));
 
     EXPECT_NEAR(ghost.a, 0.1 * 5. / 6., tolerance);
 }
@@ -167,13 +167,16 @@ TEST(OpenFaceGhostState, TheAmplitudeIsClampedInBothDirections)
 {
     std::vector<PopulationFit> const populations{referenceFit()};
 
-    auto const tooHigh = ghostState(referenceInput(populations, +1), options(10.)); // raw a = 1
+    auto const tooHigh
+        = ghostState(referenceInput(populations, Side::Upper), options(10.)); // raw a = 1
     EXPECT_EQ(tooHigh.a, 0.2);
 
-    auto const tooLow = ghostState(referenceInput(populations, +1), options(10., 2.4)); // raw -1
+    auto const tooLow
+        = ghostState(referenceInput(populations, Side::Upper), options(10., 2.4)); // raw -1
     EXPECT_EQ(tooLow.a, -0.2);
 
-    auto const tighter = ghostState(referenceInput(populations, +1), options(10., 3.6, 0.05));
+    auto const tighter
+        = ghostState(referenceInput(populations, Side::Upper), options(10., 3.6, 0.05));
     EXPECT_EQ(tighter.a, 0.05);
 }
 
@@ -182,7 +185,7 @@ TEST(OpenFaceGhostState, AnUnusablePopulationHasAnEmptyGhostAndTheOtherOneIsFine
 {
     std::vector<PopulationFit> const populations{{maxwellian(0., {0., 0., 0.}, 1.), 1.},
                                                  referenceFit()};
-    auto const ghost = ghostState(referenceInput(populations, +1), options(1.));
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(1.));
 
     ASSERT_EQ(ghost.populations.size(), 2u);
     EXPECT_EQ(ghost.populations[0].n, 0.);
@@ -196,7 +199,7 @@ TEST(OpenFaceGhostState, AnUnusablePopulationHasAnEmptyGhostAndTheOtherOneIsFine
 TEST(OpenFaceGhostState, NoUsablePopulationGivesNoWave)
 {
     std::vector<PopulationFit> const populations{{maxwellian(0., {0., 0., 0.}, 1.), 1.}};
-    auto const ghost = ghostState(referenceInput(populations, +1), options(1.));
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(1.));
 
     EXPECT_EQ(ghost.a, 0.);
     ASSERT_EQ(ghost.populations.size(), 1u);
@@ -212,7 +215,8 @@ TEST(OpenFaceGhostState, TwoPopulationsShareOneAmplitude)
     // a = 3 * (2.8 - 0.2 - 2.5) / (2 * 3) = 0.05
     std::vector<PopulationFit> const populations{{maxwellian(1., {0., 0., 0.}, 1.), 1.},
                                                  {maxwellian(0.25, {0., 0.1, 0.}, 0.125), 4.}};
-    auto const ghost = ghostState(referenceInput(populations, +1, 0.5, 1., 0.4), options(3., 2.8));
+    auto const ghost
+        = ghostState(referenceInput(populations, Side::Upper, 0.5, 1., 0.4), options(3., 2.8));
 
     double const a = 0.05;
     EXPECT_NEAR(ghost.a, a, tolerance);
@@ -232,10 +236,193 @@ TEST(OpenFaceGhostState, TheRelativeDriftOfThePopulationsAddsToTheNormalPressure
     // a = 3 * (2.75 - 2.5) / (2 * 3.75) = 0.1
     std::vector<PopulationFit> const populations{{maxwellian(1., {0.5, 0., 0.}, 1.), 1.},
                                                  {maxwellian(1., {-0.5, 0., 0.}, 1.), 1.}};
-    auto const ghost = ghostState(referenceInput(populations, +1, 0., 0., 0.), options(3., 2.75));
+    auto const ghost
+        = ghostState(referenceInput(populations, Side::Upper, 0., 0., 0.), options(3., 2.75));
 
     EXPECT_NEAR(ghost.a, 0.1, tolerance);
     EXPECT_NEAR(ghost.cf, std::sqrt(3.75), tolerance);
+}
+
+
+TEST(OpenFaceGhostState, AColdPopulationKeepsItsDensityAndEntersTheBulk)
+{
+    // cold: m = 1, n = 1, P = 0; warm: the reference. rho = 2, Pinn = 0 + 1, Pi = 1 + 1 + 1 = 3,
+    // cf^2 = (3 + 1 + 2) / 2 = 3, a = 1 * (3.6 - 3) / (2 * 3) = 0.1. Dropping the cold one, as
+    // before, gave rho = 1, cf^2 = 6 and an empty ghost for it
+    std::vector<PopulationFit> const populations{{maxwellian(1., {0., 0.4, 0.}, 0.), 1.},
+                                                 referenceFit()};
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(1.));
+
+    EXPECT_NEAR(ghost.cf, std::sqrt(3.), tolerance);
+    EXPECT_NEAR(ghost.a, 0.1, tolerance);
+    auto const& cold = ghost.populations[0];
+    EXPECT_NEAR(cold.n, 1.1, tolerance);
+    EXPECT_NEAR(cold.U[0], -0.1 * std::sqrt(3.), tolerance);
+    EXPECT_EQ(cold.U[1], 0.4);
+    EXPECT_EQ(cold.P, (std::array<double, 6>{})); // it stays cold
+}
+
+
+TEST(OpenFaceGhostState, AnInflowDoesNotReduceTheAmplitude)
+{
+    // the plasma flows into the box at u_n = 1: Mn = max(0, outward u_n / cf) = 0, the wave comes
+    // in whole (a = 0.1 as at rest; only a fast outflow keeps it out)
+    std::vector<PopulationFit> const intoAnUpperFace{referenceFit(-1.)};
+    std::vector<PopulationFit> const intoALowerFace{referenceFit(+1.)};
+
+    EXPECT_NEAR(ghostState(referenceInput(intoAnUpperFace, Side::Upper), options(1.)).a, 0.1,
+                tolerance);
+    EXPECT_NEAR(ghostState(referenceInput(intoALowerFace, Side::Lower), options(1.)).a, 0.1,
+                tolerance);
+}
+
+
+TEST(OpenFaceGhostState, NoStiffnessIsTheMirrorWhateverTheOtherInputs)
+{
+    // 0 times a normal stress that is not finite is not 0: a = 0 comes before the formula
+    double const notFinite = std::numeric_limits<double>::quiet_NaN();
+    std::vector<PopulationFit> const populations{referenceFit()};
+    auto const Bn2NotFinite = referenceInput(populations, Side::Upper, 1., 2., notFinite);
+    auto const PeNotFinite  = referenceInput(populations, Side::Upper, notFinite);
+
+    for (auto const& input : {Bn2NotFinite, PeNotFinite})
+    {
+        auto const ghost = ghostState(input, options(0.));
+        EXPECT_EQ(ghost.a, 0.);
+        EXPECT_EQ(ghost.populations[0].n, 1.);
+        EXPECT_EQ(ghost.populations[0].U, populations[0].moments.U);
+    }
+}
+
+
+TEST(OpenFaceGhostState, TheNormalCanBeAnyAxis)
+{
+    // a y face (normal 1), P / m = 1 along x and z, 2 along y: Pinn = 2, Pi = 2 + 1 + 1 = 4,
+    // cf^2 = (3 * 2 + 1 + 2) / 1 = 9, a = (4.9 - 4) / 9 = 0.1; U_y - outward cf a = -0.3
+    Moments moments            = maxwellian(1., {0.3, 0., -0.2}, 1.);
+    moments.P[pairIndex(1, 1)] = 2.;
+    std::vector<PopulationFit> const populations{{moments, 1.}};
+    FaceNodeInput const yFace{.populations = populations,
+                              .Bt2         = 2.,
+                              .Bn2         = 0.,
+                              .Pe          = 1.,
+                              .side        = Side::Upper,
+                              .normal      = 1};
+    auto const ghost = ghostState(yFace, options(1., 4.9));
+
+    EXPECT_NEAR(ghost.cf, 3., tolerance);
+    EXPECT_NEAR(ghost.a, 0.1, tolerance);
+    EXPECT_NEAR(ghost.populations[0].U[1], -0.3, tolerance);
+    EXPECT_EQ(ghost.populations[0].U[0], 0.3);
+    EXPECT_NEAR(ghost.populations[0].P[pairIndex(1, 1)], 2.2, tolerance);
+}
+
+
+TEST(OpenFaceGhostState, AnOffDiagonalPressureIsScaledAndLeavesTheAmplitude)
+{
+    // P_xy = 0.3, a correlation of 0.3 (drawable as it is): a = 0.1 as for the reference, which
+    // reads P_xx only, and P_xy is scaled by 1 + a like the rest of P
+    auto fit                       = referenceFit();
+    fit.moments.P[pairIndex(0, 1)] = 0.3;
+    std::vector<PopulationFit> const populations{fit};
+    auto const ghost = ghostState(referenceInput(populations, Side::Upper), options(1.));
+
+    EXPECT_NEAR(ghost.a, 0.1, tolerance);
+    EXPECT_NEAR(ghost.populations[0].P[pairIndex(0, 1)], 1.1 * 0.3, tolerance);
+}
+
+
+// ------------------------------------------------------------------------- drawableState
+
+TEST(OpenFaceDrawableState, AThinOrBrokenPopulationHasNone)
+{
+    double const notFinite = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(drawableState(maxwellian(0.5 * openFaceDensityMin, {0., 0., 0.}, 1.)));
+    EXPECT_FALSE(drawableState(maxwellian(notFinite, {0., 0., 0.}, 1.)));
+    EXPECT_FALSE(drawableState(maxwellian(1., {notFinite, 0., 0.}, 1.)));
+    EXPECT_FALSE(drawableState(maxwellian(1., {0., 0., 0.}, notFinite)));
+}
+
+
+TEST(OpenFaceDrawableState, AColdPopulationIsKeptAsItIs)
+{
+    auto const cold  = maxwellian(2., {0.5, -0.25, 0.}, 0.);
+    auto const state = drawableState(cold);
+
+    ASSERT_TRUE(state);
+    EXPECT_EQ(state->n, cold.n);
+    EXPECT_EQ(state->U, cold.U);
+    EXPECT_EQ(state->P, cold.P);
+}
+
+
+TEST(OpenFaceDrawableState, ASingularCorrelationIsShrunkUntilItCanBeDrawn)
+{
+    // v_x = v_y for every particle (two particles, say): correlation 1, the Daughton test refuses
+    auto singular               = maxwellian(1., {0.2, 0.1, 0.}, 1.);
+    singular.P[pairIndex(0, 1)] = 1.;
+    ASSERT_FALSE(daughton::usable(singular, openFaceDensityMin));
+
+    auto const state = drawableState(singular);
+
+    ASSERT_TRUE(state);
+    EXPECT_TRUE(daughton::usable(*state, openFaceDensityMin));
+    EXPECT_EQ(state->n, singular.n);
+    EXPECT_EQ(state->U, singular.U);
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        EXPECT_EQ(state->P[pairIndex(axis, axis)], 1.);
+    EXPECT_GT(state->P[pairIndex(0, 1)], 0.5); // shrunk, not dropped
+    EXPECT_LT(state->P[pairIndex(0, 1)], 1.);
+}
+
+
+TEST(OpenFaceDrawableState, ANegativeVarianceIsRoundingAndHasNoCorrelation)
+{
+    auto rounded               = maxwellian(1., {0., 0., 0.}, 1.);
+    rounded.P[pairIndex(0, 0)] = -1e-17;
+    rounded.P[pairIndex(0, 1)] = 1e-9;
+
+    auto const state = drawableState(rounded);
+
+    ASSERT_TRUE(state);
+    EXPECT_EQ(state->P[pairIndex(0, 0)], 0.);
+    EXPECT_EQ(state->P[pairIndex(0, 1)], 0.);
+    EXPECT_EQ(state->P[pairIndex(1, 1)], 1.);
+}
+
+
+// ------------------------------------------------------------------------- ghostVelocity
+
+TEST(OpenFaceGhostVelocity, AColdStateGivesItsBulkVelocityExactly)
+{
+    auto const cold = *drawableState(maxwellian(2., {0.5, -0.25, 0.125}, 0.));
+    for (std::size_t normal = 0; normal < 3; ++normal)
+        EXPECT_EQ(cold.U, ghostVelocity(cold, normal, {1.3, -0.7, 2.1}));
+}
+
+
+TEST(OpenFaceGhostVelocity, IsTheConditionalDrawOfTheDaughtonCondition)
+{
+    // a full covariance (correlations xy 0.3, xz -0.17, yz 0.12): v = U + L z with the normal first
+    // is the Maxwellian conditioned along the normal, then the first tangent
+    auto correlated               = maxwellian(2., {0.5, -0.25, 0.125}, 1.);
+    correlated.P[pairIndex(0, 0)] = 2.;
+    correlated.P[pairIndex(1, 1)] = 0.5;
+    correlated.P[pairIndex(2, 2)] = 1.5;
+    correlated.P[pairIndex(0, 1)] = 0.3;
+    correlated.P[pairIndex(0, 2)] = -0.3;
+    correlated.P[pairIndex(1, 2)] = 0.1;
+    ASSERT_TRUE(daughton::usable(correlated, openFaceDensityMin));
+
+    std::array<double, 3> const z{1.3, -0.7, 2.1};
+    for (std::size_t normal = 0; normal < 3; ++normal)
+    {
+        auto const expected = daughton::maxwellianVelocity(correlated, normal, z[0], z[1], z[2]);
+        auto const drawn    = ghostVelocity(correlated, normal, z);
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            EXPECT_NEAR(expected[axis], drawn[axis], tolerance)
+                << "normal " << normal << ", axis " << axis;
+    }
 }
 
 
@@ -307,13 +494,18 @@ TEST(OpenFaceState, AUniformStateIsReturnedAsItIs)
 }
 
 
+// a face of normal x in 2D: the centering of a quantity along y (its x entry is ignored)
+constexpr std::array<QtyCentering, 2> primalAlongY{QtyCentering::dual, QtyCentering::primal};
+constexpr std::array<QtyCentering, 2> dualAlongY{QtyCentering::primal, QtyCentering::dual};
+
+
 TEST(OpenFaceState, TheAmplitudeIsTheNodeValueWhenPrimalAlongTheFace)
 {
     auto const face = faceWithThreeNodes();
 
-    EXPECT_NEAR(face.amplitude(0, {0, 3}, QtyCentering::primal), 0.1, tolerance);
-    EXPECT_NEAR(face.amplitude(0, {0, 4}, QtyCentering::primal), 0.2, tolerance);
-    EXPECT_NEAR(face.amplitude(0, {9, 5}, QtyCentering::primal), -0.1, tolerance);
+    EXPECT_NEAR(face.amplitude(0, {0, 3}, primalAlongY), 0.1, tolerance);
+    EXPECT_NEAR(face.amplitude(0, {0, 4}, primalAlongY), 0.2, tolerance);
+    EXPECT_NEAR(face.amplitude(0, {9, 5}, primalAlongY), -0.1, tolerance);
 }
 
 
@@ -321,19 +513,61 @@ TEST(OpenFaceState, TheAmplitudeIsTheMeanOfTheTwoNodesWhenDualAlongTheFace)
 {
     auto const face = faceWithThreeNodes();
 
-    EXPECT_NEAR(face.amplitude(0, {0, 3}, QtyCentering::dual), 0.15, tolerance);  // nodes 3, 4
-    EXPECT_NEAR(face.amplitude(0, {-2, 4}, QtyCentering::dual), 0.05, tolerance); // nodes 4, 5
+    EXPECT_NEAR(face.amplitude(0, {0, 3}, dualAlongY), 0.15, tolerance);  // nodes 3, 4
+    EXPECT_NEAR(face.amplitude(0, {-2, 4}, dualAlongY), 0.05, tolerance); // nodes 4, 5
 }
 
 
-TEST(OpenFaceState, AnUnknownNodeHasNoAmplitudeAndAnEmptyGhost)
+TEST(OpenFaceState, InThreeDimensionsTheAmplitudeIsAveragedAlongTheDualTangentsOnly)
+{
+    // a face of normal x, a(j, k) = 0.01 j + 0.1 k^2 on the nodes j = 2, 3 and k = 3, 4
+    OpenFaceState<3> face{options(1.), 0};
+    auto const amplitudeOf = [](int const j, int const k) { return 0.01 * j + 0.1 * k * k; };
+    for (int j = 2; j <= 3; ++j)
+        for (int k = 3; k <= 4; ++k)
+        {
+            FaceNodeGhost ghost;
+            ghost.a = amplitudeOf(j, k);
+            face.set(0, {0, j, k}, ghost);
+        }
+
+    using enum QtyCentering;
+    std::array<int, 3> const position{7, 2, 3}; // the index along the normal is ignored
+    EXPECT_NEAR(face.amplitude(0, position, {primal, primal, primal}), amplitudeOf(2, 3),
+                tolerance);
+    // By on an x face: primal along y, dual along z: the mean of 2 nodes along z, not of 4
+    EXPECT_NEAR(face.amplitude(0, position, {dual, primal, dual}),
+                0.5 * (amplitudeOf(2, 3) + amplitudeOf(2, 4)), tolerance);
+    // Bz: dual along y, primal along z
+    EXPECT_NEAR(face.amplitude(0, position, {dual, dual, primal}),
+                0.5 * (amplitudeOf(2, 3) + amplitudeOf(3, 3)), tolerance);
+    // dual along both tangents: the 4 nodes
+    EXPECT_NEAR(
+        face.amplitude(0, position, {primal, dual, dual}),
+        0.25 * (amplitudeOf(2, 3) + amplitudeOf(2, 4) + amplitudeOf(3, 3) + amplitudeOf(3, 4)),
+        tolerance);
+}
+
+
+TEST(OpenFaceState, AnUnknownNodeHasNoAmplitudeButACellReadingItThrows)
 {
     auto const face = faceWithThreeNodes();
 
-    EXPECT_EQ(face.amplitude(0, {0, 10}, QtyCentering::primal), 0.);
-    EXPECT_EQ(face.amplitude(0, {0, 10}, QtyCentering::dual), 0.);
-    EXPECT_EQ(face.cellGhost(0, {0, 10}, 0).n, 0.);
-    EXPECT_EQ(face.cellGhost(1, {0, 3}, 0).n, 0.); // known on level 0 only
+    // the amplitude: 0 on purpose (B is then the plain mirror)
+    EXPECT_EQ(face.amplitude(0, {0, 10}, primalAlongY), 0.);
+    EXPECT_EQ(face.amplitude(0, {0, 10}, dualAlongY), 0.);
+    // a cell: a node never set would inject a half-empty cell silently
+    EXPECT_THROW((void)face.cellGhost(0, {0, 5}, 0), std::runtime_error); // node 6 is not set
+    EXPECT_THROW((void)face.cellGhost(0, {0, 10}, 0), std::runtime_error);
+    try
+    {
+        (void)face.cellGhost(1, {0, 3}, 0); // known on level 0 only
+        ADD_FAILURE() << "a cell of level 1 must throw";
+    }
+    catch (std::runtime_error const& error)
+    {
+        EXPECT_NE(std::string{error.what()}.find("level 1"), std::string::npos) << error.what();
+    }
     EXPECT_EQ(face.cellGhost(0, {0, 3}, 1).n, 0.); // this face has one population only
 }
 
@@ -345,9 +579,9 @@ TEST(OpenFaceState, ClearForgetsOnlyThatLevel)
 
     face.clear(0);
 
-    EXPECT_EQ(face.amplitude(0, {0, 4}, QtyCentering::primal), 0.);
-    EXPECT_EQ(face.cellGhost(0, {0, 3}, 0).n, 0.);
-    EXPECT_NEAR(face.amplitude(1, {0, 6}, QtyCentering::primal), 0.3, tolerance);
+    EXPECT_EQ(face.amplitude(0, {0, 4}, primalAlongY), 0.);
+    EXPECT_THROW((void)face.cellGhost(0, {0, 3}, 0), std::runtime_error);
+    EXPECT_NEAR(face.amplitude(1, {0, 6}, primalAlongY), 0.3, tolerance);
 }
 
 
@@ -356,7 +590,8 @@ TEST(OpenFaceState, WorksInOneDimension)
     OpenFaceState<1> face{options(1.), 0};
     face.set(0, {0}, ghostOf(0.1, 2., 0., 1.));
 
-    EXPECT_NEAR(face.amplitude(0, {5}, QtyCentering::dual), 0.1, tolerance);
+    // the only entry of the centering is the normal one: ignored, the node itself
+    EXPECT_NEAR(face.amplitude(0, {5}, {QtyCentering::dual}), 0.1, tolerance);
     EXPECT_NEAR(face.cellGhost(0, {-1}, 0).n, 2., tolerance);
 }
 

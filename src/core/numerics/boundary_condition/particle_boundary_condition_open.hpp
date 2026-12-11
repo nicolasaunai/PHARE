@@ -356,16 +356,16 @@ private:
 
     // ---------------------------------------------------------------- the draws
 
-    //! calls @p fn(ghostCell, ghostState) for each ghost cell this patch draws, if its ghost state
-    //! can be drawn from (a population absent at the face, or a singular covariance: nothing)
+    //! calls @p fn(ghostCell, ghostState) for each ghost cell this patch draws where the
+    //! population is present (drawableState: a thin one is not drawn, a cold one is, as a beam)
     template<typename Fn>
     void forEachDrawableCell_(Face const& face, Fn&& fn) const
     {
         for_each_point(face.reservoirCells, [&](auto const& point) {
             Point const ghostCell = point.toArray();
-            auto const ghost      = state_->cellGhost(face.level, ghostCell, populationIndex_);
-            if (daughton::usable(ghost, openFaceDensityMin))
-                fn(ghostCell, ghost);
+            if (auto const ghost
+                = drawableState(state_->cellGhost(face.level, ghostCell, populationIndex_)))
+                fn(ghostCell, *ghost);
         });
     }
 
@@ -379,8 +379,10 @@ private:
         double const weight = ghost.n / nbrParticlesPerCell_;
         for (std::uint32_t i = 0; i < nbrParticlesPerCell_; ++i)
         {
-            double const zn = gauss(generator), z1 = gauss(generator), z2 = gauss(generator);
-            auto const velocity = daughton::maxwellianVelocity(ghost, face.normal, zn, z1, z2);
+            // a braced list is evaluated in order: the normal draw first, the same draws as before
+            std::array<double, 3> const standardNormals{gauss(generator), gauss(generator),
+                                                        gauss(generator)};
+            auto const velocity = ghostVelocity(ghost, face.normal, standardNormals);
             auto const delta
                 = for_N_make_array<dimension>([&](auto) { return uniformInCell(generator); });
             into.push_back(particle_type{weight, ghostCell, delta, velocity});

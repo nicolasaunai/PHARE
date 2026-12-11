@@ -16,14 +16,13 @@ Faces:
        E_z = -V_in B_0: the drive. B_t is free: the fast wave going out leaves through it.
     x  open (IMPL_SPEC_v1): stiffness, and total_pressure = the lobe total pressure K. The face
        subtracts B_n^2 / 2 itself, so one number serves the lobes and the exhaust.
-       --x-faces mirror gives today's open face (nothing comes in) for comparison.
+       --stiffness 0 gives the neutral open face (the ghost state is the fit, no wave).
 
 Missing, on purpose:
     - the time ramp of the drive (task T13). Without it E_z jumps at t = 0 on the y faces and a
-      fast front runs to the sheet: start with a small --vin, or wait for T13 (--ramp is passed
-      to the faces as "ramp_time" once T13 defines that key);
-    - refinement (tasks T15-T17);
-    - the open x face itself until tasks T2-T12 are merged: use --x-faces mirror meanwhile.
+      fast front runs to the sheet: start with a small --vin. --ramp is refused until T13 defines
+      the key on the Python side;
+    - refinement (AMR tasks).
 
 Diagnostics (report.txt, timeseries.npz), from the dumps:
     reconnection rate      E_z at the X point (mean over a few nodes), in units of V_A B_0 = 1
@@ -33,7 +32,7 @@ Diagnostics (report.txt, timeseries.npz), from the dumps:
     outflow                largest |V_x| on the mid-plane, and V_x on the mid-plane at the x faces
 
 Usage:
-    mpirun -n 4 python3 harris_open.py --x-faces mirror --final-time 20
+    mpirun -n 4 python3 harris_open.py --stiffness 0 --final-time 20
     python3 harris_open.py --analyse-only
 """
 
@@ -56,7 +55,6 @@ def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--vin", type=float, default=0.2, help="driven inflow speed, in V_A")
     parser.add_argument("--ramp", type=float, default=0.0, help="ramp time of the drive (needs T13)")
-    parser.add_argument("--x-faces", default="open", choices=("open", "mirror"))
     parser.add_argument("--stiffness", type=float, default=0.5)
     parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers on the x faces")
     parser.add_argument("--background", type=float, default=0.4, help="lobe density n_b")
@@ -118,8 +116,7 @@ class Sheet:
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    stiff = f"_r{args.stiffness:g}" if args.x_faces == "open" else ""
-    return WORKTREE / "build" / "runs" / "harris" / f"vin{args.vin:g}_{args.x_faces}{stiff}{args.tag}"
+    return WORKTREE / "build" / "runs" / "harris" / f"vin{args.vin:g}_r{args.stiffness:g}{args.tag}"
 
 
 def boundaries(args, sheet):
@@ -135,15 +132,13 @@ def boundaries(args, sheet):
             "fixed_E": True,
         }
         if args.ramp > 0:
-            entry["ramp_time"] = args.ramp  # key to be confirmed by task T13
+            raise ValueError("--ramp needs task T13 (the drive ramp of the driven face)")
         return entry
 
     def open_face():
-        entry = {"type": "open"}
-        if args.x_faces == "open":
-            entry["stiffness"] = args.stiffness
-            if args.stiffness > 0:
-                entry["total_pressure"] = args.total_pressure
+        entry = {"type": "open", "stiffness": args.stiffness}
+        if args.stiffness > 0:
+            entry["total_pressure"] = args.total_pressure
         if args.layer_nu > 0:
             entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
         return entry
@@ -257,7 +252,7 @@ def analyse(args, out):
     # d(mass)/dt + net outflow = 0 if the faces count what they let through
     mass_rate = np.gradient(series["mass"], t)
     lines = [
-        f"[{out.name}]  drive V_in = {args.vin:g} (E_z = {-args.vin * B0:+g}), x faces {args.x_faces}",
+        f"[{out.name}]  drive V_in = {args.vin:g} (E_z = {-args.vin * B0:+g}), x faces open, stiffness {args.stiffness:g}",
         "     t    rate    E_z: xlower  xupper  ylower  yupper | V_x out: xlower  xupper   max  | mass  dM/dt + out",
     ]
     for k in range(0, t.size, max(1, t.size // 20)):

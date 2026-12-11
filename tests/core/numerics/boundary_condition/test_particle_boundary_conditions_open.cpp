@@ -529,11 +529,11 @@ TEST_F(OpenFace2D, onePatchAlongTheFaceGivesWhatTwoPatchesGive)
 
 // ---------------------------------------------------------------- floors and T12
 
-TEST_F(OpenFace2D, aGhostStateThatCannotBeDrawnFromDrawsAndDepositsNothing)
+TEST_F(OpenFace2D, aGhostStateWithNoPopulationDrawsAndDepositsNothing)
 {
-    // density below the floor, or a cold (singular) covariance: daughton::usable refuses both
+    // density below the floor, or not finite: drawableState gives nothing
     for (auto const& ghost : {maxwellianGhost(0.1 * openFaceDensityMin, {0.5, 0., 0.}, vth),
-                              maxwellianGhost(density, {0.5, 0., 0.}, {0., 0., 0.})})
+                              maxwellianGhost(std::nan(""), {0.5, 0., 0.}, vth)})
     {
         auto open = make(ghost);
         Arrays arrays{particleBox};
@@ -546,6 +546,31 @@ TEST_F(OpenFace2D, aGhostStateThatCannotBeDrawnFromDrawsAndDepositsNothing)
         EXPECT_EQ(0., totalOf(moments.rho));
         EXPECT_FALSE(open.depthWarningIssued());
     }
+}
+
+TEST_F(OpenFace2D, aColdPopulationIsDrawnAsABeamAtItsBulkVelocity)
+{
+    // P = 0 (vth = 0): every particle has v = U exactly. The values are exact in binary, so the
+    // cell's mean of its two face nodes is exactly the node state. The beam moves 0.05 cell along
+    // x per step: about 5 entrants per row
+    std::array<double, 3> const U{0.5, -0.25, 0.125};
+    auto open = make(maxwellianGhost(density, U, {0., 0., 0.}));
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+    for (auto const stage :
+         {Stage::StepStart, Stage::PredictedMoments, Stage::Refill, Stage::Moments, Stage::Leavers})
+        apply(open, stage, arrays, moments, 0.5);
+
+    ASSERT_GT(arrays.domain.size(), 0u);
+    for (auto const& entrant : arrays.domain)
+    {
+        EXPECT_EQ(U, entrant.v);
+    }
+    for (auto const& stray : arrays.patchGhost)
+    {
+        EXPECT_EQ(U, stray.v);
+    }
+    EXPECT_GT(totalOf(moments.rho), 0.);
 }
 
 TEST_F(OpenFace2D, aStateTooHotForTheReservoirDepthIsWarnedOnce)

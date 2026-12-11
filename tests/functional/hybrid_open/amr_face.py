@@ -17,7 +17,7 @@ near x-upper:
                        box gets: level 1 next to the face, never in contact, never regridded
     --refine none      no level 1 (control)
 
-    --upper mirror     today's "open" face (mirror fields, particles leave)
+    --upper open       the open face, stiffness 0 (ghost state = fit, mirror-like fields)
     --upper s1         prescribed-hybrid-face, both flags False (mirror fields, known wind drawn)
     --upper periodic   no face at all (control: Ewan says this one runs)
 
@@ -29,7 +29,7 @@ The first and last dumps list the level-1 patches and whether they touch x-upper
 reads them again without running).
 
 Usage:
-    mpirun -n 2 python3 amr_face.py --refine tagging --upper mirror
+    mpirun -n 2 python3 amr_face.py --refine tagging --upper open
 """
 
 import argparse
@@ -47,8 +47,8 @@ REFINEMENT_RATIO = 2
 def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--refine", required=True, choices=("tagging", "static", "none"))
-    parser.add_argument("--upper", required=True, choices=("mirror", "s1", "periodic"))
-    parser.add_argument("--lower", default="inflow", choices=("inflow", "mirror"),
+    parser.add_argument("--upper", required=True, choices=("open", "s1", "periodic"))
+    parser.add_argument("--lower", default="inflow", choices=("inflow", "open"),
                         help="x-lower face when x-upper is not periodic")
     parser.add_argument("--velocity", type=float, default=0.5)
     parser.add_argument("--bx", type=float, default=0.0)

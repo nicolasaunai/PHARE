@@ -1,6 +1,7 @@
 #ifndef PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_OPEN_FACE_GHOST_STATE_HPP
 #define PHARE_CORE_NUMERICS_BOUNDARY_CONDITION_OPEN_FACE_GHOST_STATE_HPP
 
+#include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/numerics/boundary_condition/daughton_injection.hpp"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -51,7 +53,7 @@ struct FaceNodeInput
     double Bt2;         //!< square of the tangential magnetic field at the face node
     double Bn2;         //!< square of the normal magnetic field
     double Pe;          //!< electron pressure
-    int outward;        //!< +1 on an upper face, -1 on a lower face
+    Side side;          //!< Upper: the box is below the face along the normal, Lower: above
     std::size_t normal; //!< direction of the face's normal: 0, 1 or 2
 };
 
@@ -66,6 +68,172 @@ struct FaceNodeGhost
 
 namespace open_face_detail
 {
+    //! smallest determinant of the velocity correlation matrix a draw accepts (daughton::usable's)
+    inline constexpr double minCorrelationDeterminant = 1e-6;
+
+    //! the off-diagonal pairs (a, b) of a velocity covariance
+    inline constexpr std::array<std::array<std::size_t, 2>, 3> crossPairs{{{0, 1}, {0, 2}, {1, 2}}};
+
+
+    inline bool isFinite(daughton::Moments const& moments)
+    {
+        auto const finite = [](double const value) { return std::isfinite(value); };
+        return std::isfinite(moments.n) and std::ranges::all_of(moments.U, finite)
+               and std::ranges::all_of(moments.P, finite);
+    }
+
+    //! is there a population to continue outside: finite values, a density above the floor
+    inline bool isPresent(daughton::Moments const& moments)
+    {
+        return isFinite(moments) and moments.n > openFaceDensityMin;
+    }
+
+
+    //! det of the correlation matrix P_ab / sqrt(P_aa P_bb); no correlation with a variance of 0
+    inline double correlationDeterminant(daughton::Moments const& moments)
+    {
+        using daughton::pairIndex;
+        auto const& P = moments.P;
+        std::array<double, crossPairs.size()> correlation{};
+        std::ranges::transform(crossPairs, correlation.begin(), [&](auto const& pair) {
+            auto const [a, b]  = pair;
+            double const scale = std::sqrt(P[pairIndex(a, a)] * P[pairIndex(b, b)]);
+            return scale > 0. ? P[pairIndex(a, b)] / scale : 0.;
+        });
+        auto const [r01, r02, r12] = correlation;
+        return 1. + 2. * r01 * r02 * r12 - r01 * r01 - r02 * r02 - r12 * r12;
+    }
+
+
+    //! P made positive semi-definite where rounding broke it: variances not below 0 and
+    //! |P_ab| <= sqrt(P_aa P_bb), so no correlation with a variance of 0
+    inline daughton::Moments withBoundedCovariance(daughton::Moments moments)
+    {
+        using daughton::pairIndex;
+        auto& P = moments.P;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            P[pairIndex(axis, axis)] = std::max(P[pairIndex(axis, axis)], 0.);
+        for (auto const& [a, b] : crossPairs)
+        {
+            double const bound = std::sqrt(P[pairIndex(a, a)] * P[pairIndex(b, b)]);
+            P[pairIndex(a, b)] = std::clamp(P[pairIndex(a, b)], -bound, bound);
+        }
+        return moments;
+    }
+
+
+    //! the correlations multiplied by @p shrink, the variances kept
+    inline daughton::Moments withCorrelationsShrunk(daughton::Moments moments, double const shrink)
+    {
+        for (auto const& [a, b] : crossPairs)
+            moments.P[daughton::pairIndex(a, b)] *= shrink;
+        return moments;
+    }
+
+
+    /**
+     * @brief The covariance made drawable: bounded, then its correlations shrunk, as little as
+     * possible, until their determinant passes minCorrelationDeterminant.
+     *
+     * Shrinking by s moves the eigenvalues lambda >= -1 of a correlation matrix whose terms are
+     * within +-1 to 1 - s + s lambda >= 1 - 2 s: s = 1/4 always passes (det >= 1/8).
+     */
+    inline daughton::Moments withDrawableCovariance(daughton::Moments const& moments)
+    {
+        auto const bounded = withBoundedCovariance(moments);
+        for (double const shrink : {1., 0.99, 0.9, 0.5, 0.25})
+            if (auto const shrunk = withCorrelationsShrunk(bounded, shrink);
+                correlationDeterminant(shrunk) > minCorrelationDeterminant)
+                return shrunk;
+        return withCorrelationsShrunk(bounded, 0.);
+    }
+
+
+    using Matrix3 = std::array<std::array<double, 3>, 3>;
+
+    /**
+     * @brief The lower triangular L with C = L L^T, for a positive semi-definite C. A pivot of 0
+     * (a variance of 0, or a direction fixed by the ones before) leaves its column empty: nothing
+     * is drawn along it, instead of a division by 0.
+     */
+    inline Matrix3 choleskyFactor(Matrix3 const& C)
+    {
+        Matrix3 L{};
+        for (std::size_t row = 0; row < 3; ++row)
+            for (std::size_t column = 0; column <= row; ++column)
+            {
+                double residual = C[row][column];
+                for (std::size_t earlier = 0; earlier < column; ++earlier)
+                    residual -= L[row][earlier] * L[column][earlier];
+
+                double const pivot = L[column][column];
+                if (row == column)
+                    L[row][column] = std::sqrt(std::max(residual, 0.));
+                else
+                    L[row][column] = pivot > 0. ? residual / pivot : 0.;
+            }
+        return L;
+    }
+} // namespace open_face_detail
+
+
+/**
+ * @brief The state a population is drawn from at an open face, or nothing if no population is
+ * there to continue outside: a value that is not finite, or a density not above
+ * openFaceDensityMin.
+ *
+ * n and U are kept as they are. Only the velocity covariance P / n is regularised, so that it can
+ * be drawn (ghostVelocity): a negative variance (rounding) becomes 0, a correlation beyond +-1 is
+ * bounded, and a nearly singular correlation matrix is shrunk toward none until its determinant
+ * passes daughton::usable's bound. A cold population (P = 0) stays cold: it is drawn as a beam.
+ *
+ * Why: a cold population (a beam) or a thin one (a few particles: a nearly singular covariance)
+ * must keep its density in the ghost state. Dropped, it leaves its half of the face node empty,
+ * the failure an open face is there to avoid. Only the shape of its distribution is approximated.
+ */
+inline std::optional<daughton::Moments> drawableState(daughton::Moments const& moments)
+{
+    using namespace open_face_detail;
+    if (!isPresent(moments))
+        return std::nullopt;
+    return withDrawableCovariance(moments);
+}
+
+
+/**
+ * @brief A velocity drawn from the Gaussian of @p drawable (a drawableState): v = U + L z, with
+ * C = L L^T the velocity covariance P / n ordered normal, normal + 1, normal + 2. That is
+ * daughton::maxwellianVelocity's order: for a covariance with no variance of 0 it gives the same
+ * velocity for the same z (the normal drawn first, the tangents conditioned on it).
+ *
+ * A variance of 0 gives exactly U along its axis: a cold population is drawn as a beam, where
+ * maxwellianVelocity would divide by 0.
+ *
+ * @param standardNormals z: three standard normal numbers, the one along the normal first.
+ */
+inline std::array<double, 3> ghostVelocity(daughton::Moments const& drawable,
+                                           std::size_t const normal,
+                                           std::array<double, 3> const& standardNormals)
+{
+    using daughton::pairIndex;
+    std::array<std::size_t, 3> const axes{normal, (normal + 1) % 3, (normal + 2) % 3};
+
+    open_face_detail::Matrix3 C{};
+    for (std::size_t row = 0; row < 3; ++row)
+        for (std::size_t column = 0; column < 3; ++column)
+            C[row][column] = drawable.P[pairIndex(axes[row], axes[column])] / drawable.n;
+    auto const L = open_face_detail::choleskyFactor(C);
+
+    auto velocity = drawable.U;
+    for (std::size_t row = 0; row < 3; ++row)
+        for (std::size_t column = 0; column <= row; ++column)
+            velocity[axes[row]] += L[row][column] * standardNormals[column];
+    return velocity;
+}
+
+
+namespace open_face_detail
+{
     //! what the populations make together: mass density, bulk velocity, normal ion pressure
     struct Bulk
     {
@@ -75,68 +243,92 @@ namespace open_face_detail
     };
 
 
-    inline bool hasState(PopulationFit const& population)
+    //! a population at the face node: its drawable state if it is there, and its mass
+    struct PopulationState
     {
-        return daughton::usable(population.moments, openFaceDensityMin);
+        std::optional<daughton::Moments> drawable;
+        double mass;
+    };
+
+    inline std::vector<PopulationState> populationStatesOf(std::span<PopulationFit const> fits)
+    {
+        std::vector<PopulationState> states;
+        states.reserve(fits.size());
+        std::ranges::transform(fits, std::back_inserter(states), [](PopulationFit const& fit) {
+            return PopulationState{drawableState(fit.moments), fit.mass};
+        });
+        return states;
     }
 
 
-    //! rho = sum m n ; u = sum m n U / rho ; Pinn = sum m (P_nn + n (U_n - u_n)^2)
-    inline Bulk bulkOf(FaceNodeInput const& input)
+    //! +1 on an upper face, -1 on a lower one: the sign of the normal pointing out of the box
+    inline double outwardSign(Side const side)
+    {
+        return side == Side::Upper ? 1. : -1.;
+    }
+
+
+    //! rho = sum m n ; u = sum m n U / rho ; Pinn = sum m (P_nn + n (U_n - u_n)^2), over the
+    //! populations present at the node
+    inline Bulk bulkOf(std::vector<PopulationState> const& populations, std::size_t const normal)
     {
         auto const sumOver = [&](auto const& term) {
             double total = 0.;
-            for (auto const& population : input.populations)
-                if (hasState(population))
-                    total += term(population);
+            for (auto const& [drawable, mass] : populations)
+                if (drawable)
+                    total += term(*drawable, mass);
             return total;
         };
 
         Bulk bulk;
         bulk.rho = sumOver(
-            [](auto const& population) { return population.mass * population.moments.n; });
+            [](daughton::Moments const& moments, double const mass) { return mass * moments.n; });
         if (!(bulk.rho > 0.))
             return Bulk{};
         for (std::size_t direction = 0; direction < 3; ++direction)
-            bulk.u[direction] = sumOver([&](auto const& population) {
-                                    auto const& [moments, mass] = population;
+            bulk.u[direction] = sumOver([&](daughton::Moments const& moments, double const mass) {
                                     return mass * moments.n * moments.U[direction];
                                 })
                                 / bulk.rho;
-        auto const nn = daughton::pairIndex(input.normal, input.normal);
-        bulk.Pinn     = sumOver([&](auto const& population) {
-            auto const& [moments, mass] = population;
-            double const drift          = moments.U[input.normal] - bulk.u[input.normal];
-            return mass * (moments.P[nn] + moments.n * drift * drift);
+        auto const normalNormal = daughton::pairIndex(normal, normal);
+        bulk.Pinn               = sumOver([&](daughton::Moments const& moments, double const mass) {
+            double const drift = moments.U[normal] - bulk.u[normal];
+            return mass * (moments.P[normalNormal] + moments.n * drift * drift);
         });
         return bulk;
     }
 
 
-    //! amplitude a, before the clamp: stiffness (Pi_ref - Pi) / (rho cf^2), nothing in when
-    //! super-fast
-    inline double rawAmplitude(FaceNodeInput const& input, OpenFaceOptions const& options,
-                               Bulk const& bulk, double const cf2)
+    //! amplitude a, before the clamp: stiffness (Pi_ref - Pi) / (rho cf^2), nothing in when the
+    //! outflow is super-fast
+    inline double unclampedAmplitude(FaceNodeInput const& input, OpenFaceOptions const& options,
+                                     Bulk const& bulk, double const cf2)
     {
+        // the mirror whatever the inputs: 0 times a stress that is not finite is not 0
+        if (options.stiffness == 0.)
+            return 0.;
+
         double const Pi = bulk.Pinn + input.Pe + input.Bt2 / 2;
         double const a  = options.stiffness * (options.totalPressureRef - input.Bn2 / 2 - Pi)
                          / (bulk.rho * cf2);
 
-        double const Mn = input.outward * bulk.u[input.normal] / std::sqrt(cf2);
+        // only an outflow keeps the wave out: into the box (Mn < 0 before the max) it comes in
+        double const Mn
+            = std::max(0., outwardSign(input.side) * bulk.u[input.normal] / std::sqrt(cf2));
         return a * std::max(0., 1. - Mn * Mn);
     }
 
 
-    //! the population's fit with one wave of amplitude a added: n, P scaled, U shifted toward the
-    //! box
-    inline daughton::Moments withWave(daughton::Moments fit, double const a, double const cf,
+    //! the population's state with one wave of amplitude a added: n, P scaled, U shifted toward
+    //! the box
+    inline daughton::Moments withWave(daughton::Moments state, double const a, double const cf,
                                       FaceNodeInput const& input)
     {
-        fit.n *= 1. + a;
-        for (auto& p : fit.P)
-            p *= 1. + a;
-        fit.U[input.normal] -= input.outward * cf * a;
-        return fit;
+        state.n *= 1. + a;
+        for (auto& pressureComponent : state.P)
+            pressureComponent *= 1. + a;
+        state.U[input.normal] -= outwardSign(input.side) * cf * a;
+        return state;
     }
 } // namespace open_face_detail
 
@@ -150,37 +342,38 @@ namespace open_face_detail
  *     Pi    = Pinn + Pe + Bt^2 / 2                       normal stress
  *     cf^2  = (3 Pinn + Pe + Bt^2) / rho                 fast speed (ions: gamma = 3)
  *     a     = r (P_tot,ref - Bn^2 / 2 - Pi) / (rho cf^2)
- *     a    *= max(0, 1 - Mn^2),  Mn = outward u_n / cf    nothing comes in when super-fast
+ *     a    *= max(0, 1 - Mn^2),  Mn = max(0, outward u_n / cf)   only a fast outflow keeps it out
  *     a     = clamp(a, -a_max, +a_max)
  *     n_g = (1 + a) n ;  U_g = U - outward cf a e_n ;  P_g = (1 + a) P     (P / n unchanged)
  *
- * The same a for every population. r = 0 gives a = 0 and a ghost equal to the fit. A population
- * with no usable state (too few particles, singular covariance: daughton::usable) injects
- * nothing: its ghost is empty (n = 0), and it does not enter rho, u, Pinn. If no population has
- * a state, or cf^2 is not positive, a = 0.
+ * The same a for every population. r = 0 gives a = 0, whatever the other inputs, and a ghost
+ * equal to the fit. Each population enters as its drawableState: a cold or thin one keeps its n
+ * and U (only its covariance is regularised); one with no state (too dilute, or a value not
+ * finite) injects nothing: its ghost is empty (n = 0), and it does not enter rho, u, Pinn. If no
+ * population has a state, or cf^2 is not positive, a = 0.
  */
 inline FaceNodeGhost ghostState(FaceNodeInput const& input, OpenFaceOptions const& options)
 {
     using namespace open_face_detail;
 
-    auto const bulk  = bulkOf(input);
+    auto const populations = populationStatesOf(input.populations);
+    auto const bulk        = bulkOf(populations, input.normal);
     double const cf2 = bulk.rho > 0. ? (3. * bulk.Pinn + input.Pe + input.Bt2) / bulk.rho : 0.;
 
     FaceNodeGhost ghost;
     if (cf2 > 0.)
     {
         ghost.cf = std::sqrt(cf2);
-        ghost.a  = std::clamp(rawAmplitude(input, options, bulk, cf2), -options.maxAmplitude,
+        ghost.a  = std::clamp(unclampedAmplitude(input, options, bulk, cf2), -options.maxAmplitude,
                               options.maxAmplitude);
     }
 
-    ghost.populations.reserve(input.populations.size());
-    std::ranges::transform(input.populations, std::back_inserter(ghost.populations),
-                           [&](PopulationFit const& population) {
-                               return hasState(population)
-                                          ? withWave(population.moments, ghost.a, ghost.cf, input)
-                                          : daughton::Moments{};
-                           });
+    ghost.populations.reserve(populations.size());
+    std::ranges::transform(
+        populations, std::back_inserter(ghost.populations), [&](PopulationState const& population) {
+            return population.drawable ? withWave(*population.drawable, ghost.a, ghost.cf, input)
+                                       : daughton::Moments{};
+        });
     return ghost;
 }
 
