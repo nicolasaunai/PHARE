@@ -38,8 +38,8 @@ What is reconstructed
 * **Magnetic field, the two other components.** They live on other faces. They are first
   averaged to the cell centre (in 1D they already sit there), then reconstructed like a cell
   value (:src:`src/core/numerics/reconstructions/reconstructor.hpp#L36-L51`, ``center_reconstruct``).
-* **Current (Hall runs only).** Same treatment as the transverse B
-  (:src:`src/core/numerics/godunov_fluxes/godunov_fluxes.hpp#L116-L130`).
+* **Current.** Not reconstructed: the Hall, resistive and hyper-resistive fields are computed
+  on the cell edges, outside the Riemann solver (:doc:`mhd_riemann_solvers`).
 
 Nothing is projected on characteristic variables: the reconstruction works on the primitive
 variables, one at a time.
@@ -214,13 +214,11 @@ What the figure shows, for this profile only:
 Cost: ghost cells and stages
 ----------------------------
 
-The number of ghost layers a run uses is the stencil width plus one, rounded up to an even
-number: 2 for ``Constant`` and 4 for all the other four reconstructions
-(:src:`src/core/utilities/ghost_width_calculator.hpp#L64-L68`). The extra layer is kept for the
-current computed from B (Ampère's law; the code's own words are in
-:src:`src/core/numerics/godunov_fluxes/godunov_fluxes.hpp#L85-L86`). Ghost cells are exchanged
-between patches and refined levels (:doc:`/numerics/amr`): the four wide-stencil methods exchange
-the same number of layers; they differ in the arithmetic done per face.
+The number of ghost layers a run uses is the stencil width rounded up to an even number: 2 for
+``Constant``, ``Linear`` and ``WENO3``, 4 for ``WENOZ`` and ``MP5``
+(:src:`src/core/utilities/ghost_width_calculator.hpp#L63-L67`). Ghost cells are exchanged
+between patches and refined levels (:doc:`/numerics/amr`): reconstructions with the same width
+exchange the same number of layers; they differ in the arithmetic done per face.
 
 Order of each reconstruction, on a small linear wave
 -----------------------------------------------------

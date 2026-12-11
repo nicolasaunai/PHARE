@@ -94,22 +94,27 @@ struct OhmInfo
     double const nu;
     HyperMode const hyper_mode;
     //! layers of the faces that ask for one (empty: η and ν are the same everywhere)
-    std::vector<DampingLayer> const layers{};
+    std::vector<DampingLayer> const layers;
+    bool const isResistive;      // set from eta and the layers by the constructor, so it cannot
+                                 // contradict them
+    bool const isHyperResistive; // set from nu and the layers, likewise
+
+    OhmInfo(double const resistivity, double const hyperResistivity, HyperMode const hyperMode,
+            std::vector<DampingLayer> dampingLayers = {})
+        : eta{resistivity}
+        , nu{hyperResistivity}
+        , hyper_mode{hyperMode}
+        , layers{std::move(dampingLayers)}
+        , isResistive{resistivity > 0.0
+                      or std::any_of(layers.begin(), layers.end(),
+                                     [](auto const& l) { return l.eta_max > 0.0; })}
+        , isHyperResistive{hyperResistivity > 0.0
+                           or std::any_of(layers.begin(), layers.end(),
+                                          [](auto const& l) { return l.nu_max > 0.0; })}
+    {
+    }
 
     bool hasLayers() const { return !layers.empty(); }
-
-    bool isResistive() const
-    {
-        return eta > 0.0 or std::any_of(layers.begin(), layers.end(), [](auto const& l) {
-                   return l.eta_max > 0.0;
-               });
-    }
-    bool isHyperResistive() const
-    {
-        return nu > 0.0 or std::any_of(layers.begin(), layers.end(), [](auto const& l) {
-                   return l.nu_max > 0.0;
-               });
-    }
 
     //! η and ν at a point (its coordinates), layers included
     template<typename Point_t>
@@ -142,10 +147,33 @@ struct OhmInfo
 };
 
 
-template<typename GridLayout>
-class Ohm : public OhmInfo
+// the MHD non-ideal terms: the resistive ones of OhmInfo, plus Hall, which hybrid always has
+struct NonIdealInfo : public OhmInfo
 {
-    using Super                     = OhmInfo;
+    bool const isHall;
+    bool const isNonIdeal; // at least one term is on, so the non-ideal field must be computed
+
+    NonIdealInfo(OhmInfo const& resistiveTerms, bool const hall)
+        : OhmInfo{resistiveTerms}
+        , isHall{hall}
+        , isNonIdeal{hall or isResistive or isHyperResistive}
+    {
+        // hyper-resistivity is only meaningful alongside the Hall term
+        if (isHyperResistive and not isHall)
+            throw std::runtime_error(
+                "Error - hyper-resistivity (nu > 0) requires the Hall term to be enabled");
+    }
+
+    NonIdealInfo static FROM(initializer::PHAREDict const& dict)
+    {
+        return {OhmInfo::FROM(dict), cppdict::get_value(dict, "hall", false)};
+    }
+};
+
+
+template<typename GridLayout>
+class Ohm : OhmInfo // private: Ohm uses its settings, it is not one
+{
     constexpr static auto dimension = GridLayout::dimension;
     using Scalar                    = GridLayout::Scalar;
 
@@ -153,10 +181,17 @@ class Ohm : public OhmInfo
     //! on the domain nodes, the face node included: 2 cells is enough)
     static constexpr int layerMargin = 2;
 
+public:
+    explicit Ohm(OhmInfo const& info, GridLayout const& layout)
+        : OhmInfo{forPatch(info, layout)}
+        , layout_{layout}
+    {
+    }
+
     /** @brief @p info with only the layers that reach the patch of @p layout. A patch far from
      *  every layer takes the constant-η, constant-ν path (no position computed at each E point).
      *  Throws if a layer's direction is not one of the simulation's. */
-    static OhmInfo forPatch_(OhmInfo const& info, GridLayout const& layout)
+    static OhmInfo forPatch(OhmInfo const& info, GridLayout const& layout)
     {
         std::vector<DampingLayer> layers;
         auto const box = layout.AMRBox();
@@ -176,13 +211,6 @@ class Ohm : public OhmInfo
         return {info.eta, info.nu, info.hyper_mode, std::move(layers)};
     }
 
-public:
-    explicit Ohm(OhmInfo const& info, GridLayout const& layout)
-        : Super{forPatch_(info, layout)}
-        , layout_{layout}
-    {
-    }
-
     // pressureTerm: -grad(Pe)/n on the E edges, from the electron pressure closure (see
     // pressure_term.hpp). n is only read by spatial hyper-resistivity.
     template<typename VecField, typename Field>
@@ -198,17 +226,17 @@ public:
         // nu is zero without ever testing the flags inside the evalOnBox loop.
         // hasLayers: η and ν depend on the position, read at each E point. Without a layer the
         // loop never looks at the position.
-        Constexprifier{isResistive(), isHyperResistive(), hasLayers()}(
-            [&]<bool isResistiveV, bool isHyperResistiveV, bool hasLayersV>() {
-                solve_<isResistiveV, isHyperResistiveV, hasLayersV>(n, Ve, pressureTerm, B, J,
-                                                                    Enew);
+        Constexprifier{isResistive, isHyperResistive, hasLayers()}(
+            [&]<bool withResistivity, bool withHyperResistivity, bool withLayers>() {
+                solve_<withResistivity, withHyperResistivity, withLayers>(n, Ve, pressureTerm, B, J,
+                                                                          Enew);
             });
     }
 
 private:
     GridLayout layout_;
 
-    template<bool isResistive, bool isHyperResistive, bool hasLayers, typename VecField,
+    template<bool withResistivity, bool withHyperResistivity, bool withLayers, typename VecField,
              typename Field>
     void solve_(Field const& n, VecField const& Ve, VecField const& pressureTerm, VecField const& B,
                 VecField const& J, VecField& Enew) const
@@ -218,15 +246,15 @@ private:
         auto const& [Exnew, Eynew, Eznew] = Enew();
 
         layout_.evalOnBox(Exnew, [&](auto&... args) {
-            this->template E_Eq_<Component::X, isResistive, isHyperResistive, hasLayers>(
+            this->template E_Eq_<Component::X, withResistivity, withHyperResistivity, withLayers>(
                 Pack{Enew, n, Ve, B, J}, pressureTerm(Component::X), args...);
         });
         layout_.evalOnBox(Eynew, [&](auto&... args) {
-            this->template E_Eq_<Component::Y, isResistive, isHyperResistive, hasLayers>(
+            this->template E_Eq_<Component::Y, withResistivity, withHyperResistivity, withLayers>(
                 Pack{Enew, n, Ve, B, J}, pressureTerm(Component::Y), args...);
         });
         layout_.evalOnBox(Eznew, [&](auto&... args) {
-            this->template E_Eq_<Component::Z, isResistive, isHyperResistive, hasLayers>(
+            this->template E_Eq_<Component::Z, withResistivity, withHyperResistivity, withLayers>(
                 Pack{Enew, n, Ve, B, J}, pressureTerm(Component::Z), args...);
         });
     }
@@ -240,8 +268,8 @@ private:
     };
 
 
-    template<auto Tag, bool isResistive, bool isHyperResistive, bool hasLayers, typename OhmPack,
-             typename PressureTerm, typename... IDXs>
+    template<auto Tag, bool withResistivity, bool withHyperResistivity, bool withLayers,
+             typename OhmPack, typename PressureTerm, typename... IDXs>
     void E_Eq_(OhmPack&& pack, PressureTerm const& pressureTerm, IDXs const&... ijk) const
     {
         auto const& [E, n, Ve, B, J] = pack;
@@ -252,16 +280,16 @@ private:
         auto E_ = ideal_<Tag>(Ve, B, {ijk...}) + pressureTerm(ijk...);
 
         auto const [etaHere, nuHere] = [&]() -> std::pair<double, double> {
-            if constexpr (hasLayers)
+            if constexpr (withLayers)
                 return etaNuAt(layout_.fieldNodeCoordinates(
                     Exyz, layout_.localToAMR(Point{ijk...}.as_signed())));
             else
                 return {eta, nu};
         }();
 
-        if constexpr (isResistive)
+        if constexpr (withResistivity)
             E_ += resistive_<Tag>(J, etaHere, {ijk...});
-        if constexpr (isHyperResistive)
+        if constexpr (withHyperResistivity)
             E_ += hyperresistive_<Tag>(J, B, n, nuHere, {ijk...});
 
         Exyz(ijk...) = E_;

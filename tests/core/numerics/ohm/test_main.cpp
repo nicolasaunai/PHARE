@@ -623,8 +623,8 @@ TYPED_TEST(OhmTest, ThatOhmInfoReadsTheDampingLayers)
     EXPECT_EQ(0.3, l.eta_max);
     EXPECT_EQ(0.7, l.nu_max);
     // a layer alone makes Ohm resistive / hyper-resistive
-    EXPECT_TRUE(info.isResistive());
-    EXPECT_TRUE(info.isHyperResistive());
+    EXPECT_TRUE(info.isResistive);
+    EXPECT_TRUE(info.isHyperResistive);
     EXPECT_FALSE(OhmInfo::FROM(layerDict(0., 0., 0., 0., false)).hasLayers());
 }
 
@@ -752,12 +752,12 @@ TYPED_TEST(OhmTest, ThatOhmKeepsOnlyTheLayersThatReachItsPatch)
 {
     using Ohm_t = TestFixture::Ohm_t;
     auto dict   = layerDict(0., 0., 0.4, 0.); // x-upper face at 5, L = 1: on this patch [0, 5]
-    EXPECT_TRUE(Ohm_t(OhmInfo::FROM(dict), this->layout).hasLayers());
+    EXPECT_TRUE(Ohm_t::forPatch(OhmInfo::FROM(dict), this->layout).hasLayers());
 
     dict["damping_layers"]["0"]["face"] = 20.0; // a face far from the patch
-    Ohm_t const far{OhmInfo::FROM(dict), this->layout};
+    auto const far                      = Ohm_t::forPatch(OhmInfo::FROM(dict), this->layout);
     EXPECT_FALSE(far.hasLayers());
-    EXPECT_FALSE(far.isResistive()); // η = 0 here, the layer is elsewhere
+    EXPECT_FALSE(far.isResistive); // η = 0 here, the layer is elsewhere
 
     if constexpr (TestFixture::dim < 3)
     {
