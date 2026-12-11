@@ -434,10 +434,11 @@ class DaughtonOpenBoundary(Boundary):
     """Hybrid open face with the Daughton, Scudder & Karimabadi 2006 injection (Sec. II.A).
 
     Particles leave freely through the face. New particles come in from a drifting Maxwellian
-    fitted to the plasma at the face, with the paper's two filters only: a 9-point space filter
-    centred on the face node and a time filter of memory tau_R (in 1/Omega_ci, default 1). The
-    face node also holds the ghost layer drawn from the previous state, so in effect the memory
-    is about 2 tau_R; tau_R = 0 still keeps about one step of memory.
+    fitted to the plasma at the face. The paper's two filters can be switched on, both are off by
+    default: 'space_filter' = a 9-point filter centred on the face node, 'time_filter' = a memory
+    of tau_R (in 1/Omega_ci, default 1, read only with the time filter). The face node also holds
+    the ghost layer drawn from the previous state, so in effect the memory is about 2 tau_R; with
+    no time filter about one step of memory is left.
 
     'populations' names the populations that come in, for example ["protons"]. Populations not
     named only leave.
@@ -452,8 +453,12 @@ class DaughtonOpenBoundary(Boundary):
     populations: object
     location: InitVar[str]
     ndim: InitVar[int]
+    space_filter: object = False  # True: box9 on the face node sums
+    time_filter: object = False  # True: Eq. 5 with memory tau_R
     tau_R: object = 1.0
     B: object = None  # optional: Dirichlet on the components of B along the face
+    # with B: "constant" = ghost B_t = B; "linear" = ghost B_t = 2 B - inside, so B_t = B on the face
+    B_extrapolation: object = "constant"
 
     def __post_init__(self, location, ndim):
         where = f"daughton-open boundary '{location}'"
@@ -485,15 +490,28 @@ class DaughtonOpenBoundary(Boundary):
             )
         self.tau_R = float(tau_R)
 
+        for key in ("space_filter", "time_filter"):
+            if not isinstance(getattr(self, key), bool):
+                raise TypeError(f"'{key}' at {where} must be True or False, got {getattr(self, key)!r}")
+
         if self.B is not None:
             self.B = _normalize_daughton_vector(location, "B", self.B)
+        if self.B_extrapolation not in ("constant", "linear"):
+            raise ValueError(
+                f"'B_extrapolation' at {where} must be 'constant' or 'linear', got {self.B_extrapolation!r}"
+            )
+        if self.B is None and self.B_extrapolation != "constant":
+            raise ValueError(f"'B_extrapolation' at {where} needs 'B'")
 
     def populate_dict(self, dp, bc_path, ndim):
         super().populate_dict(dp, bc_path, ndim)
         dp.add_vector_string(f"{bc_path}/populations", self.populations)
         dp.add_double(f"{bc_path}/tau_R", self.tau_R)
+        dp.add_bool(f"{bc_path}/space_filter", self.space_filter)
+        dp.add_bool(f"{bc_path}/time_filter", self.time_filter)
         if self.B is not None:
             _add_inflow_vector(dp, bc_path, "B", self.B)
+            dp.add_string(f"{bc_path}/B_extrapolation", self.B_extrapolation)
 
 
 def _normalize_daughton_scalar(location, key, val):

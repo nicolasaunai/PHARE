@@ -29,9 +29,12 @@ namespace PHARE::core
 /** @brief The options of a Daughton open face (see ParticleBoundaryConditionDaughton). */
 struct DaughtonOptions
 {
-    //! memory of the time filter (Eq. 5), in PHARE time (1/Omega_ci): 0 = no time filter.
+    //! memory of the time filter (Eq. 5), in PHARE time (1/Omega_ci): 0 = no time filter (default).
     //! +infinity (tests only, pyphare refuses it) = the state is never updated after it is set
-    double tauR = 1.;
+    double tauR = 0.;
+    //! box9 space filter (3/4 face node + 1/4 node 1, then 1/4 1/2 1/4 along the face); false
+    //! (default) = each face node keeps its own sums
+    bool spaceFilter = false;
 };
 
 
@@ -41,7 +44,8 @@ struct DaughtonOptions
  *
  * Particles leave freely through the face (the updater drops them). Particles come in from a
  * drifting Maxwellian fitted to the plasma just inside the face: space filter (box9) and time
- * filter (Eq. 5, tau_R), as in the paper, nothing else. The pieces are in daughton_injection.hpp;
+ * filter (Eq. 5, tau_R), as in the paper, nothing else; each one can be switched on, both are off
+ * by default (2026-12-11, user: the blob runs R22/R23 had no filter). The pieces are in daughton_injection.hpp;
  * this class holds the state between steps and calls them at the right moments:
  *
  *     StepStart         fit: 10 sums at the face node and node 1 -> box9 -> relax (tau_R);
@@ -547,12 +551,15 @@ private:
                     coverage *= 2.;
             auto const i     = flat(node);
             auto const face0 = 2. * layer[0][i];
-            measured[i] = coverage * daughton::normalBlend(face0, useNode1 ? layer[1][i] : face0);
+            measured[i]      = coverage
+                          * (options_.spaceFilter
+                                 ? daughton::normalBlend(face0, useNode1 ? layer[1][i] : face0)
+                                 : face0);
         });
 
         // box9, part along the face: (1/4, 1/2, 1/4) along each tangent, one after the other;
         // a missing neighbour (end of the patch) is the node itself
-        for (std::size_t d = 0; d < dimension; ++d)
+        for (std::size_t d = 0; d < dimension and options_.spaceFilter; ++d)
         {
             if (d == face.normal)
                 continue;
@@ -633,11 +640,13 @@ private:
                     coverage *= 2.;
             values[flatIn(ext, node)]
                 = coverage
-                  * daughton::normalBlend(s0, useNode1 ? daughton::readSums(sums, layout, n1) : s0);
+                  * (options_.spaceFilter ? daughton::normalBlend(
+                                                s0, useNode1 ? daughton::readSums(sums, layout, n1) : s0)
+                                          : s0);
         });
 
         // box9, part along the face, one tangent after the other; clamped at the ext ends
-        for (std::size_t d = 0; d < dimension; ++d)
+        for (std::size_t d = 0; d < dimension and options_.spaceFilter; ++d)
         {
             if (d == face.normal)
                 continue;

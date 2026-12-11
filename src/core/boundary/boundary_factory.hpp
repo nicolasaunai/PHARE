@@ -407,8 +407,10 @@ private:
      *  Particles, population by population:
      *
      *      named in data["populations"] (a list of names)  ->  Daughton: they leave freely, and
-     *                                         come in from a Maxwellian fitted inside (space filter
-     *                                         box9, time filter tau_R in 1/Omega_ci, default 1)
+     *                                         come in from a Maxwellian fitted inside; filters
+     *                                         off by default: "space_filter" (bool) = box9,
+     *                                         "time_filter" (bool) with "tau_R" (1/Omega_ci,
+     *                                         default 1)
      *      not named                      ->  Open: their particles leave freely
      */
     static void register_daughton_open_conditions_(boundary_ptr_type& boundary,
@@ -432,13 +434,23 @@ private:
             if (data.contains("B"))
             {
                 auto const B = initializer::parseDimXYZType<double, 3>(data, "B");
+                // "constant": ghost B_t = B (B_t = B in the ghost cells); "linear": ghost B_t =
+                // 2 B - mirror (B_t = B on the face itself) (R23, 2026-12-10)
+                auto const extrapolation
+                    = cppdict::get_value(data, "B_extrapolation", std::string{"constant"});
+                if (extrapolation != "constant" and extrapolation != "linear")
+                    throw std::runtime_error("BoundaryFactory: DaughtonOpen 'B_extrapolation' must "
+                                             "be 'constant' or 'linear', got '"
+                                             + extrapolation + "'.");
                 register_scalars_none_(boundary, quantities);
                 for (auto const quantity : quantities.vectors)
                 {
                     if (quantity == physical_quantity_type::Vector::B)
                         boundary->template registerFieldCondition<
                             FieldBoundaryConditionType::DivergenceFreeTransverseDirichlet>(
-                            quantity, B, DirichletExtrapolation::Constant);
+                            quantity, B,
+                            extrapolation == "linear" ? DirichletExtrapolation::Linear
+                                                      : DirichletExtrapolation::Constant);
                     else if (quantity == physical_quantity_type::Vector::E)
                         boundary->template registerFieldCondition<
                             FieldBoundaryConditionType::Neumann>(quantity);
@@ -454,7 +466,9 @@ private:
             if constexpr (!std::is_void_v<ParticleArrayT>)
             {
                 DaughtonOptions options;
-                options.tauR = cppdict::get_value(data, "tau_R", options.tauR);
+                if (cppdict::get_value(data, "time_filter", false))
+                    options.tauR = cppdict::get_value(data, "tau_R", 1.);
+                options.spaceFilter = cppdict::get_value(data, "space_filter", options.spaceFilter);
 
                 for (auto const& pop : quantities.populations)
                 {

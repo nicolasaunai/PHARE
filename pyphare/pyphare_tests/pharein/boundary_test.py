@@ -559,7 +559,16 @@ class TestDaughtonOpenInputs(unittest.TestCase):
         self.assertIsInstance(bc, boundary.DaughtonOpenBoundary)
         self.assertEqual(["protons"], bc.populations)
         self.assertEqual(1.0, bc.tau_R)
+        self.assertFalse(bc.space_filter)
+        self.assertFalse(bc.time_filter)
         self.assertIsNone(bc.B)
+
+    def test_filter_switches_are_bools(self):
+        self.assertTrue(self._resolve(space_filter=True, time_filter=True).time_filter)
+        for key in ("space_filter", "time_filter"):
+            for bad in (1, "yes", None):
+                with self.subTest(key=key, bad=bad), self.assertRaises(TypeError):
+                    self._resolve(**{key: bad})
 
     def test_hybrid_only(self):
         with self.assertRaises(ValueError):
@@ -616,6 +625,12 @@ class TestDaughtonOpenInputs(unittest.TestCase):
             def add_double(self, path, val):
                 self.values[path] = val
 
+            def add_bool(self, path, val):
+                self.values[path] = val
+
+            def add_string(self, path, val):
+                self.values[path] = val
+
             def add_vector_string(self, path, val):
                 self.values[path] = list(val)
 
@@ -626,7 +641,11 @@ class TestDaughtonOpenInputs(unittest.TestCase):
                 self.assertEqual("daughton_open", dp.values["bc/type"])
                 self.assertEqual(["protons"], dp.values["bc/populations"])
                 self.assertEqual(0.5, dp.values["bc/tau_R"])
+                self.assertEqual(False, dp.values["bc/space_filter"])  # filters off by default
+                self.assertEqual(False, dp.values["bc/time_filter"])
                 self.assertEqual(B is not None, "bc/B/x" in dp.values)
+                if B is not None:
+                    self.assertEqual("constant", dp.values["bc/B_extrapolation"])
 
 
 class TestBoundaryTypeEnum(unittest.TestCase):

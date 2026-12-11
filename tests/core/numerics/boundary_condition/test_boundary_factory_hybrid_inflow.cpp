@@ -269,7 +269,8 @@ TEST(SuperMagnetofastHybridInflowFactory, refusesAMissingKey)
 //                      "B" is given
 //     particles   a population named in "populations" (a list of names) -> Daughton
 //                 a population not named                               -> Open
-//     options     tau_R (default 1, in 1/Omega_ci)
+//     options     space_filter, time_filter (bools, default false), tau_R (default 1, in
+//                 1/Omega_ci, read only with time_filter)
 
 namespace
 {
@@ -280,6 +281,7 @@ PHAREDict daughtonDict()
     PHAREDict dict;
     dict["type"]        = static_cast<int>(BoundaryType::DaughtonOpen);
     dict["populations"] = std::vector<std::string>{"protons", "alpha"};
+    dict["time_filter"] = true;
     dict["tau_R"]       = 2.5;
     return dict;
 }
@@ -326,14 +328,26 @@ TEST(DaughtonOpenFactory, namedPopulationsGetDaughtonWithTauR)
 }
 
 
-TEST(DaughtonOpenFactory, theDefaultTauRIsOne)
+TEST(DaughtonOpenFactory, bothFiltersAreOffByDefaultAndTheDefaultTauRIsOne)
 {
     PHAREDict dict;
     dict["type"]        = static_cast<int>(BoundaryType::DaughtonOpen);
     dict["populations"] = std::vector<std::string>{"protons"};
+    dict["tau_R"]       = 2.5; // ignored without the time filter
     auto d = std::dynamic_pointer_cast<Daughton_t>(create(dict)->getParticleCondition("protons"));
     ASSERT_NE(d, nullptr);
+    EXPECT_DOUBLE_EQ(0., d->options().tauR);
+    EXPECT_FALSE(d->options().spaceFilter);
+
+    PHAREDict on;
+    on["type"]         = static_cast<int>(BoundaryType::DaughtonOpen);
+    on["populations"]  = std::vector<std::string>{"protons"};
+    on["time_filter"]  = true;
+    on["space_filter"] = true;
+    d = std::dynamic_pointer_cast<Daughton_t>(create(on)->getParticleCondition("protons"));
+    ASSERT_NE(d, nullptr);
     EXPECT_DOUBLE_EQ(1.0, d->options().tauR);
+    EXPECT_TRUE(d->options().spaceFilter);
 }
 
 

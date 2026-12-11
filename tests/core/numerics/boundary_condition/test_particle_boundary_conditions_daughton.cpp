@@ -273,7 +273,7 @@ TEST_F(DaughtonFace2D, refillErasesWhatDidNotComeInLeaversHandsTheStraysOver)
 TEST_F(DaughtonFace2D, theFitOfAUniformMaxwellianGivesItsMoments)
 {
     // no memory (tau_R = 0): the state is what it measured
-    auto d = make({.tauR = 0.});
+    auto d = make({.tauR = 0., .spaceFilter = true});
     Arrays arrays{particleBox};
     Moments moments{layout};
     loadMaxwellianInBox(arrays.domain, layout.AMRBox(), density, velocity, vth, 2000, 11,
@@ -424,7 +424,8 @@ TEST_F(DaughtonFace2D, refusesOptionsWithoutMeaning)
     EXPECT_THROW(build({}, 0), std::runtime_error);
     EXPECT_NO_THROW(build({.tauR = 0.}, ppc));  // no time filter
     EXPECT_NO_THROW(build({.tauR = inf}, ppc)); // held (tests)
-    EXPECT_DOUBLE_EQ(1., make({}).options().tauR); // default: 1 / Omega_ci
+    EXPECT_DOUBLE_EQ(0., make({}).options().tauR); // default: no time filter
+    EXPECT_FALSE(make({}).options().spaceFilter);  // default: no space filter
 }
 
 
@@ -473,7 +474,10 @@ TEST_F(DaughtonFace2D, theFitFromTheSumFieldsAgreesWithTheFitFromTheParticlesOnA
     // at Moments (drawn from the start-up fit) where the particle path doubles the face node's
     // inner half: the same plasma, up to the noise of the draws
     Box<int, 2> const noOverhang{{-1, 0}, {-1, static_cast<int>(nCellsY2D) - 1}};
-    DaughtonOptions const options{.tauR = 0.};
+    for (bool const spaceFilter : {true, false})
+    {
+    SCOPED_TRACE("spaceFilter " + std::to_string(spaceFilter));
+    DaughtonOptions const options{.tauR = 0., .spaceFilter = spaceFilter};
     auto fromParticles = make(options);
     auto fromFields    = make(options);
 
@@ -502,6 +506,7 @@ TEST_F(DaughtonFace2D, theFitFromTheSumFieldsAgreesWithTheFitFromTheParticlesOnA
         EXPECT_NEAR(p.P[daughton::pairIndex(1, 1)] / p.n, q.P[daughton::pairIndex(1, 1)] / q.n,
                     0.08 * vth[1] * vth[1])
             << "node " << j;
+    }
     }
 }
 
@@ -536,7 +541,7 @@ TEST_F(DaughtonFace2D, theFitReadsTheFaceNodeAndTheNextOne)
     // plasma in the first cell column only: the face node sees it with the inner half of its hat
     // (1/2 n, doubled: n) and node 1 with the other half (1/2 n): 3/4 n + 1/4 n/2 = 0.875 n. The
     // fit on nodes 1 and 2 (before decision B) gave 3/4 n/2 = 0.375 n
-    auto d = make({.tauR = 0.});
+    auto d = make({.tauR = 0., .spaceFilter = true});
     Arrays arrays{particleBox};
     Moments moments{layout};
     Box<int, 2> const firstColumn{{0, 0}, {0, static_cast<int>(nCellsY2D) - 1}};
@@ -544,6 +549,23 @@ TEST_F(DaughtonFace2D, theFitReadsTheFaceNodeAndTheNextOne)
                         fnv1a64("protons"), 0);
     apply(d, ParticleBoundaryStage::StepStart, arrays, moments, 1.);
     EXPECT_NEAR(0.875 * density, d.nodeState({0, 4}).s0, 0.03 * density);
+}
+
+TEST_F(DaughtonFace2D, withoutSpaceFilterEachFaceNodeKeepsItsOwnSums)
+{
+    // plasma in the first cell column, rows 0..3 only: with no filter node 4 (row 4 lower edge)
+    // sees the half of row 3 only along y and the face node only (inner half doubled) along x:
+    // n/2. box9 mixes in node 1 (n/4) and the neighbours along y
+    Box<int, 2> const corner{{0, 0}, {0, 3}};
+    auto d = make({.tauR = 0., .spaceFilter = false});
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+    loadMaxwellianInBox(arrays.domain, corner, density, velocity, vth, 4000, 21,
+                        fnv1a64("protons"), 0);
+    apply(d, ParticleBoundaryStage::StepStart, arrays, moments, 1.);
+    EXPECT_NEAR(0.5 * density, d.nodeState({0, 4}).s0, 0.03 * density);
+    EXPECT_NEAR(density, d.nodeState({0, 2}).s0, 0.05 * density);
+    EXPECT_NEAR(0., d.nodeState({0, 5}).s0, 1e-12); // box9 along y would give it n/8
 }
 
 TEST_F(DaughtonFace2D, theGhostLayerGoesIntoTheSumsAtMomentsOnly)
@@ -572,7 +594,7 @@ TEST_F(DaughtonFace2D, aUniformPlasmaStaysUniformWithTheGhostLayerInTheFaceNode)
     // as a run: start-up Moments (fit from the particles, ghost layer into the sums), then each
     // step a StepStart fit from the sums and a Moments. The face node is full every time (without
     // the ghost layer the fit would give 3/4 1/2 + 1/4 = 0.625 of the density)
-    auto d = make({.tauR = 0.});
+    auto d = make({.tauR = 0., .spaceFilter = true});
     Arrays a{particleBox};
     Moments m{layout};
     SumFields f{layout};
@@ -659,6 +681,131 @@ TEST(DaughtonFace1D, aHeldStateInjectsTheExactFluxOverManySteps)
     double const flux     = daughton::inwardFlux(n, V[0], std::sqrt(2.) * vth[0]);
     double const expected = daughton::expectedCount(flux, dt, dx, n / ppc) * steps;
     EXPECT_NEAR(expected, static_cast<double>(total), 1.);
+}
+
+
+// ---------------------------------------------------------------- interpolation orders 1, 2, 3
+// The face must work at every order: the particle ghost width is 1 cell at order 1 and 2 cells
+// at orders 2 and 3, and the deposit stencil has order + 1 nodes (2026-12-09, user).
+
+template<typename Order>
+struct DaughtonOrder2D : testing::Test
+{
+    static constexpr std::size_t order = Order::value;
+    static constexpr PHARE::SimOpts sim{.dimension = 2, .interp_order = order};
+    static constexpr PHARE::HybridFieldOptions<sim> fieldOptions{};
+    using Layout         = GridLayout<PHARE::HybridOptions<fieldOptions>{}>;
+    using ParticleArrayT = ParticleArray<2>;
+    using DaughtonT      = ParticleBoundaryConditionDaughton<ParticleArrayT, Field2D, Layout>;
+
+    static constexpr int w    = fieldOptions.particle_ghost_width;
+    static constexpr int gw   = fieldOptions.field_ghost_width;
+    static constexpr int nX   = 12, nY = 10;
+    static constexpr double n = 2., dx = 0.1, dt = 0.01;
+    std::array<double, 3> const V{0.3, 0.1, 0.}, vth{1., 0.8, 0.6};
+
+    Layout layout{{dx, dx}, {nX, nY}, {0.0, 0.0}};
+    Box<int, 2> const particleBox = grow(layout.AMRBox(), w + 1);
+    // the lower x face's particle ghost box: w cells thick, cells in front of the y ghosts too
+    Box<int, 2> const ghostBox{{-w, -w}, {-1, nY - 1 + w}};
+
+    ParticleArrayT domain{particleBox}, patchGhost{particleBox}, stock{particleBox};
+    Grid2D rho{"rho", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho)};
+    UsableTensorField<2, 1> F{"F", layout, HybridQuantity::Vector::V};
+
+    DaughtonOrder2D()
+    {
+        rho.zero();
+        for (std::size_t c = 0; c < 3; ++c)
+            F[c].zero();
+    }
+
+    // every face node held at the Maxwellian (n, V, vth), never updated
+    DaughtonT held(std::uint32_t const ppc)
+    {
+        DaughtonT d{ParticleBoundaryInfo{"protons", ppc, 7}, {.tauR = inf}};
+        for (int j = -w; j <= nY + w; ++j)
+            d.setNodeState({0, j}, daughton::maxwellianSums(n, V, vth));
+        return d;
+    }
+
+    void apply(DaughtonT& d, ParticleBoundaryStage const stage, double const time)
+    {
+        typename DaughtonT::data_type data{domain, patchGhost, stock, *(&rho), F};
+        d.apply(stage, data, BoundaryLocation::XLower, ghostBox, layout, time, dt);
+    }
+
+    // mean of a primal field over the nodes of column i (AMR) whose y stencil is complete
+    double columnMean(auto const& field, int const i) const
+    {
+        double sum = 0.;
+        int count  = 0;
+        for (int j = w; j <= nY - w; ++j, ++count)
+            sum += field(gw + i, gw + j);
+        return sum / count;
+    }
+};
+
+using Orders = testing::Types<std::integral_constant<std::size_t, 1>,
+                              std::integral_constant<std::size_t, 2>,
+                              std::integral_constant<std::size_t, 3>>;
+TYPED_TEST_SUITE(DaughtonOrder2D, Orders);
+
+TYPED_TEST(DaughtonOrder2D, theGhostLayerFillsEveryParticleGhostCell)
+{
+    // deposit only: ppc particles of weight n / ppc in each of the w ghost cells in front of the
+    // own cells, and the weights of each particle add up to 1 at any order
+    auto d = this->held(200);
+    this->apply(d, ParticleBoundaryStage::Moments, 0.);
+    double total = 0.;
+    for (std::size_t i = 0; i < this->rho.size(); ++i)
+        total += this->rho.data()[i];
+    EXPECT_NEAR(this->n * this->w * this->nY, total, 1e-9);
+    EXPECT_EQ(0u, this->stock.size());
+}
+
+TYPED_TEST(DaughtonOrder2D, aUniformPlasmaGivesTheSameMomentsOnTheFaceNodeAsInside)
+{
+    // inside particles + ghost layer: the face node must hold the full n and flux, as the nodes
+    // inside do (without the ghost layer it would hold about half)
+    std::uint32_t const ppc = 2000;
+    auto d                  = this->held(ppc);
+    loadMaxwellianInBox(this->domain, this->layout.AMRBox(), this->n, this->V, this->vth, ppc, 11,
+                        fnv1a64("protons"), 0);
+    Interpolator<2, TestFixture::order>{}(this->domain, this->rho, this->F, this->layout);
+    this->apply(d, ParticleBoundaryStage::Moments, 0.);
+
+    double const nFace = this->columnMean(this->rho, 0);
+    double nInside     = 0.;
+    for (int i = this->w + 1; i <= this->nX - this->w - 1; ++i)
+        nInside += this->columnMean(this->rho, i) / (this->nX - 2 * this->w - 1);
+    EXPECT_NEAR(this->n, nInside, 0.01 * this->n);
+    EXPECT_NEAR(nInside, nFace, 0.02 * this->n) << "order " << TestFixture::order;
+    EXPECT_NEAR(this->n * this->V[0], this->columnMean(this->F[0], 0), 0.08)
+        << "order " << TestFixture::order;
+}
+
+TYPED_TEST(DaughtonOrder2D, newParticlesStartInTheGhostCellsAndComeInAtTheHeldFlux)
+{
+    std::uint32_t const ppc = 100;
+    auto d                  = this->held(ppc);
+    int const steps         = 300;
+    std::size_t total       = 0;
+    for (int k = 0; k < steps; ++k)
+    {
+        this->stock.clear();
+        this->apply(d, ParticleBoundaryStage::StepStart, k * this->dt);
+        for (auto const& p : this->stock)
+        {
+            EXPECT_LE(-this->w, p.iCell[0]);
+            EXPECT_GE(-1, p.iCell[0]);
+        }
+        total += this->stock.size();
+    }
+    double const flux = daughton::inwardFlux(this->n, this->V[0], std::sqrt(2.) * this->vth[0]);
+    double const expected
+        = daughton::expectedCount(flux, this->dt, this->dx, this->n / ppc) * this->nY * steps;
+    EXPECT_NEAR(expected, static_cast<double>(total), this->nY);
 }
 
 
