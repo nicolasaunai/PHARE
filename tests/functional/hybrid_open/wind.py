@@ -28,10 +28,14 @@ Cases of the ladder (speeds in units of the fast speed c_f printed at start-up):
 
 Output, in <out>/ (default <worktree>/build/runs/wind/<name>):
     profiles.npz   time series of the profiles along x, mean over y, each field at its own nodes
+    face_maps.npz  time series of the 2D maps of B_z, B_x, n (level 0, own nodes, float32)
     report.txt     the gates of PLAN_v4 section 4 (also printed)
+    spacetime.png, profiles.mp4   the y-averaged run (movies.wind_movie)
+    face.mp4       the last 30 cells in 2D (B_z, B_x, n) and the rms over y versus x and t
+                   (movies.face_movie): a pattern along the face is invisible in every y mean
 
 Usage:
-    mpirun -n 4 python3 wind.py --velocity 0.5 --bz 1 --upper s1
+    mpirun --bind-to none -n 4 python3 wind.py --velocity 0.5 --bz 1 --upper s1
     python3 wind.py --velocity 0.5 --bz 1 --upper s1 --analyse-only --ref <periodic run>/profiles.npz
 """
 
@@ -47,9 +51,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from open_common import (  # noqa: E402
     collect_profiles,
     effective_samples,
+    face_wave_speed,
     fast_speed,
+    level0_map,
     odd_even_in_sigma,
+    structure_along_face,
     trend,
+    wave_memory_of,
+    wave_memory_suffix,
+    add_wave_memory_argument,
 )
 
 WORKTREE = Path(__file__).resolve().parents[3]
@@ -57,6 +67,9 @@ DENSITY = 1.0
 CELLS_Y = 10  # PHARE needs >= 10 cells per direction
 FACE_KINDS = ("s1", "exact", "open")
 SKIPPED_NEAR_FACES = 10  # nodes left out at both ends when a gate says "away from the faces"
+FACE_MAP_FIELDS = {"Bz": "B", "Bx": "B", "n": "n"}  # 2D maps kept for the structure gate and face.mp4
+NEAR_FACE_CELLS = 5  # the structure gate looks at the nodes within this distance of x-upper
+STRUCTURE_LIMIT = 3.0  # rms over y near the face, in units of the same rms inside the box
 
 
 def parse(argv=None):
@@ -73,6 +86,7 @@ def parse(argv=None):
     parser.add_argument("--stiffness", type=float, default=0.0, help="r of the open face (0 = no wave, neutral face)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
     parser.add_argument("--fit-memory", type=float, default=None, help="open face key fit_memory")
+    add_wave_memory_argument(parser)
     parser.add_argument("--pref-factor", type=float, default=1.0,
                         help="open face: total_pressure = factor x the wind's total pressure")
     parser.add_argument("--layer-nu", type=float, default=0.0,
@@ -97,10 +111,14 @@ def parse(argv=None):
                              "node, sigma of the difference series; aged: the periodic box at the age x / V of the "
                              "plasma (does not describe a wind box: diagnostic only)")
     parser.add_argument("--analyse-only", action="store_true", help="do not run, read <out> again")
-    parser.add_argument("--no-movie", action="store_true", help="skip spacetime.png and profiles.mp4")
+    parser.add_argument("--no-movie", action="store_true", help="skip spacetime.png, profiles.mp4 and face.mp4")
     parser.add_argument("--out", default=None, help="output directory")
     parser.add_argument("--tag", default="")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    # resolved here: the run name carries it
+    args.wave_memory = wave_memory_of(args, args.cells * args.dx,
+                                      face_wave_speed(DENSITY, args.vth, args.te, np.array([args.bx, args.by, args.bz])))
+    return args
 
 
 class Wind:
@@ -124,7 +142,8 @@ def run_name(args):
     fields = "".join(f"_{c}{getattr(args, c):g}" for c in ("bx", "by", "bz") if getattr(args, c) != 0.0)
     flow = f"_uy{args.uy:g}" if args.uy != 0.0 else ""
     faces = "periodic" if args.upper == "periodic" else f"{args.lower}-{args.upper}"
-    stiff = f"_r{args.stiffness:g}" if "open" in (args.upper, args.lower) else ""
+    has_open_face = "open" in (args.upper, args.lower)
+    stiff = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}" if has_open_face else ""
     plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
     layout = ""
     if args.cells_y != CELLS_Y or args.patch_y:
@@ -155,6 +174,8 @@ def face(kind, args, wind):
     for key in ("max_amplitude", "fit_memory"):
         if getattr(args, key) is not None:
             entry[key] = getattr(args, key)
+    if args.wave_memory > 0:
+        entry["wave_memory"] = float(args.wave_memory)
     return entry
 
 
@@ -243,6 +264,68 @@ def read_profiles(args, wind, out):
     return data
 
 
+def read_face_maps(args, out):
+    """Read every dump once and write face_maps.npz: B_z, B_x, n of level 0 at their own nodes,
+    [time, x node, y node]. The y nodes are the cells_y distinct ones (the periodic image of a primal
+    node is left out). Offsets: where node 0 sits, in cells, along x and y."""
+    path = out / "face_maps.npz"
+    if args.analyse_only and path.exists():
+        return dict(np.load(path))
+    from pyphare.pharesee.run import Run
+
+    run = Run(str(out))
+    times = timestamps_of(args)
+    cells = (args.cells, args.cells_y)
+    maps = {name: [] for name in FACE_MAP_FIELDS}
+    for t in times:
+        hierarchies = {"B": run.GetB(t, all_primal=False), "n": run.GetNi(t)}
+        for name, source in FACE_MAP_FIELDS.items():
+            key = "value" if source == "n" else name
+            maps[name].append(level0_map(hierarchies[source], key, cells)[:, : args.cells_y].astype(np.float32))
+    content = {name: np.array(series) for name, series in maps.items()}
+    content.update(t=times, dx=args.dx, cells=np.array(cells),
+                   Bz_offset=np.array([0.5, 0.5]), Bx_offset=np.array([0.0, 0.5]), n_offset=np.array([0.0, 0.0]))
+    np.savez(path, **content)
+    return content
+
+
+def structure_numbers(maps, late):
+    """Per field of face_maps: the late rms over y at each x node, the worst of the nodes within
+    NEAR_FACE_CELLS of x-upper, the interior level (mean away from both faces) and their ratio."""
+    numbers = {}
+    for name in FACE_MAP_FIELDS:
+        rms = structure_along_face(maps[name])  # [time, x node]
+        late_rms = rms[late].mean(axis=0)
+        near_face = late_rms[-NEAR_FACE_CELLS:]
+        interior = late_rms[SKIPPED_NEAR_FACES:-SKIPPED_NEAR_FACES].mean()
+        numbers[name] = {"rms": rms, "near_face": float(near_face.max()), "interior": float(interior),
+                         "ratio": float(near_face.max() / interior) if interior > 0 else np.inf}
+    return numbers
+
+
+def report_structure(report, maps, wind, late):
+    """Gate: no pattern along the face. The rms over y (y mean removed) of B_z, B_x, n within
+    NEAR_FACE_CELLS of x-upper must stay within STRUCTURE_LIMIT times its level inside the box: the
+    y-averaged gates cannot see a mode exp(i k_y y) growing on the face (oblique B, matrix m1)."""
+    B = max(float(np.linalg.norm(wind.B)), 1e-12)
+    numbers = structure_numbers(maps, late)
+    t = maps["t"]
+    report.say(f"Structure along the face: rms over y within {NEAR_FACE_CELLS} cells of x-upper vs inside, "
+               f"late mean (B in % of |B|, n in % of n)")
+    for name, number in numbers.items():
+        scale = 100 / (B if name.startswith("B") else DENSITY)
+        report.gate(f"{name:2s} along face", bool(number["ratio"] <= STRUCTURE_LIMIT),
+                    f"{scale * number['near_face']:.2f} % near the face, {scale * number['interior']:.2f} % inside: "
+                    f"{number['ratio']:.1f} x")
+    picks = np.unique(np.linspace(0, t.size - 1, 6).round().astype(int))
+    near = {name: number["rms"][:, -NEAR_FACE_CELLS:].max(axis=1) for name, number in numbers.items()}
+    report.say("    t        " + "  ".join(f"{t[k]:7.1f}" for k in picks) + "   (near-face rms, % as above)")
+    for name in numbers:
+        scale = 100 / (B if name.startswith("B") else DENSITY)
+        report.say(f"    {name:7s}  " + "  ".join(f"{scale * near[name][k]:7.2f}" for k in picks))
+    return max(number["ratio"] for number in numbers.values())
+
+
 def late_of(data, span):
     t = data["t"]
     return t >= t[-1] - span - 1e-9
@@ -325,7 +408,7 @@ def reference_target(name, value, data, late, reference, wind, args):
 
 def reference_label(reference, args):
     if reference is None:
-        return "the wind (no --ref given)"
+        return "the wind itself, with the noise of this run alone (no --ref)"
     return {"nominal": "the wind, with the noise of the reference run",
             "direct": "the reference run of the same box, node by node",
             "aged": "the periodic reference at the age of the plasma"}[args.ref_mode]
@@ -511,8 +594,9 @@ def report_momentum_budget(report, data, wind, late, args):
                + (f" = {100 * kick / (0.5 * wind.V[0] ** 2):+.2f} % of V^2 / 2" if wind.V[0] != 0 else ""))
 
 
-def key_numbers(data, wind, args, late):
-    """The few numbers a summary table shows, in % (face = x-upper face node)."""
+def key_numbers(data, wind, args, late, face_structure):
+    """The few numbers a summary table shows, in % (face = x-upper face node); face_structure: the
+    worst near-face / inside ratio of report_structure."""
     t = data["t"]
     mean = {name: data[name][late].mean(axis=0) for name in ("n", "Vx", "Ey", "Ez")}
     flux = (data["n"] * data["Vx"])[late].mean(axis=0)
@@ -527,13 +611,14 @@ def key_numbers(data, wind, args, late):
         "flux_out_minus_in": 100 * (flux[-1] - flux[0]) / abs(flux[0]) if flux[0] != 0 else float(flux[-1] - flux[0]),
         "mass_trend_per_period": 100 * trend(t[second_half], mass[second_half], wind.period),
         "mass_total": 100 * (mass[-1] / mass[0] - 1),
+        "face_structure": face_structure,
     }
     return {key: float(value) for key, value in numbers.items()}
 
 
-def write_gates(out, args, report, numbers):
+def write_gates(out, args, report, numbers, reference_text):
     """gates.json: what the matrix runner (wind_matrix.py) reads back."""
-    content = {"run": out.name, "args": vars(args), "passed": not report.failed,
+    content = {"run": out.name, "args": vars(args), "passed": not report.failed, "reference": reference_text,
                "gates": report.gates, "numbers": numbers}
     (out / "gates.json").write_text(json.dumps(content, indent=1, default=str) + "\n")
 
@@ -555,6 +640,8 @@ def analyse(args, wind, out):
         f"{data['t'][-1]:g}; late = last {args.late_span:g} ({int(late.sum())} dumps, "
         f"{effective_samples(data['n'][late]):.1f} independent)"
     )
+    reference_text = reference_label(reference, args) + (f" ({Path(args.ref).parent.name})" if args.ref else "")
+    report.say(f"Reference of every gate: {reference_text}; wave_memory {args.wave_memory:.4g}")
     report.say()
     if reference is not None and args.ref_mode != "direct":
         report_reference_drift(report, reference, data, wind, args, late)
@@ -565,18 +652,21 @@ def analyse(args, wind, out):
     report_frozen_in(report, data, wind, late)
     report_odd_even(report, data, wind, late)
     report_momentum_budget(report, data, wind, late, args)
+    maps = read_face_maps(args, out)
+    face_structure = report_structure(report, maps, wind, late_of(maps, args.late_span))
     report.say()
     report.say("ALL GATES OK" if not report.failed else "FAILED: " + ", ".join(report.failed))
 
     text = "\n".join(report.lines)
     print("\n" + text)
     (out / "report.txt").write_text(text + "\n")
-    write_gates(out, args, report, key_numbers(data, wind, args, late))
+    write_gates(out, args, report, key_numbers(data, wind, args, late, face_structure), reference_text)
     if not args.no_movie:
-        from movies import wind_movie
+        from movies import face_movie, wind_movie
 
         same_box_reference = Path(args.ref).parent if (args.ref and args.ref_mode == "direct") else None
         wind_movie(out, same_box_reference, wind, title=out.name)
+        face_movie(out, wind, title=out.name)
     return not report.failed
 
 

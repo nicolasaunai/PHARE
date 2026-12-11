@@ -8,6 +8,11 @@ Helpers shared by the open-boundary functional scripts (wind.py, pulse.py, harri
     effective_samples(series)       number of independent samples of a time series (autocorrelation)
     trend(t, y, period)             relative change of y per `period`, from a straight-line fit
     odd_even(values)                amplitude of the 2 dx (sawtooth) mode in a short window
+    level0_map(hier, name, cells)   one field of level 0 as a 2D array at its own nodes (no recentring)
+    structure_along_face(map)       rms over y of a 2D map [.., x, y], at each x (the y mean removed)
+    add_wave_memory_argument(parser)  --wave-memory, the open face key wave_memory (default 4 L / c_f)
+    wave_memory_of(args, length, fast)  its value: the one given, else WAVE_MEMORY_CROSSINGS L / c_f
+    face_wave_speed(n, vth, Te, B)  the c_f of the open face, (3 P_i + P_e + B_t^2) / rho
 
 Why no recentring: pharesee's default (all_primal=True) averages B_y, B_z across the face, with a ghost
 value. Here every field is read where the code holds it:
@@ -187,3 +192,67 @@ def level0_nodes(hier, name, cells):
         lower = patch.box.lower
         values[lower[0] : lower[0] + block.shape[0], lower[1] : lower[1] + block.shape[1]] = block
     return values
+
+
+def level0_map(hier, name, cells):
+    """Field `name` of level 0 as one array [x node, y node] at its own nodes, patches put together.
+
+    Along each direction a primal field has cells + 1 nodes (index i -> i d), a dual one cells nodes
+    (index i -> (i + 1/2) d). Unlike level0_nodes, it reads B_x, B_z, E_x... where the code holds them:
+    pass a hierarchy read with all_primal=False."""
+    shape, filled = None, None
+    for patch in hier.level(0).patches:
+        pd = _patch_data(patch, name)
+        primal = [centering == "primal" for centering in pd.centerings]
+        if shape is None:
+            shape = tuple(c + (1 if p else 0) for c, p in zip(cells, primal))
+            filled = np.full(shape, np.nan)
+        data = np.asarray(pd.dataset[:])
+        ghosts = np.asarray(pd.ghosts_nbr)
+        sizes = [n + (1 if p else 0) for n, p in zip(patch.box.shape, primal)]
+        inside = tuple(slice(g, g + size) for g, size in zip(ghosts, sizes))
+        where = tuple(slice(lower, lower + size) for lower, size in zip(patch.box.lower, sizes))
+        filled[where] = data[inside]
+    return filled
+
+
+def structure_along_face(maps):
+    """Rms over y (the last axis) of maps [..., x, y] once the mean over y is removed: a pattern along
+    the face shows up here and vanishes from every y-averaged profile."""
+    maps = np.asarray(maps, dtype=float)
+    return np.sqrt(np.nanmean((maps - np.nanmean(maps, axis=-1, keepdims=True)) ** 2, axis=-1))
+
+
+WAVE_MEMORY_CROSSINGS = 4  # default wave_memory, in fast crossings of the box along the face normal
+
+
+def add_wave_memory_argument(parser):
+    """--wave-memory: how long the open faces keep their reference W of the incoming invariant
+    (open face key wave_memory). Not given: WAVE_MEMORY_CROSSINGS fast crossings of the box,
+    computed by each script from its own box and plasma (wave_memory_of). 0: the face of before,
+    a = r (Pi_ref - Pi) / (rho c_f^2) with no memory."""
+    parser.add_argument("--wave-memory", type=float, default=None,
+                        help=f"open face key wave_memory (default {WAVE_MEMORY_CROSSINGS} L / c_f of the "
+                             "script's box and plasma; 0: no memory, the stiffness alone)")
+
+
+def face_wave_speed(n, vth, Te, B, normal=0):
+    """The speed the open face gives its incoming wave: c^2 = (3 P_i + P_e + B_t^2) / rho, P_i = n vth^2,
+    B_t the part of B along the face. Not the fast speed when B has a normal part: there the wave that
+    carries normal stress is the sound wave."""
+    tangential2 = float(np.dot(B, B)) - B[normal] ** 2
+    return np.sqrt((3.0 * n * vth**2 + n * Te + tangential2) / n)
+
+
+def wave_memory_of(args, length, fast):
+    """The wave_memory the open faces take: --wave-memory if given, else WAVE_MEMORY_CROSSINGS L / c_f."""
+    if args.wave_memory is not None:
+        if args.wave_memory < 0:
+            raise ValueError("--wave-memory must be >= 0")
+        return args.wave_memory
+    return WAVE_MEMORY_CROSSINGS * length / fast
+
+
+def wave_memory_suffix(wave_memory):
+    """The run-name part of a wave memory: none for 0, so that the runs of before keep their names."""
+    return f"_wm{wave_memory:.3g}" if wave_memory > 0 else ""

@@ -26,9 +26,26 @@ is what an unbounded plasma does. With d = this run minus the window of the refe
 
 Expected for the open face (continuum estimate of PLAN_v4, to be measured): amplitude -r / (2 + r).
 
+The energy gives the size of the reflection, not its sign. The SIGNED reflection coefficient R (density of
+the reflected wave over the density of the half pulse that reached the face) is a matched filter: a
+reflection is an image of the outgoing half, centred where the mirror image of that half stands at time t
+(x = 3L/2 - c t for x-upper, c t - L/2 for x-lower), so
+
+    R(face, t) = sum_w d_n(x) g(x) / sum_w g(x)^2,   g = (eps n0 / 2) G(x - x_image(t)) minus its mean over w
+
+(d_n: the density difference with the reference; w: the nodes within FILTER_HALF_WIDTH pulse widths of the
+image, so that the other face's reflection is not seen; removing the mean of g over w makes a uniform offset
+of the short box not count). R = -1: a free end, the pulse comes back inverted (pressure node); R = +1:
+a wall. R_u, the same filter on V_x divided by the velocity a wave of that density has when it moves away
+from the face (-c/n0 for x-upper, +c/n0 for x-lower), checks that what comes back is such a wave: R_u = R.
+
+Plasma: --vth 0.1 --te 0.5 by default; --warm is the plasma of the wind matrix (vth 0.3, T_e 0.1).
+
 Usage:
-    mpirun -n 4 python3 pulse.py --kind fast --faces periodic --cells 800       # the reference
-    mpirun -n 4 python3 pulse.py --kind fast --faces s1 --ref <reference>/profiles.npz
+    mpirun --bind-to none -n 4 python3 pulse.py --kind fast --faces periodic --cells 800       # the reference
+    mpirun --bind-to none -n 4 python3 pulse.py --kind fast --faces s1 --ref <reference>/profiles.npz
+    mpirun --bind-to none -n 2 python3 pulse.py --kind fast --warm --faces periodic --cells 400
+    mpirun --bind-to none -n 2 python3 pulse.py --kind fast --warm --ref <warm reference>/profiles.npz
 """
 
 import argparse
@@ -39,12 +56,20 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from open_common import collect_profiles, fast_speed  # noqa: E402
+from open_common import (  # noqa: E402
+    add_wave_memory_argument,
+    collect_profiles,
+    fast_speed,
+    wave_memory_of,
+    wave_memory_suffix,
+)
 
 WORKTREE = Path(__file__).resolve().parents[3]
 DENSITY = 1.0
 CELLS_Y = 10
 PULSE_HALF_EXTENT = 3.0  # the pulse is "inside" within 3 widths of its centre
+WARM_VTH, WARM_TE = 0.3, 0.1  # --warm: the plasma of the wind matrix
+FILTER_HALF_WIDTH = 4.0  # the signed reflection reads the nodes within 4 pulse widths of the image
 
 
 def parse():
@@ -56,9 +81,11 @@ def parse():
     parser.add_argument("--b0", type=float, default=1.0)
     parser.add_argument("--vth", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.5)
+    parser.add_argument("--warm", action="store_true", help="the plasma of the wind matrix: vth 0.3, T_e 0.1")
     parser.add_argument("--stiffness", type=float, default=0.5, help="r of the open faces (0 drifts: not for sub-fast)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
     parser.add_argument("--fit-memory", type=float, default=None, help="open face key fit_memory")
+    add_wave_memory_argument(parser)
     parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open faces)")
     parser.add_argument("--seed", type=int, default=12334)
     parser.add_argument("--ppc", type=int, default=400)
@@ -73,7 +100,12 @@ def parse():
     parser.add_argument("--no-movie", action="store_true", help="skip pulse.mp4")
     parser.add_argument("--out", default=None)
     parser.add_argument("--tag", default="")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.warm:
+        args.vth, args.te = WARM_VTH, WARM_TE
+    # resolved here: the run name carries it (L / c of the short box, at the speed of the pulse)
+    args.wave_memory = wave_memory_of(args, args.cells * args.dx, Pulse(args).speed)
+    return args
 
 
 class Pulse:
@@ -103,8 +135,9 @@ def final_time(args, pulse):
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    stiff = f"_r{args.stiffness:g}" if args.faces == "open" else ""
-    name = f"{args.kind}_{args.faces}{stiff}_cells{args.cells}_seed{args.seed}{args.tag}"
+    stiff = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}" if args.faces == "open" else ""
+    plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
+    name = f"{args.kind}{plasma}_{args.faces}{stiff}_cells{args.cells}_seed{args.seed}{args.tag}"
     return WORKTREE / "build" / "runs" / "pulse" / name
 
 
@@ -124,6 +157,8 @@ def face(args, pulse):
     for key in ("max_amplitude", "fit_memory"):
         if getattr(args, key) is not None:
             entry[key] = getattr(args, key)
+    if args.wave_memory > 0:
+        entry["wave_memory"] = float(args.wave_memory)
     if args.layer_nu > 0:
         entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
     return entry
@@ -227,6 +262,41 @@ def energy(perturbation, sound2, dx):
     return dx * (on_nodes.sum(axis=1) + in_cells.sum(axis=1))
 
 
+def image_centres(pulse, t):
+    """Where the mirror images of the two outgoing halves stand at time t: the centres of the waves the
+    x-upper and the x-lower faces reflect."""
+    travelled = pulse.speed * np.asarray(t, dtype=float)
+    return {"x-upper": 1.5 * pulse.length - travelled, "x-lower": travelled - 0.5 * pulse.length}
+
+
+def signed_reflection(args, pulse, t, difference, after):
+    """R per face (density) and R_u per face (velocity), mean and sigma over the dumps `after`.
+
+    The reflected wave of x-upper moves toward -x: its velocity is -c dn / n0; that of x-lower moves
+    toward +x: +c dn / n0. A clean reflection gives R_u = R."""
+    x_nodes = np.arange(difference["n"].shape[1]) * args.dx
+    half = 0.5 * args.eps * DENSITY  # density amplitude of each outgoing half
+    # the two images meet in the middle: stop while their windows are still apart
+    apart = (2 * pulse.length - 2 * pulse.speed * t) > 2 * FILTER_HALF_WIDTH * pulse.width
+    after = after & apart
+    out = {}
+    for face, centre in image_centres(pulse, t[after]).items():
+        moving = -1.0 if face == "x-upper" else 1.0
+        density_ratio, velocity_ratio = [], []
+        for k, x_image in zip(np.flatnonzero(after), centre):
+            near_image = np.abs(x_nodes - x_image) <= FILTER_HALF_WIDTH * pulse.width
+            g = half * pulse.shape(x_nodes[near_image] - x_image + pulse.centre)
+            g = g - g.mean()
+            norm = float(g @ g)
+            density_ratio.append(float(difference["n"][k][near_image] @ g) / norm)
+            # a wave of density dn moving toward `moving` has velocity moving c dn / n0
+            velocity_ratio.append(float(difference["Vx"][k][near_image] @ g) / norm
+                                  / (moving * pulse.speed / DENSITY))
+        out[face] = {name: (np.mean(values), np.std(values) / np.sqrt(len(values)))
+                     for name, values in (("R", density_ratio), ("R_u", velocity_ratio))}
+    return out
+
+
 def analyse(args, pulse, out):
     data = read_profiles(args, pulse, out)
     lines = [f"[{out.name}]",
@@ -272,6 +342,10 @@ def analyse(args, pulse, out):
             f"{min(pulse.exit + pulse.arrival, comes_round):.1f}))",
             f"REFLECTED FRACTION: energy {100 * fraction:+.2f} % +- {100 * sigma:.2f} %, amplitude ~ {100 * amplitude:+.1f} %",
         ]
+        lines.append("SIGNED REFLECTION (reflected density / outgoing half; -1 free end, +1 wall; R_u from V_x):")
+        for face_name, values in signed_reflection(args, pulse, t, difference, after).items():
+            (R, R_sigma), (R_u, R_u_sigma) = values["R"], values["R_u"]
+            lines.append(f"    {face_name}: R = {R:+.3f} +- {R_sigma:.3f}   R_u = {R_u:+.3f} +- {R_u_sigma:.3f}")
         if pulse_energy < 5 * floor_sigma:
             lines.append("WARNING: the pulse is not above the noise: raise --eps or --ppc")
         if args.faces == "open":

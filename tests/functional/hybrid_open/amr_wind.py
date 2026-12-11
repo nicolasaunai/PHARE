@@ -21,10 +21,10 @@ Movie: maps of n and V_x on level 0 with the level-1 patches drawn and the faces
 level 0, level 1 and the unrefined run along x.
 
 Usage (from the worktree, PYTHONPATH set as for wind.py):
-    mpirun -n 2 python3 tests/functional/hybrid_open/amr_wind.py --face open --refine none
-    mpirun -n 2 python3 tests/functional/hybrid_open/amr_wind.py --face open --ref build/runs/amr_wind/open_r0.5_none
-    mpirun -n 1 python3 tests/functional/hybrid_open/amr_wind.py --face open --tag _1rank \\
-        --same build/runs/amr_wind/open_r0.5_static
+    mpirun --bind-to none -n 2 python3 tests/functional/hybrid_open/amr_wind.py --face open --refine none
+    mpirun --bind-to none -n 2 python3 tests/functional/hybrid_open/amr_wind.py --face open --ref build/runs/amr_wind/open_r0.5_wm137_none
+    mpirun --bind-to none -n 1 python3 tests/functional/hybrid_open/amr_wind.py --face open --tag _1rank \\
+        --same build/runs/amr_wind/open_r0.5_wm137_static
 """
 
 import argparse
@@ -36,7 +36,17 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from open_common import collect_profiles, effective_samples, level0_nodes, odd_even_in_sigma, yee_profile  # noqa: E402
+from open_common import (  # noqa: E402
+    add_wave_memory_argument,
+    collect_profiles,
+    effective_samples,
+    face_wave_speed,
+    level0_nodes,
+    odd_even_in_sigma,
+    wave_memory_of,
+    wave_memory_suffix,
+    yee_profile,
+)
 
 WORKTREE = HERE.parents[2]
 DENSITY = 1.0
@@ -48,6 +58,7 @@ def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--face", default="open", choices=("open", "s1"))
     parser.add_argument("--stiffness", type=float, default=0.5)
+    add_wave_memory_argument(parser)
     parser.add_argument("--refine", default="static", choices=("static", "none"))
     parser.add_argument("--box-cells", type=int, default=16, help="coarse cells of the level-1 box along x and y")
     parser.add_argument("--velocity", type=float, default=0.5)
@@ -69,7 +80,11 @@ def parse():
     parser.add_argument("--no-movie", action="store_true")
     parser.add_argument("--out", default=None)
     parser.add_argument("--tag", default="")
-    return parser.parse_args()
+    args = parser.parse_args()
+    # resolved here: the run name carries it (L / c_f of the level-0 box along x)
+    args.wave_memory = wave_memory_of(args, args.cells[0] * args.dx,
+                                      face_wave_speed(DENSITY, args.vth, args.te, np.array([0.0, 0.0, args.bz])))
+    return args
 
 
 class Wind:
@@ -83,7 +98,7 @@ class Wind:
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    face = f"open_r{args.stiffness:g}" if args.face == "open" else "s1"
+    face = f"open_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}" if args.face == "open" else "s1"
     return WORKTREE / "build" / "runs" / "amr_wind" / f"{face}_{args.refine}{args.tag}"
 
 
@@ -106,7 +121,8 @@ def setup(args, wind, out):
              "populations": {"protons": {"density": DENSITY, "vth": [args.vth] * 3}}}
     upper = ({"type": "prescribed-hybrid-face", **known, "fixed_B": False, "fixed_E": False} if args.face == "s1"
              else {"type": "open", "stiffness": args.stiffness,
-                   **({"total_pressure": wind.total_pressure} if args.stiffness > 0 else {})})
+                   **({"total_pressure": wind.total_pressure} if args.stiffness > 0 else {}),
+                   **({"wave_memory": float(args.wave_memory)} if args.wave_memory > 0 else {})})
     refinement = {}
     if args.refine == "static":
         refinement = {"refinement_boxes": {"L0": {"B0": level1_box(args)}}}
@@ -174,7 +190,8 @@ def fine_profiles(run, times):
 
 
 def fine_face_node_along_y(hier):
-    """n on the level-1 face node (largest fine x index), along y, over the level-1 patches that touch it."""
+    """n on the level-1 face node (largest fine x index), along y, over the level-1 patches that touch it:
+    every fine node from the lower coarse-fine corner to the upper one."""
     level = hier.level(1)
     face_x = max(patch.box.upper[0] for patch in level.patches) + 1
     column = {}
@@ -183,7 +200,9 @@ def fine_face_node_along_y(hier):
             continue
         pd = patch.patch_datas["value"] if "value" in patch.patch_datas else list(patch.patch_datas.values())[0]
         values = np.asarray(pd[patch.box])  # domain nodes, +1 per direction
-        for j in range(values.shape[1] - 1):
+        # every node, both ends included: a node shared by two patches holds one value, and the
+        # last node of the last patch is the upper coarse-fine corner
+        for j in range(values.shape[1]):
             column[patch.box.lower[1] + j] = values[-1, j]
     return np.array([column[j] for j in sorted(column)])
 
@@ -196,10 +215,22 @@ def level1_boxes(hier, dx_fine):
              (p.box.upper[1] + 1) * dx_fine) for p in hier.level(1).patches]
 
 
+def fine_face_node_count(args):
+    """Fine nodes along y on the face of the static box, corner to corner."""
+    return RATIO * args.box_cells + 1
+
+
+def stale_face_column(path, args):
+    """True for a profiles_l1.npz written before the face column kept its upper corner node."""
+    if not path.exists():
+        return False
+    return np.load(path)["face_n_y"].shape[1] != fine_face_node_count(args)
+
+
 def read_everything(args, out):
     """profiles_l0.npz (as wind.py), profiles_l1.npz (refined runs), maps.npz (movie)."""
     paths = {name: out / f"{name}.npz" for name in ("profiles_l0", "profiles_l1", "maps")}
-    if args.analyse_only and paths["profiles_l0"].exists():
+    if args.analyse_only and paths["profiles_l0"].exists() and not stale_face_column(paths["profiles_l1"], args):
         return {name: dict(np.load(path)) if path.exists() else None for name, path in paths.items()}
     from pyphare.pharesee.run import Run
 
@@ -288,12 +319,16 @@ def check_fine_face(checks, fine, late):
         amplitude, in_sigma = odd_even_in_sigma(fine[name][late].mean(axis=0))
         checks.gate(f"L1 {name} 2dx", bool(not np.isfinite(in_sigma) or in_sigma <= 3.0),
                     f"{amplitude:.2e}, {in_sigma:.1f} x interior")
+    # the corner node and the next one at each end of the fine face, against the middle of the face
     along_y, sigma = late_mean_sigma(fine["face_n_y"][late])
-    middle = along_y[2:-2].mean()
-    ends = np.array([along_y[0], along_y[-1]])
-    z = (ends - middle) / np.maximum(sigma[[0, -1]], 1e-12)
+    middle = along_y[4:-4].mean()
+    near_corners = [0, 1, -2, -1]
+    ends = along_y[near_corners]
+    z = (ends - middle) / np.maximum(sigma[near_corners], 1e-12)
     checks.gate("L1 face node at the coarse-fine corners", bool(np.all(np.abs(z) <= 3.0)),
-                f"n at the two ends {ends[0]:.4f} {ends[1]:.4f} vs middle {middle:.4f} ({z[0]:+.1f}, {z[1]:+.1f} sigma)")
+                "n at the lower corner, next node | next node, upper corner: "
+                + " ".join(f"{value:.4f}" for value in ends[:2]) + " | " + " ".join(f"{value:.4f}" for value in ends[2:])
+                + f" vs middle {middle:.4f} (" + ", ".join(f"{value:+.1f}" for value in z) + " sigma)")
 
 
 def check_same(checks, mine, other_dir, names=("n", "Vx", "Bz", "Ey", "Ex")):

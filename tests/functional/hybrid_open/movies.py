@@ -4,6 +4,7 @@ Movies of the open-boundary functional runs (Nicolas: one artifact with movies a
     render_frames(frames_dir, count, draw)   one PNG per frame, draw(fig, k) fills a fresh figure
     assemble(frames_dir, mp4)                ffmpeg if installed (H.264, yuv420p, even sizes); else the PNGs stay
     wind_movie(run_dir, reference_dir, wind) space-time picture + animated profiles (n, V_x, B_t, E_t)
+    face_movie(run_dir, wind)                the last 30 cells in 2D (B_z, B_x, n) + rms over y versus x and t
     pulse_movie(run_dir, reference_dir)      the pulse leaving the short box, next to the long periodic box
     map_frame(...)                           2D maps with the faces drawn and optional patch boxes (Harris, AMR)
 
@@ -159,6 +160,65 @@ def wind_movie(run_dir, reference_dir, wind, title=""):
     assemble(frames, run_dir / "profiles.mp4")
 
 
+def face_movie(run_dir, wind, title="", cells_shown=30):
+    """face.mp4 (or frames in face_frames/) from face_maps.npz: the last `cells_shown` cells of the box in 2D,
+    B_z, B_x, n minus the wind, one fixed colour scale per field for the whole movie (a growing pattern
+    shows as a growing pattern), and the rms over y versus x at this time with its history at the face."""
+    plt = _pyplot()
+    run_dir = Path(run_dir)
+    path = run_dir / "face_maps.npz"
+    if not path.exists():
+        return
+    maps = dict(np.load(path))
+    t, dx = maps["t"], float(maps["dx"])
+    nominal = {"Bz": float(wind.B[2]), "Bx": float(wind.B[0]), "n": 1.0}
+    labels = {"Bz": "B_z - wind", "Bx": "B_x - wind", "n": "n - wind"}
+    shown = {}
+    for name in nominal:
+        offset_x, offset_y = maps[f"{name}_offset"]
+        window = maps[name][:, -(cells_shown + (1 if offset_x == 0.0 else 0)):, :] - nominal[name]
+        x = (np.arange(maps[name].shape[1]) + offset_x)[-window.shape[1]:] * dx
+        y = (np.arange(window.shape[2]) + offset_y) * dx
+        limit = max(float(np.nanpercentile(np.abs(window), 99.8)), 1e-6)
+        shown[name] = (window, x, y, limit)
+    rms = {name: np.sqrt(np.nanmean((maps[name] - np.nanmean(maps[name], axis=-1, keepdims=True)) ** 2, axis=-1))
+           for name in nominal}
+    x_all = {name: (np.arange(maps[name].shape[1]) + maps[f"{name}_offset"][0]) * dx for name in nominal}
+    face_x = x_all["n"][-1]
+    near = {name: values[:, -5:].max(axis=1) for name, values in rms.items()}
+    rms_top = 1.1 * max(float(np.nanmax(values)) for values in rms.values())
+    colours = {"Bz": "tab:red", "Bx": "tab:blue", "n": "k"}
+
+    def draw(fig, k):
+        axes = fig.subplots(2, 3, gridspec_kw={"height_ratios": [3, 2]})
+        for ax, (name, (window, x, y, limit)) in zip(axes[0], shown.items()):
+            mesh = ax.pcolormesh(x, y, window[k].T, cmap="RdBu_r", vmin=-limit, vmax=limit, shading="nearest")
+            ax.axvline(face_x, color=FACE_COLOURS["open"], lw=4)
+            ax.set_title(labels[name], fontsize=10)
+            ax.set_xlabel("x")
+            fig.colorbar(mesh, ax=ax)
+        axes[0][0].set_ylabel("y (periodic)")
+        for name, values in rms.items():
+            axes[1][0].plot(x_all[name], values[k], color=colours[name], lw=1, label=name)
+        axes[1][0].axvline(face_x, color=FACE_COLOURS["open"], lw=2)
+        axes[1][0].set_ylim(0, rms_top)
+        axes[1][0].set_title("rms over y, whole box", fontsize=10)
+        axes[1][0].legend(fontsize=8)
+        for name, values in near.items():
+            axes[1][1].semilogy(t, np.maximum(values, 1e-6), color=colours[name], lw=1, label=name)
+        axes[1][1].axvline(t[k], color="0.5", lw=0.8)
+        axes[1][1].set_title("rms over y, worst of the last 5 cells", fontsize=10)
+        axes[1][1].set_xlabel("t")
+        axes[1][2].axis("off")
+        axes[1][2].text(0.0, 0.9, f"t = {t[k]:.1f}\nB = {tuple(round(float(b), 3) for b in wind.B)}\n"
+                        f"V = {tuple(round(float(v), 3) for v in wind.V[:2])}\n"
+                        "orange line: the face under test", va="top", fontsize=10)
+        fig.suptitle(title or run_dir.name, fontsize=11)
+
+    frames = render_frames(run_dir / "face_frames", t.size, draw, figsize=(13, 7))
+    assemble(frames, run_dir / "face.mp4")
+
+
 # --------------------------------------------------------------------------------------------
 # pulses
 # --------------------------------------------------------------------------------------------
@@ -230,17 +290,17 @@ def map_frame(fig, maps, extent, faces, title, boxes=(), contours=None, side_plo
     rows = (panels + 1) // 2
     axes = fig.subplots(rows, columns, squeeze=False).ravel()
     x0, x1, y0, y1 = extent
-    for ax, (label, image) in zip(axes, maps.items()):
+    for panel, (ax, (label, image)) in enumerate(zip(axes, maps.items())):
         limit = max(np.nanpercentile(np.abs(image), 99.5), 1e-9)
         symmetric = np.nanmin(image) < 0 < np.nanmax(image)
         mesh = ax.imshow(image.T, origin="lower", extent=extent, aspect="auto",
                          cmap="RdBu_r" if symmetric else "viridis",
-                         vmin=-limit if symmetric else np.nanmin(image), vmax=limit if symmetric else limit)
+                         vmin=-limit if symmetric else np.nanmin(image), vmax=limit if symmetric else np.nanmax(image))
         fig.colorbar(mesh, ax=ax)
-        if contours is not None:
+        if contours is not None and panel == 0:  # the field lines on the first map only
             xs = np.linspace(x0, x1, contours.shape[0])
             ys = np.linspace(y0, y1, contours.shape[1])
-            ax.contour(xs, ys, contours.T, levels=16, colors="k", linewidths=0.5)
+            ax.contour(xs, ys, contours.T, levels=24, colors="k", linewidths=0.4)
         for location, kind in faces.items():
             colour = FACE_COLOURS.get(kind, "k")
             if location.startswith("x"):

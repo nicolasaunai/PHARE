@@ -29,7 +29,7 @@ The first and last dumps list the level-1 patches and whether they touch x-upper
 reads them again without running).
 
 Usage:
-    mpirun -n 2 python3 amr_face.py --refine tagging --upper open
+    mpirun --bind-to none -n 2 python3 amr_face.py --refine tagging --upper open
 """
 
 import argparse

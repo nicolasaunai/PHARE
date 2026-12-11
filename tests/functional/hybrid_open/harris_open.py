@@ -14,7 +14,7 @@ THE FIRST CASE (defaults), and why
     Units: PHARE's (B0 = 1, n0 = 1, so V_A0 = 1, d_i0 = 1, Omega_ci0 = 1).
     Lobes   n_b = 0.25: lobe V_A,b = B0 / sqrt(n_b) = 2, lobe d_i = 2. Lobe beta 0.2:
             n_b (T_i + T_e) = 0.1, so the total pressure is K = 0.1 + B0^2 / 2 = 0.6, uniform at t = 0.
-    Sheet   n = n_b + 1 / cosh^2(y / L), L = 1 (2.5 cells), T_i from K (T_e = 0.1 everywhere, isothermal).
+    Sheet   n = n_b + 1 / cosh^2(y / L), L = 1 (2 cells at dx 0.5), T_i from K (T_e = 0.1 everywhere, isothermal).
     Drive   V_in = 0.2 = 0.1 V_A,b: E_drive = -V_in B0 = -0.2 on both y faces (sign: E_z = V_y B_x),
             i.e. 0.1 B0 V_A,b, the usual fast-reconnection rate in lobe units. Ramp 10 (T13).
     Box     128 x 64 cells, dx 0.5: L_x = 64 = 32 lobe d_i, L_y = 32; dt 0.003 (whistler at the grid scale:
@@ -51,8 +51,9 @@ DIAGNOSTICS (report.txt and timeseries.npz)
 Needs T13 (ramp_time on the prescribed face) for --ramp > 0; --ramp 0 runs without it (E_z steps at t = 0).
 
 Usage:
-    mpirun -n 4 python3 harris_open.py                        # the first case
-    mpirun -n 4 python3 harris_open.py --stiffness 0          # the neutral open face
+    mpirun --bind-to none -n 8 python3 harris_open.py                        # r 0, wave_memory 15, L = 2 cells
+    mpirun --bind-to none -n 8 python3 harris_open.py --sheet 2              # L = 4 cells, same cost
+    mpirun --bind-to none -n 8 python3 harris_open.py --dx 0.25 --dt 0.00125 --largest-patch 32   # L = 4 cells, box 32 x 16, 2x cost
     python3 harris_open.py --analyse-only
 """
 
@@ -64,10 +65,12 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from open_common import level0_nodes  # noqa: E402
+from open_common import add_wave_memory_argument, level0_nodes, wave_memory_of, wave_memory_suffix  # noqa: E402
 
 WORKTREE = Path(__file__).resolve().parents[3]
 B0 = 1.0
+HARRIS_WAVE_MEMORY = 15.0
+FACE_INSIDE_CELLS = 6  # the face numbers compare the face node with the node this many cells inside
 PEAK_DENSITY = 1.0  # sheet density above the lobes
 
 
@@ -75,7 +78,13 @@ def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--vin", type=float, default=0.2, help="driven inflow speed (code units)")
     parser.add_argument("--ramp", type=float, default=10.0, help="ramp time of the drive (T13); 0 = a step")
-    parser.add_argument("--stiffness", type=float, default=0.5)
+    parser.add_argument("--stiffness", type=float, default=0.0,
+                        help="r of the open x faces; 0 (default): no anchor, the face follows the slow evolution of "
+                             "the driven sheet (a fixed total_pressure is wrong once the drive raises B_up)")
+    add_wave_memory_argument(parser)
+    # the sheet is driven: the slab beyond the face evolves on ~10, so W must follow it (run mb: 256 held the
+    # initial profile and the face pumped plasma in); 15 damps only what changes faster than that
+    parser.set_defaults(wave_memory=HARRIS_WAVE_MEMORY)
     parser.add_argument("--layer-nu", type=float, default=0.05, help="nu_max of 10-cell damping layers at the x faces")
     parser.add_argument("--background", type=float, default=0.25, help="lobe density n_b")
     parser.add_argument("--lobe-beta", type=float, default=0.2)
@@ -83,8 +92,11 @@ def parse():
     parser.add_argument("--perturbation", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.1)
     parser.add_argument("--cells", type=int, nargs=2, default=(128, 64))
+    parser.add_argument("--largest-patch", type=int, default=32,
+                        help="largest patch, in cells per direction: 32 cuts 128 x 64 into 8 equal patches, one per rank "
+                             "on 8 ranks (one particle count per cell, weights carry n: the patches cost the same)")
     parser.add_argument("--dx", type=float, default=0.5)
-    parser.add_argument("--dt", type=float, default=0.003)
+    parser.add_argument("--dt", type=float, default=0.0025, help="dump times must be multiples of it")
     parser.add_argument("--nu", type=float, default=0.002, help="hyper-resistivity")
     parser.add_argument("--eta", type=float, default=0.001, help="resistivity")
     parser.add_argument("--ppc", type=int, default=50)
@@ -95,7 +107,12 @@ def parse():
     parser.add_argument("--no-movie", action="store_true", help="skip harris.mp4")
     parser.add_argument("--out", default=None)
     parser.add_argument("--tag", default="")
-    return parser.parse_args()
+    args = parser.parse_args()
+    # resolved here: the run name carries it. The x faces cross the lobes, where B is normal to them:
+    # the open face's own wave speed there is the sound speed, c^2 = (3 n_b T_i + n_b T_e) / n_b
+    lobe_speed = np.sqrt(3.0 * Sheet(args).lobe_ion_temperature + args.te)
+    args.wave_memory = wave_memory_of(args, args.cells[0] * args.dx, lobe_speed)
+    return args
 
 
 class Sheet:
@@ -141,7 +158,8 @@ class Sheet:
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    name = f"vin{args.vin:g}_r{args.stiffness:g}_nb{args.background:g}_c{args.cells[0]}x{args.cells[1]}{args.tag}"
+    name = (f"vin{args.vin:g}_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}_nb{args.background:g}"
+            f"_c{args.cells[0]}x{args.cells[1]}{args.tag}")
     return WORKTREE / "build" / "runs" / "harris" / name
 
 
@@ -166,10 +184,14 @@ def boundaries(args, sheet):
         if args.stiffness > 0:
             # the C++ takes B_n^2 / 2 off: lobes (B normal) hold n T, the sheet centre holds K
             entry["total_pressure"] = sheet.total_pressure
+        if args.wave_memory > 0:
+            entry["wave_memory"] = float(args.wave_memory)
         if args.layer_nu > 0:
             entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
         return entry
 
+    # the x faces are open, so pyphare lists them as Hall-free faces (boundary.hall_free_faces); the driven
+    # y faces impose E (fixed_E) and are not listed
     return {"xlower": open_face(), "xupper": open_face(), "ylower": driven(-1), "yupper": driven(+1)}
 
 
@@ -186,6 +208,7 @@ def setup(args, sheet, out):
         final_time=args.final_time,
         cells=tuple(args.cells),
         dl=(args.dx, args.dx),
+        largest_patch_size=(args.largest_patch, args.largest_patch),
         interp_order=1,
         refined_particle_nbr=4,
         hyper_resistivity=args.nu,
@@ -295,6 +318,14 @@ def one_dump(run, t, args, sheet, maps=None):
         maps["Vx"].append(Vx)
         maps["Ez"].append(Ez)
         maps["A"].append(flux_function(Bx, By, dl, dl))
+    # along each x face, per dump: the face node and the node FACE_INSIDE_CELLS inside (the band the fit reads
+    # is 1-2 nodes inside: a face-made deficit shows as face < inside), outward u_x, E_z
+    for name, face_index, inside_index, sign in (("xlower", 0, FACE_INSIDE_CELLS, -1.0),
+                                                 ("xupper", -1, -1 - FACE_INSIDE_CELLS, 1.0)):
+        numbers[f"face_n_{name}"] = n[face_index, :].copy()
+        numbers[f"face_n_inside_{name}"] = n[inside_index, :].copy()
+        numbers[f"face_uout_{name}"] = sign * Vx[face_index, :]
+        numbers[f"face_Ez_{name}"] = Ez[face_index, :].copy()
     numbers["Ez_int_xlower"], numbers["Ez_int_xupper"] = along(Ez[0, :], dl), along(Ez[-1, :], dl)
     numbers["Ez_int_ylower"], numbers["Ez_int_yupper"] = along(Ez[:, 0], dl), along(Ez[:, -1], dl)
     inside = 10
@@ -315,9 +346,43 @@ def face_profiles(run, t, args):
     return n, ux, Ez, inward_over_outward(n, ux, Pxx)
 
 
+def face_lines(series, args, sheet):
+    """Per dump, along each x face: in the sheet (|y - y_c| <= L) the face-node density over the density
+    FACE_INSIDE_CELLS inside and the outward u_x; in the lobes (|y - y_c| >= 4 L) the outward u_x; the lowest
+    face-node density. Inflow through the sheet (u_out < 0) with face < inside is the run-mb failure."""
+    y = np.arange(args.cells[1] + 1) * args.dx
+    centre = 0.5 * args.cells[1] * args.dx
+    in_sheet = np.abs(y - centre) <= args.sheet
+    in_lobes = np.abs(y - centre) >= 4 * args.sheet
+    lines = ["", f"x faces per dump: sheet = |y - {centre:g}| <= {args.sheet:g}, lobes = |y - {centre:g}| >= "
+             f"{4 * args.sheet:g}; n face / n {FACE_INSIDE_CELLS} cells inside (sheet), outward u_x (sheet, lobes), "
+             "min n on the face",
+             "     t |  x-lo: n_f/n_in  u_out sheet  u_out lobes  min n |  x-up: n_f/n_in  u_out sheet  u_out lobes  min n"]
+    for k, t in enumerate(series["t"]):
+        columns = []
+        for name in ("xlower", "xupper"):
+            face_n, inside_n = series[f"face_n_{name}"][k], series[f"face_n_inside_{name}"][k]
+            uout = series[f"face_uout_{name}"][k]
+            ratio = face_n[in_sheet].mean() / max(inside_n[in_sheet].mean(), 1e-12)
+            columns.append(f"{ratio:9.3f}  {uout[in_sheet].mean():+11.3f}  {uout[in_lobes].mean():+11.3f}  "
+                           f"{face_n.min():5.3f}")
+        lines.append(f"{t:6.1f} |        " + " |        ".join(columns))
+    return lines
+
+
+def resolution_line(args):
+    """Cells per sheet half-thickness, and what a (1/4, 1/2, 1/4) smoothing along the face does to the sheet
+    peak: -(dy / L)^2 / 2 of the sheet density for sech^2(y / L) (run mb: L = 2 dy, -12 %)."""
+    cells_per_sheet = args.sheet / args.dx
+    bias = 0.5 * (args.dx / args.sheet) ** 2
+    return (f"sheet half-thickness L = {args.sheet:g} = {cells_per_sheet:g} cells (want >= 4); a (1/4, 1/2, 1/4) "
+            f"smoothing along the face lowers the sheet peak by {100 * bias:.1f} % of the sheet density")
+
+
 def analyse(args, sheet, out):
     path = out / "timeseries.npz"
-    if args.analyse_only and path.exists():
+    has_face_numbers = path.exists() and "face_n_xupper" in np.load(path).files
+    if args.analyse_only and path.exists() and has_face_numbers:
         series = dict(np.load(path))
         run = None
     else:
@@ -343,6 +408,7 @@ def analyse(args, sheet, out):
         f"[{out.name}]  V_in {args.vin:g} = {args.vin / sheet.lobe_alfven:.2f} V_A,b; E_drive {sheet.drive:+g} "
         f"= {sheet.drive / sheet.lobe_alfven:+.2f} B0 V_A,b; open x faces, stiffness {args.stiffness:g}; ramp {args.ramp:g}",
         f"influx expected once ramped: {2 * args.background * args.vin * sheet.length[0]:.2f} per unit time",
+        resolution_line(args) + f"; wave_memory {args.wave_memory:g}",
         "",
         "     t | E_z(X)/E_drv  x_X  B_up  V_A,up | E_z mean on faces: x-lo  x-up  y-lo  y-up | V_x out: x-lo  x-up  max"
         " | mass  budget | flux budgets: Phi_y  Phi_x | stuck x-up: n  B_y  V_x",
@@ -356,6 +422,7 @@ def analyse(args, sheet, out):
             f" | {series['mass'][k]:7.1f}  {mass_budget[k]:+.2f} |             {flux_y_budget[k]:+.3f}  {flux_x_budget[k]:+.3f}"
             f" |             {series['stuck_n_xupper'][k]:+.3f}  {series['stuck_By_xupper'][k]:+.3f}  {series['stuck_Vx_xupper'][k]:+.3f}"
         )
+    lines += face_lines(series, args, sheet)
     if run is not None:
         n, ux, Ez, ratio = face_profiles(run, t[-1], args)
         lines += ["", f"x-upper face at t = {t[-1]:g}, along y (every 4th node): n, u_x, E_z, inward/outward particle flux"]
