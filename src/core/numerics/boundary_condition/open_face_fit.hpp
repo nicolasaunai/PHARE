@@ -48,6 +48,15 @@ inline constexpr int faceSumBandDepth = 3;
 
 
 /**
+ * @brief How many nodes beyond a physical end of the face the fit continues its state: the ghosts
+ * that the conditions of the face fill in the corner ghost boxes it rules, fields and particles.
+ */
+template<typename GridLayoutT>
+inline constexpr int faceEndOverhang
+    = std::max(GridLayoutT::options.field_ghost_width, GridLayoutT::options.particle_ghost_width);
+
+
+/**
  * @brief The cells whose particles the sum fields of a face need: the faceSumBandDepth cells next
  * to the face, along the whole patch and @p overhang cells beyond it along the face (the cells in
  * front of a neighbour: this patch holds the particles in transit there).
@@ -93,7 +102,8 @@ struct OpenFaceOnPatch
     OpenFaceOnPatch(BoundaryLocation const location, Box<int, dim> const& patchCells,
                     Box<int, dim> const& ghostBox)
         : normal{static_cast<std::size_t>(getDirection(location))}
-        , outward{static_cast<int>(getSide(location))}
+        , side{getSide(location)}
+        , outward{static_cast<int>(side)}
         , cellsAlongNormal{patchCells.upper[normal] - patchCells.lower[normal] + 1}
         , faceNodes{faceNodesOf_(patchCells)}
         , readNodes{readNodesOf_(patchCells, ghostBox)}
@@ -101,6 +111,7 @@ struct OpenFaceOnPatch
     }
 
     std::size_t normal;
+    Side side;
     int outward;             //!< +1 on an upper face, -1 on a lower face
     int cellsAlongNormal;    //!< thickness of the patch
     Box<int, dim> faceNodes; //!< the primal nodes on the face, over the patch
@@ -138,6 +149,32 @@ struct OpenFaceOnPatch
         return correction;
     }
 
+    /**
+     * @brief faceNodes, and @p overhang nodes more beyond each physical end of the face (a tangent
+     * along which it does not go on): where the ghost boxes of the corners it rules read it.
+     */
+    NO_DISCARD Box<int, dim> nodesWithEndsContinued(int const overhang) const
+    {
+        auto nodes = faceNodes;
+        for (auto const tangent : tangents())
+        {
+            if (!goesOnBelow_(tangent))
+                nodes.lower[tangent] -= overhang;
+            if (!goesOnAbove_(tangent))
+                nodes.upper[tangent] += overhang;
+        }
+        return nodes;
+    }
+
+    //! the face node nearest to @p node: the end node, for a node beyond an end of the face
+    NO_DISCARD Point nearestFaceNode(Point node) const
+    {
+        for (std::size_t direction = 0; direction < dim; ++direction)
+            node[direction] = std::clamp(node[direction], faceNodes.lower[direction],
+                                         faceNodes.upper[direction]);
+        return node;
+    }
+
 private:
     Box<int, dim> faceNodesOf_(Box<int, dim> const& patchCells) const
     {
@@ -163,13 +200,21 @@ private:
         return nodes;
     }
 
+    bool goesOnBelow_(std::size_t const tangent) const
+    {
+        return readNodes.lower[tangent] < faceNodes.lower[tangent];
+    }
+
+    bool goesOnAbove_(std::size_t const tangent) const
+    {
+        return readNodes.upper[tangent] > faceNodes.upper[tangent];
+    }
+
     bool endsTheFace_(Point const& node, std::size_t const tangent) const
     {
-        bool const goesOnBelow = readNodes.lower[tangent] < faceNodes.lower[tangent];
-        bool const goesOnAbove = readNodes.upper[tangent] > faceNodes.upper[tangent];
-        bool const atLowerEnd  = node[tangent] == faceNodes.lower[tangent];
-        bool const atUpperEnd  = node[tangent] == faceNodes.upper[tangent];
-        return (atLowerEnd and !goesOnBelow) or (atUpperEnd and !goesOnAbove);
+        bool const atLowerEnd = node[tangent] == faceNodes.lower[tangent];
+        bool const atUpperEnd = node[tangent] == faceNodes.upper[tangent];
+        return (atLowerEnd and !goesOnBelow_(tangent)) or (atUpperEnd and !goesOnAbove_(tangent));
     }
 };
 
@@ -397,32 +442,23 @@ NO_DISCARD std::optional<double> electronPressureAt(FieldT const* Pe, GridLayout
 
 
 /**
- * @brief Set, in @p state, the ghost state of every face node of one patch, for level
- * @p levelNumber.
+ * @brief The ghost state of every face node of one patch, in for_each_point order of
+ * face.faceNodes.
  *
  * @param populations the sum fields and mass of every population, in the ions' order: the ghost
  * state keeps it, so the particle conditions index it the same way.
  * @param B the magnetic field, its ghosts filled (the mean along a dual tangent reads one).
  * @param Pe the electron pressure; null where it is not computed yet. Where P_e is not known the
  * ghost state is the fit alone (a = 0).
- *
- * A node shared by two patches is set by both, to the same value: its sums are border-summed,
- * and so are those of the node beyond, which the smoothing reads.
  */
 template<std::size_t dim, typename FieldT, typename PressureFieldT, typename VecFieldT,
          typename GridLayoutT>
-void fitOpenFace(OpenFaceState<dim>& state, int const levelNumber, OpenFaceOnPatch<dim> const& face,
-                 std::vector<PopulationSumFields<FieldT>> const& populations, VecFieldT const& B,
-                 PressureFieldT const* Pe, GridLayoutT const& layout)
+NO_DISCARD std::vector<FaceNodeGhost>
+faceNodeGhosts(OpenFaceOptions const& options, OpenFaceOnPatch<dim> const& face,
+               std::vector<PopulationSumFields<FieldT>> const& populations, VecFieldT const& B,
+               PressureFieldT const* Pe, GridLayoutT const& layout)
 {
     using namespace open_face_fit_detail;
-
-    if (face.cellsAlongNormal < faceSumBandDepth)
-        throw std::runtime_error("open face: the fit reads nodes 1 and 2 inside the face, so a "
-                                 "patch touching it needs "
-                                 + std::to_string(faceSumBandDepth)
-                                 + " cells along the normal, got "
-                                 + std::to_string(face.cellsAlongNormal));
 
     // per population, per face node
     std::vector<std::vector<daughton::Sums>> fits;
@@ -441,18 +477,59 @@ void fitOpenFace(OpenFaceState<dim>& state, int const levelNumber, OpenFaceOnPat
         return here;
     };
 
+    std::vector<FaceNodeGhost> ghosts(face.faceNodes.size());
     for_each_point(face.faceNodes, [&](auto const& point) {
         auto const faceNode         = asNode<dim>(point);
-        auto const populationFits   = fitsAt(flatIndex(face.faceNodes, faceNode));
+        auto const nodeIndex        = flatIndex(face.faceNodes, faceNode);
+        auto const populationFits   = fitsAt(nodeIndex);
         auto const magneticSquares  = magneticSquaresAt(B, layout, face, faceNode);
         auto const electronPressure = electronPressureAt(Pe, layout, face, faceNode);
 
-        FaceNodeInput const input{populationFits,      magneticSquares.Bt2,
-                                  magneticSquares.Bn2, electronPressure.value_or(0.),
-                                  face.outward,        face.normal};
-        auto const options = electronPressure ? state.options() : withoutWave(state.options());
-        state.set(levelNumber, faceNode, ghostState(input, options));
+        FaceNodeInput const input{.populations = populationFits,
+                                  .Bt2         = magneticSquares.Bt2,
+                                  .Bn2         = magneticSquares.Bn2,
+                                  .Pe          = electronPressure.value_or(0.),
+                                  .side        = face.side,
+                                  .normal      = face.normal};
+        auto const nodeOptions = electronPressure ? options : withoutWave(options);
+        ghosts[nodeIndex]      = ghostState(input, nodeOptions);
     });
+    return ghosts;
+}
+
+
+/**
+ * @brief Set, in @p state, the ghost state of every face node of one patch, for level
+ * @p levelNumber (faceNodeGhosts), and beyond each physical end of the face the state of its end
+ * node (zero gradient along the face), over faceEndOverhang nodes: the corner ghost boxes that
+ * the face rules read them.
+ *
+ * A node shared by two patches is set by both, to the same value: its sums are border-summed,
+ * and so are those of the node beyond, which the smoothing reads. The messenger forgets the
+ * nodes of the level (OpenFaceState::clear) before its patches set them.
+ */
+template<std::size_t dim, typename FieldT, typename PressureFieldT, typename VecFieldT,
+         typename GridLayoutT>
+void fitOpenFace(OpenFaceState<dim>& state, int const levelNumber, OpenFaceOnPatch<dim> const& face,
+                 std::vector<PopulationSumFields<FieldT>> const& populations, VecFieldT const& B,
+                 PressureFieldT const* Pe, GridLayoutT const& layout)
+{
+    using namespace open_face_fit_detail;
+
+    if (face.cellsAlongNormal < faceSumBandDepth)
+        throw std::runtime_error("open face: the fit reads nodes 1 and 2 inside the face, so a "
+                                 "patch touching it needs "
+                                 + std::to_string(faceSumBandDepth)
+                                 + " cells along the normal, got "
+                                 + std::to_string(face.cellsAlongNormal));
+
+    auto const ghosts = faceNodeGhosts(state.options(), face, populations, B, Pe, layout);
+    for_each_point(face.nodesWithEndsContinued(faceEndOverhang<GridLayoutT>),
+                   [&](auto const& point) {
+                       auto const node     = asNode<dim>(point);
+                       auto const faceNode = face.nearestFaceNode(node);
+                       state.set(levelNumber, node, ghosts[flatIndex(face.faceNodes, faceNode)]);
+                   });
 }
 
 } // namespace PHARE::core

@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,9 @@ constexpr double dx = 0.1;
 
 using ParticleArrayT = ParticleArray<2>;
 using SumFieldsT     = PopulationSumFields<Field2D>;
+
+//! the centering of a quantity on the face nodes of an x face (primal along y)
+constexpr std::array<QtyCentering, 2> onANode{QtyCentering::primal, QtyCentering::primal};
 
 
 //! the 10 sum fields of one population on one patch, zeroed
@@ -292,7 +296,7 @@ TEST_F(OpenFaceFit2D, aUniformDriftingPlasmaGivesItsMomentsAtEveryFaceNode)
                 << "row " << j;
         }
         for (int j = 0; j <= nY; ++j)
-            EXPECT_EQ(0., state.amplitude(0, {faceCell, j}, QtyCentering::primal)) << "node " << j;
+            EXPECT_EQ(0., state.amplitude(0, {faceCell, j}, onANode)) << "node " << j;
     }
 }
 
@@ -312,10 +316,8 @@ TEST_F(OpenFaceFit2D, theAmplitudeIsZeroAtTheReferencePressureAndFollowsItsOffse
 
     for (int j = 0; j <= nY; ++j)
     {
-        EXPECT_NEAR(0., atReference.amplitude(0, {0, j}, QtyCentering::primal), 0.025)
-            << "node " << j;
-        EXPECT_NEAR(offset / amplitudeScale(),
-                    aboveReference.amplitude(0, {0, j}, QtyCentering::primal), 0.025)
+        EXPECT_NEAR(0., atReference.amplitude(0, {0, j}, onANode), 0.025) << "node " << j;
+        EXPECT_NEAR(offset / amplitudeScale(), aboveReference.amplitude(0, {0, j}, onANode), 0.025)
             << "node " << j;
     }
 }
@@ -333,7 +335,7 @@ TEST_F(OpenFaceFit2D, withoutElectronPressureTheStateIsTheFitAlone)
                 populationsOf(patch), patch.B, notComputedYet, patch.layout);
 
     for (int j = 0; j <= nY; ++j)
-        EXPECT_EQ(0., state.amplitude(0, {0, j}, QtyCentering::primal)) << "node " << j;
+        EXPECT_EQ(0., state.amplitude(0, {0, j}, onANode)) << "node " << j;
     EXPECT_NEAR(density, state.cellGhost(0, {0, 3}, 0).n, 0.05 * density);
 }
 
@@ -387,8 +389,8 @@ TEST_F(OpenFaceFit2D, twoPatchesAlongTheFaceGiveTheSameStateAsOne)
     fit(fromAbove, above, BoundaryLocation::XLower, Box<int, 2>{{-1, 3}, {-1, nY - 1}});
 
     auto const expectSameNode = [&](OpenFaceState<2> const& split, int const j) {
-        EXPECT_NEAR(fromOne.amplitude(0, {0, j}, QtyCentering::primal),
-                    split.amplitude(0, {0, j}, QtyCentering::primal), 1e-12)
+        EXPECT_NEAR(fromOne.amplitude(0, {0, j}, onANode), split.amplitude(0, {0, j}, onANode),
+                    1e-12)
             << "node " << j;
     };
     auto const expectSameCell = [&](OpenFaceState<2> const& split, int const j) {
@@ -406,6 +408,63 @@ TEST_F(OpenFaceFit2D, twoPatchesAlongTheFaceGiveTheSameStateAsOne)
         expectSameCell(fromBelow, j);
     for (int j = 4; j < nY; ++j)
         expectSameCell(fromAbove, j);
+}
+
+TEST_F(OpenFaceFit2D, beyondAPhysicalEndOfTheFaceTheStateIsThatOfTheEndNode)
+{
+    // the corner ghost boxes that the face rules read nodes beyond its ends: the fit continues the
+    // end node there (zero gradient along the face), over the ghost width (2 nodes at order 1).
+    // With a wave, the amplitude differs from node to node
+    Patch patch{domain, 1};
+    depositAsAfterTheBorderSums(patch, BoundaryLocation::XLower);
+    setUniformFields(patch);
+    OpenFaceState<2> state{
+        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + 0.5}, 0};
+    fit(state, patch, BoundaryLocation::XLower, lowerFaceGhosts);
+
+    int const overhang = faceEndOverhang<GridLayout2D>;
+    ASSERT_NE(0., state.amplitude(0, {0, 0}, onANode));
+    for (int beyond = 1; beyond <= overhang; ++beyond)
+    {
+        EXPECT_EQ(state.amplitude(0, {0, 0}, onANode), state.amplitude(0, {0, -beyond}, onANode));
+        EXPECT_EQ(state.amplitude(0, {0, nY}, onANode),
+                  state.amplitude(0, {0, nY + beyond}, onANode));
+    }
+
+    // the cells of the corner: both their nodes hold the end node's state, exactly. The cell -1
+    // has the nodes -1 (a copy of the end node) and 0 (the end node): it is the end node's state
+    auto const cornerCell = state.cellGhost(0, {-1, -overhang}, 0);
+    auto const nextToEnd  = state.cellGhost(0, {-1, -1}, 0);
+    EXPECT_EQ(nextToEnd.n, cornerCell.n);
+    EXPECT_EQ(nextToEnd.U, cornerCell.U);
+    EXPECT_EQ(nextToEnd.P, cornerCell.P);
+
+    // and that state is the plasma with the end node's wave: n_g = (1 + a) n. Statistically: the
+    // end node's s0 is (s1 + s2) / 2 of nodes 1, 2 with the half hat along the face doubled, so
+    // var(s0) = ppc w^2 (5/12 along the normal) (1/3 along the face) 4 = (5/9) n^2 / ppc, a
+    // relative sigma of 1.7 % at ppc = 2000 (the smoothing along the face only lowers it)
+    double const endAmplitude = state.amplitude(0, {0, 0}, onANode);
+    double const sigma        = std::sqrt(5. / (9. * ppc));
+    EXPECT_NEAR((1. + endAmplitude) * density, cornerCell.n,
+                4. * sigma * (1. + endAmplitude) * density);
+
+    // nothing beyond the ghost width
+    EXPECT_EQ(0., state.amplitude(0, {0, -overhang - 1}, onANode));
+    EXPECT_THROW((void)state.cellGhost(0, {-1, -overhang - 1}, 0), std::runtime_error);
+}
+
+TEST_F(OpenFaceFit2D, whereTheFaceGoesOnTheNeighbourSetsTheNodesNotThisPatch)
+{
+    // the patch holds rows 0 to 3: its face goes on above (a neighbour), ends below (physical)
+    Patch below{Box<int, 2>{{0, 0}, {nX - 1, 3}}, 1};
+    depositAsAfterTheBorderSums(below, BoundaryLocation::XLower);
+    setUniformFields(below);
+    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, 0};
+    fit(state, below, BoundaryLocation::XLower, Box<int, 2>{{-1, 0}, {-1, 4}});
+
+    EXPECT_NO_THROW((void)state.cellGhost(0, {-1, -1}, 0)); // below the physical end
+    EXPECT_NO_THROW((void)state.cellGhost(0, {-1, 3}, 0));  // its last own cell: nodes 3 and 4
+    EXPECT_THROW((void)state.cellGhost(0, {-1, 4}, 0), std::runtime_error); // node 5: neighbour's
 }
 
 TEST_F(OpenFaceFit2D, aPatchTooThinForNode2IsRefused)
