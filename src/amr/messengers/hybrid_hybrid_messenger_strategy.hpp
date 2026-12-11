@@ -444,17 +444,25 @@ namespace amr
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::applyParticleBoundaryConditions");
 
             assert(partBoundaryStrats_.size() == ions.size());
+            bool const isRootLevel = level.getLevelNumber() == rootLevelNumber;
             for (auto& patch : level)
+            {
+                // on the root level every ghost cell along a face has a same-level neighbour or
+                // is a physical corner: no neighbour list needed
+                auto const* sameLevelNeighbours
+                    = isRootLevel ? nullptr
+                                  : &sameLevelNeighbourBoxes_.at(level.getLevelNumber())
+                                         .at(patch->getGlobalId());
                 for (std::size_t i = 0; i < ions.size(); ++i)
                 {
                     // the strategies were made in the order of the populations
                     assert(partBoundaryStrats_[i]->populationName() == ions[i].name());
-                    partBoundaryStrats_[i]->apply(*patch, stage, time, dt);
+                    partBoundaryStrats_[i]->apply(*patch, stage, time, dt, sameLevelNeighbours);
                 }
+            }
 
             // the 10 sums of the Daughton fit were deposited at these stages, on the root level
             // (patch strategy): complete the nodes the patches share, ghost nodes included (D8)
-            bool const isRootLevel         = level.getLevelNumber() == rootLevelNumber;
             bool const depositsMomentsSums = stage == core::ParticleBoundaryStage::Init
                                              or stage == core::ParticleBoundaryStage::Moments;
             if (isRootLevel and depositsMomentsSums and anyFitFromMomentsSums_())
@@ -767,6 +775,13 @@ namespace amr
                 for (auto const& patch : *level)
                     ownership.emplace(patch->getGlobalId(),
                                       makeLevelGhostOwnershipFor<GridLayoutT>(*patch, neighbors));
+
+                auto& neighbourBoxes = sameLevelNeighbourBoxes_[levelNumber];
+                neighbourBoxes.clear();
+                for (auto const& patch : *level)
+                    neighbourBoxes.emplace(
+                        patch->getGlobalId(),
+                        sameLevelNeighbourBoxes<GridLayoutT::dimension>(*patch, neighbors));
                 PHARE_DEBUG_DO(checkLevelGhostOwnership<GridLayoutT>(
                                    *hierarchy, *level, [&](auto const& patch) -> auto const& {
                                        return ownership.at(patch.getGlobalId());
@@ -862,6 +877,7 @@ namespace amr
         void removeSameLevelSchedules_(int const levelNumber)
         {
             levelGhostOwnership_.erase(levelNumber);
+            sameLevelNeighbourBoxes_.erase(levelNumber);
             magPatchGhostsRefineSchedules.erase(levelNumber);
             elecPatchGhostsRefineSchedules.erase(levelNumber);
             patchGhostRefluxedSchedules.erase(levelNumber);
@@ -1577,6 +1593,12 @@ namespace amr
         std::map<int, std::map<SAMRAI::hier::GlobalId,
                                core::LevelGhostOwnership<GridLayoutT::dimension>>>
             levelGhostOwnership_;
+
+        // per refined level and patch, the same-level boxes near the patch: an open face draws
+        // its reservoir in front of the ghost cells no same-level neighbour covers
+        std::map<int, std::map<SAMRAI::hier::GlobalId,
+                               std::vector<core::Box<int, GridLayoutT::dimension>>>>
+            sameLevelNeighbourBoxes_;
 
 
         //! to grab particle leaving neighboring patches and inject into domain

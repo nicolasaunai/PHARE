@@ -68,6 +68,27 @@ namespace PHARE::core
  * reservoir (deeper than the particle ghost width) is never drawn. A warning is given once when a
  * ghost state makes (|u_n| + 3 v_th,n) dt / dx exceed that width.
  *
+ * On a refined level (the patch strategy gives the same-level neighbours,
+ * ParticleBoundaryData::sameLevelNeighbours) the ghost box can also overhang a coarse-fine edge
+ * along the face, in front of no same-level patch touching the face: nobody draws there. The
+ * patch then also draws this "coarse-fine overhang", so that entrants cross the face obliquely
+ * from there and the face node at the end of the patch is complete. Two patches touching the face
+ * can share overhang cells (a narrow coarse-fine gap between them, or a corner along a 2D face):
+ *  - reservoir: each draws its whole overhang (same keys: the same particles) and admits from it
+ *    only the entrants that land in its own cells. An entrant is thus admitted once, by the patch
+ *    that owns its cell, however far from the other one it lands (a single drawer could not hand
+ *    over a particle beyond its particle ghost width);
+ *  - ghost layer: drawn once, by the first of those patches in lexicographic order of their
+ *    boxes (the order of the level ghost particles' deposit, core::LevelGhostOwnership), and
+ *    deposited by it in its ghost nodes too: the border sums give the shared nodes their part,
+ *    as for a level ghost particle.
+ * Entrants from the patch's own front that land in a coarse-fine level-ghost cell are dropped
+ * (the coarser level holds the plasma there; its split particles are the level ghosts) and
+ * counted; those that go past the patch (through a thin patch, or farther than the particle ghost
+ * width) into cells no same-level patch can receive from it are dropped, counted and warned about
+ * once. On the root level nothing of this applies: the overhang is a same-level neighbour's front,
+ * or beyond a physical end.
+ *
  * Without a ghost state (null pointer, or the default constructor: what the factory registers
  * today), nothing comes in: particles leave, and the condition only hands its strays over at
  * Leavers, as the stub it replaces did.
@@ -138,6 +159,18 @@ public:
     //! true once the depth warning was given (see the class documentation)
     NO_DISCARD bool depthWarningIssued() const { return depthWarningIssued_; }
 
+    /** @brief The entrants dropped inside the domain on a refined level (never on the root). */
+    struct EntrantLosses
+    {
+        //! from the front of the own cells, landed beside the patch in a coarse-fine
+        //! level-ghost cell: expected at such an edge
+        std::size_t intoCoarseFineCells = 0;
+        //! from the front of the own cells, went past the patch (through a thin one, or farther
+        //! than the particle ghost width) into cells it cannot hand to a same-level patch
+        std::size_t pastThePatch = 0;
+    };
+    NO_DISCARD EntrantLosses const& entrantLosses() const { return losses_; }
+
     void apply(ParticleBoundaryStage const stage, data_type& data, BoundaryLocation const location,
                Box<int, dimension> const& ghostBox, GridLayoutT const& gridLayout,
                double const time, double const dt) override
@@ -148,7 +181,7 @@ public:
             return;
         }
 
-        Face const face{location, ghostBox, gridLayout};
+        Face const face = faceOn_(location, ghostBox, gridLayout, data.sameLevelNeighbours);
         switch (stage)
         {
             case ParticleBoundaryStage::StepStart:
@@ -191,45 +224,213 @@ private:
     //! depth of the reservoir, in cells: the particle ghost layer
     static constexpr int reservoirDepth = GridLayoutT::options.particle_ghost_width;
 
+    // everything deposited is within the particle ghost width of the patch, and the primal
+    // stencil of a particle in cell c ends at node c + 1 at order 1, c + 2 at orders 2 and 3
+    // (Interpolator::computeStartLeftShift): it must end within the field ghost nodes, the last
+    // of which is the last domain node (upper cell + 1) + field_ghost_width
+    static constexpr int stencilReachAbove = GridLayoutT::options.interp_order == 1 ? 1 : 2;
+    static_assert(reservoirDepth + stencilReachAbove <= GridLayoutT::options.field_ghost_width + 1,
+                  "a deposit near the face would write beyond the field ghost nodes");
+
     static constexpr std::uint64_t reservoirTag_  = 0x11;
     static constexpr std::uint64_t ghostLayerTag_ = 0x12;
 
 
+    using Box_t = Box<int, dimension>;
+
     /** @brief What the stages need to know of the face, on one patch, in AMR indices. */
     struct Face
     {
-        Face(BoundaryLocation const location, Box<int, dimension> const& ghostBox,
-             GridLayoutT const& layout)
-            : normal{static_cast<std::size_t>(getDirection(location))}
-            , level{layout.levelNumber()}
-            , ghostBox{ghostBox}
-            , ownCells{layout.AMRBox()}
-            , reservoirCells{frontOfOwnCells(ghostBox, ownCells)}
-            , neighbourCells{strayBoxes(ghostBox, ownCells)}
-            , meshSize{layout.meshSize()}
+        std::size_t normal; //!< 0, 1, 2: x, y, z
+        bool isLower;       //!< a lower face: the inside is toward larger indices
+        int level;
+        Box_t ghostBox;
+        Box_t ownCells;
+        std::array<double, dimension> meshSize;
+        //! the cells on the inner side of the face within the particle ghost width of the patch:
+        //! the farthest a stray can be handed over, and a deposit stays in the field ghost nodes
+        Box_t reachInside;
+        //! refined level: a cell inside the domain that is neither this patch's nor a
+        //! same-level neighbour's belongs to the coarser level
+        bool knowsCoarseFineCells;
+        Box_t frontCells; //!< the ghost cells in front of the own cells (a whole corner box)
+        //! refined level: the coarse-fine overhang, where the reservoir is drawn too
+        std::vector<Box_t> overhangCells;
+        //! refined level: the part of the overhang where this patch draws the ghost layer
+        std::vector<Box_t> ghostLayerOverhangCells;
+        std::vector<Box_t> neighbourCells; //!< where a stray can land
+
+        bool isBeyond(Point const& cell) const
         {
+            return isLower ? cell[normal] < ownCells.lower[normal]
+                           : cell[normal] > ownCells.upper[normal];
         }
 
-        std::size_t normal; //!< 0, 1, 2: x, y, z
-        int level;
-        Box<int, dimension> ghostBox;
-        Box<int, dimension> ownCells;
-        Box<int, dimension> reservoirCells;              //!< the ghost cells this patch draws
-        std::vector<Box<int, dimension>> neighbourCells; //!< where a stray can land
-        std::array<double, dimension> meshSize;
+        //! deeper than the patch along the normal: through it
+        bool isPastThePatch(Point const& cell) const
+        {
+            return isLower ? cell[normal] > ownCells.upper[normal]
+                           : cell[normal] < ownCells.lower[normal];
+        }
+
+        bool isTouchedBy(Box_t const& patch) const
+        {
+            return isLower ? patch.lower[normal] == ownCells.lower[normal]
+                           : patch.upper[normal] == ownCells.upper[normal];
+        }
+
+        //! the ghost cells beyond the face in front of @p patch's cells
+        Box_t frontOf(Box_t patch) const
+        {
+            patch.lower[normal] = ghostBox.lower[normal];
+            patch.upper[normal] = ghostBox.upper[normal];
+            return patch;
+        }
     };
 
 
+    static Face faceOn_(BoundaryLocation const location, Box_t const& ghostBox,
+                        GridLayoutT const& layout, std::vector<Box_t> const* sameLevelNeighbours)
+    {
+        auto const normal  = static_cast<std::size_t>(getDirection(location));
+        bool const isLower = getSide(location) == Side::Lower;
+        auto const own     = layout.AMRBox();
+        Face face{.normal                  = normal,
+                  .isLower                 = isLower,
+                  .level                   = layout.levelNumber(),
+                  .ghostBox                = ghostBox,
+                  .ownCells                = own,
+                  .meshSize                = layout.meshSize(),
+                  .reachInside             = reachInside_(own, normal, isLower),
+                  .knowsCoarseFineCells    = sameLevelNeighbours != nullptr,
+                  .frontCells              = frontOfOwnCells(ghostBox, own),
+                  .overhangCells           = {},
+                  .ghostLayerOverhangCells = {},
+                  .neighbourCells          = {}};
+
+        if (!face.knowsCoarseFineCells)
+        {
+            // root level: the overhang along the face is a neighbour's front, which it draws
+            face.neighbourCells = strayBoxes(ghostBox, own);
+            return face;
+        }
+        auto const neighbours       = inLexicographicOrder_(*sameLevelNeighbours);
+        auto const patchesAtTheFace = otherPatchesTouching_(face, neighbours);
+        face.overhangCells          = coarseFineOverhang_(face, patchesAtTheFace);
+        face.ghostLayerOverhangCells
+            = ghostLayerPartOf_(face.overhangCells, face, patchesAtTheFace);
+        face.neighbourCells = refinedNeighbourCells_(face, neighbours);
+        return face;
+    }
+
+
+    static Box_t reachInside_(Box_t const& own, std::size_t const normal, bool const isLower)
+    {
+        auto reach = grow(own, reservoirDepth);
+        if (isLower)
+            reach.lower[normal] = own.lower[normal];
+        else
+            reach.upper[normal] = own.upper[normal];
+        return reach;
+    }
+
+
+    //! sorted, so that the cells drawn (and their order) do not depend on how SAMRAI lists them
+    static std::vector<Box_t> inLexicographicOrder_(std::vector<Box_t> boxes)
+    {
+        std::ranges::sort(boxes, [](Box_t const& first, Box_t const& second) {
+            return lexicographicLess(first, second);
+        });
+        return boxes;
+    }
+
+
+    static std::vector<Box_t> withoutCellsOf_(std::vector<Box_t> const& boxes, Box_t const& hole)
+    {
+        std::vector<Box_t> rest;
+        for (auto const& box : boxes)
+            std::ranges::copy(boxMinus(box, hole), std::back_inserter(rest));
+        return rest;
+    }
+
+
+    //! the same-level patches touching the face, but this one. A same-level patch with this very
+    //! box (a SAMRAI overlap) is not told apart: both draw, as on the root level
+    static std::vector<Box_t> otherPatchesTouching_(Face const& face,
+                                                    std::vector<Box_t> const& neighbours)
+    {
+        std::vector<Box_t> patches;
+        std::ranges::copy_if(neighbours, std::back_inserter(patches), [&](Box_t const& neighbour) {
+            bool const isOverlappingTwin = neighbour == face.ownCells;
+            return face.isTouchedBy(neighbour) and !isOverlappingTwin;
+        });
+        return patches;
+    }
+
+
+    //! refined level: the ghost cells beside the front along the face that are in front of no
+    //! same-level patch touching the face (such a patch draws its own front)
+    static std::vector<Box_t> coarseFineOverhang_(Face const& face,
+                                                  std::vector<Box_t> const& patchesAtTheFace)
+    {
+        auto overhang = boxMinus(face.ghostBox, face.frontCells);
+        for (auto const& patch : patchesAtTheFace)
+            overhang = withoutCellsOf_(overhang, face.frontOf(patch));
+        return overhang;
+    }
+
+
+    /**
+     * @brief Refined level: the overhang cells where this patch draws the ghost layer, those not
+     * within the overhang (the particle ghost width) of a patch touching the face that comes
+     * first in lexicographic order: that one draws them. The patches touching the face share the
+     * index of the face along the normal, so the order compares their positions along the face
+     * only, and periodic images agree on it.
+     */
+    static std::vector<Box_t> ghostLayerPartOf_(std::vector<Box_t> overhang, Face const& face,
+                                                std::vector<Box_t> const& patchesAtTheFace)
+    {
+        for (auto const& patch : patchesAtTheFace)
+            if (lexicographicLess(patch, face.ownCells))
+                overhang = withoutCellsOf_(overhang, grow(patch, reservoirDepth));
+        return overhang;
+    }
+
+
+    //! refined level: the same-level neighbours' cells within reach, on the inner side of the face
+    static std::vector<Box_t> refinedNeighbourCells_(Face const& face,
+                                                     std::vector<Box_t> const& neighbours)
+    {
+        std::vector<Box_t> cells;
+        for (auto const& neighbour : neighbours)
+            if (auto const reachable = neighbour * face.reachInside)
+                cells.push_back(*reachable);
+        return cells;
+    }
+
+
     /** @brief Where a particle of the reservoir is after a straight move. */
-    enum class Landing { OwnCell, NeighbourCell, Elsewhere };
+    enum class Landing { OwnCell, NeighbourCell, CoarseFineCell, PastThePatch, Elsewhere };
 
     static Landing landingOf_(particle_type const& particle, Face const& face)
     {
-        if (isIn(particle.iCell, face.ownCells))
+        auto const& cell = particle.iCell;
+        if (isIn(cell, face.ownCells))
             return Landing::OwnCell;
-        if (isIn(particle.iCell, face.neighbourCells))
+        if (isIn(cell, face.neighbourCells))
             return Landing::NeighbourCell;
-        return Landing::Elsewhere; // still beyond the face, or out of the deposit's reach
+        bool const droppedInsideTheDomain = face.knowsCoarseFineCells and !face.isBeyond(cell);
+        if (!droppedInsideTheDomain)
+            return Landing::Elsewhere; // beyond the face, or (root) out of the deposit's reach
+        if (face.isPastThePatch(cell) or !isIn(cell, face.reachInside))
+            return Landing::PastThePatch;
+        return Landing::CoarseFineCell;
+    }
+
+    //! what this level's patches receive: the patch itself, or a neighbour through the exchange
+    static bool isReceived_(Landing const landing)
+    {
+        return landing == Landing::OwnCell or landing == Landing::NeighbourCell;
     }
 
 
@@ -239,7 +440,10 @@ private:
     {
         int level;
         Box<int, dimension> ghostBox;
-        Particles particles; //!< drawn at StepStart, beyond the face
+        Particles particles; //!< drawn at StepStart, beyond the face, in front of the own cells
+        //! drawn at StepStart in the coarse-fine overhang (refined level): only the entrants that
+        //! land in the own cells are this patch's, another patch drew the same particles
+        Particles overhangParticles;
         Particles entrants;  //!< came into the own cells at Refill
         Particles strays;    //!< came into a neighbour's cells at Refill
 
@@ -277,13 +481,23 @@ private:
                         double const dt)
     {
         reservoir.particles.clear();
+        reservoir.overhangParticles.clear();
         reservoir.entrants.clear();
         reservoir.strays.clear();
-        forEachDrawableCell_(face, [&](Point const& ghostCell, daughton::Moments const& ghost) {
-            drawCell_(reservoir.particles, ghostCell, ghost, face,
+        drawReservoirIn_(reservoir.particles, face.frontCells, face, time, dt);
+        for (auto const& cells : face.overhangCells)
+            drawReservoirIn_(reservoir.overhangParticles, cells, face, time, dt);
+    }
+
+    void drawReservoirIn_(Particles& into, Box_t const& cells, Face const& face, double const time,
+                          double const dt)
+    {
+        auto const drawOne = [&](Point const& ghostCell, daughton::Moments const& ghost) {
+            drawCell_(into, ghostCell, ghost, face,
                       generator_(ghostCell, time, reservoirTag_, face.level));
             warnOnceIfEntrantsAreMissed_(ghost, face, dt);
-        });
+        };
+        forEachDrawableCell_(face, cells, drawOne);
     }
 
 
@@ -294,8 +508,17 @@ private:
         predicted_ = reservoir.particles;
         ballisticAdvance(predicted_, face.meshSize, dt);
         std::erase_if(predicted_, [&](particle_type const& particle) {
-            return landingOf_(particle, face) == Landing::Elsewhere;
+            return !isReceived_(landingOf_(particle, face));
         });
+        if (!reservoir.overhangParticles.empty()) // refined level only: the root stays as it was
+        {
+            auto overhang = reservoir.overhangParticles;
+            ballisticAdvance(overhang, face.meshSize, dt);
+            std::ranges::copy_if(overhang, std::back_inserter(predicted_),
+                                 [&](particle_type const& particle) {
+                                     return landingOf_(particle, face) == Landing::OwnCell;
+                                 });
+        }
         interpolator_(predicted_, data.density, data.flux, layout);
     }
 
@@ -303,16 +526,26 @@ private:
     void admitEntrants_(Reservoir& reservoir, data_type& data, Face const& face, double const dt)
     {
         ballisticAdvance(reservoir.particles, face.meshSize, dt);
-        auto const landsIn = [&](Landing const landing) {
-            return [&face, landing](particle_type const& particle) {
-                return landingOf_(particle, face) == landing;
-            };
-        };
-        std::ranges::copy_if(reservoir.particles, std::back_inserter(reservoir.entrants),
-                             landsIn(Landing::OwnCell));
-        std::ranges::copy_if(reservoir.particles, std::back_inserter(reservoir.strays),
-                             landsIn(Landing::NeighbourCell));
-        reservoir.particles.clear(); // the rest did not come in: dropped
+        for (auto const& particle : reservoir.particles)
+        {
+            switch (landingOf_(particle, face))
+            {
+                case Landing::OwnCell: reservoir.entrants.push_back(particle); break;
+                case Landing::NeighbourCell: reservoir.strays.push_back(particle); break;
+                case Landing::CoarseFineCell: ++losses_.intoCoarseFineCells; break;
+                case Landing::PastThePatch: countParticlePastThePatch_(); break;
+                case Landing::Elsewhere: break; // still beyond the face: did not come in
+            }
+        }
+        // the overhang's other entrants are another patch's (it drew the same particles) or the
+        // coarser level's
+        ballisticAdvance(reservoir.overhangParticles, face.meshSize, dt);
+        std::ranges::copy_if(reservoir.overhangParticles, std::back_inserter(reservoir.entrants),
+                             [&](particle_type const& particle) {
+                                 return landingOf_(particle, face) == Landing::OwnCell;
+                             });
+        reservoir.particles.clear();
+        reservoir.overhangParticles.clear();
 
         data.domainParticles.reserve(data.domainParticles.size() + reservoir.entrants.size());
         for (auto const& entrant : reservoir.entrants)
@@ -347,10 +580,13 @@ private:
                             double const time)
     {
         ghostLayer_.clear();
-        forEachDrawableCell_(face, [&](Point const& ghostCell, daughton::Moments const& ghost) {
+        auto const drawGhostLayer = [&](Point const& ghostCell, daughton::Moments const& ghost) {
             drawCell_(ghostLayer_, ghostCell, ghost, face,
                       generator_(ghostCell, time, ghostLayerTag_, face.level));
-        });
+        };
+        forEachDrawableCell_(face, face.frontCells, drawGhostLayer);
+        for (auto const& cells : face.ghostLayerOverhangCells)
+            forEachDrawableCell_(face, cells, drawGhostLayer);
         interpolator_(ghostLayer_, data.density, data.flux, layout);
     }
 
@@ -360,9 +596,9 @@ private:
     //! calls @p fn(ghostCell, ghostState) for each ghost cell this patch draws where the
     //! population is present (drawableState: a thin one is not drawn, a cold one is, as a beam)
     template<typename Fn>
-    void forEachDrawableCell_(Face const& face, Fn&& fn) const
+    void forEachDrawableCell_(Face const& face, Box_t const& cells, Fn&& fn) const
     {
-        for_each_point(face.reservoirCells, [&](auto const& point) {
+        for_each_point(cells, [&](auto const& point) {
             Point const ghostCell = point.toArray();
             if (auto const ghost
                 = drawableState(state_->cellGhost(face.level, ghostCell, populationIndex_)))
@@ -423,6 +659,20 @@ private:
     }
 
 
+    //! unexpected: a thin patch, or a dt too long for the particle ghost width
+    void countParticlePastThePatch_()
+    {
+        ++losses_.pastThePatch;
+        if (pastThePatchWarningIssued_)
+            return;
+        pastThePatchWarningIssued_ = true;
+        std::cerr << "WARNING open boundary, population '" << populationName_
+                  << "': an entrant went past its patch into cells no patch of its level holds "
+                     "(a thin patch along the face, or a move longer than the particle ghost "
+                     "width): dropped. Further ones are counted silently.\n";
+    }
+
+
     // ---------------------------------------------------------------- the reservoirs
 
     Reservoir* findReservoir_(Face const& face)
@@ -436,7 +686,7 @@ private:
     {
         if (auto* reservoir = findReservoir_(face))
             return *reservoir;
-        return reservoirs_.emplace_back(Reservoir{face.level, face.ghostBox, {}, {}, {}});
+        return reservoirs_.emplace_back(Reservoir{face.level, face.ghostBox, {}, {}, {}, {}});
     }
 
     //! the step is over for this box: nothing is kept until the next StepStart
@@ -453,6 +703,8 @@ private:
     std::uint64_t seed_                = 0; //!< key base, drawn once if the population has no seed
     std::uint64_t populationKey_       = 0; //!< two populations must not get the same particles
     bool depthWarningIssued_           = false;
+    bool pastThePatchWarningIssued_    = false;
+    EntrantLosses losses_{};
 
     std::vector<Reservoir> reservoirs_{}; //!< a few: one per ghost box of this face on this rank
 

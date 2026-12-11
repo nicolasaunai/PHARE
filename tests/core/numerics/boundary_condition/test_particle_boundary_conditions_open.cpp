@@ -24,12 +24,14 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <numbers>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace PHARE::core;
@@ -816,6 +818,427 @@ TEST(OpenFace3D, aStepBringsParticlesIntoTheOwnCellsAndTheGhostLayerFillsTheFace
     for (auto const& stray : patchGhost)
     {
         EXPECT_FALSE(isIn(stray.iCell, layout.AMRBox()));
+    }
+}
+
+
+// ======================================================================== A6: refined levels
+// A refined level's patch touching the face can end, along the face, at a coarse-fine edge:
+// nobody of its level draws there. The patch strategy gives the condition the same-level
+// neighbours (ParticleBoundaryData::sameLevelNeighbours). The border sums are played by hand:
+// the value of a node is the sum of what every patch holding it in its arrays deposited there.
+
+namespace
+{
+//! a level-1 patch along the x-lower open face (x = 0), its ghost box overhanging along y by the
+//! particle ghost width, and the same-level patches the messenger would give it
+template<typename Layout>
+struct FinePatch2D
+{
+    using OpenT = ParticleBoundaryConditionOpen<ParticleArray<2>, Field2D, Layout>;
+    using Box_t = Box<int, 2>;
+
+    static constexpr int w      = Layout::options.particle_ghost_width;
+    static constexpr int gw     = Layout::options.field_ghost_width;
+    static constexpr int level  = 1;
+    static constexpr double dx  = 0.05;
+
+    FinePatch2D(Box_t const& cells_, std::shared_ptr<OpenFaceState<2>> const& state,
+                std::uint32_t const ppc, std::vector<Box_t> neighbours_)
+        : cells{cells_}
+        , layout{{dx, dx},
+                 {static_cast<std::uint32_t>(cells_.shape()[0]),
+                  static_cast<std::uint32_t>(cells_.shape()[1])},
+                 {cells_.lower[0] * dx, cells_.lower[1] * dx},
+                 cells_,
+                 level}
+        , ghostBox{{-w, cells_.lower[1] - w}, {-1, cells_.upper[1] + w}}
+        , neighbours{std::move(neighbours_)}
+        , domain{grow(cells_, w + 1)}
+        , patchGhost{grow(cells_, w + 1)}
+        , stock{grow(cells_, w + 1)}
+        , rho{"rho", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho), 0.}
+        , F{"F", layout, HybridQuantity::Vector::V}
+        , open{ParticleBoundaryInfo{"protons", ppc, 7}, state, 0}
+    {
+    }
+
+    void apply(ParticleBoundaryStage const stage, double const time, double const dt)
+    {
+        typename OpenT::data_type data{domain, patchGhost, stock, *(&rho), F};
+        data.sameLevelNeighbours = &neighbours;
+        open.apply(stage, data, BoundaryLocation::XLower, ghostBox, layout, time, dt);
+    }
+
+    //! a step with an empty domain: what came in is in domain, the strays in patchGhost
+    void step(double const time, double const dt)
+    {
+        domain.clear();
+        patchGhost.clear();
+        apply(ParticleBoundaryStage::StepStart, time, dt);
+        apply(ParticleBoundaryStage::Refill, time + dt, dt);
+        apply(ParticleBoundaryStage::Leavers, time + dt, dt);
+    }
+
+    //! a primal field of this patch at AMR node @p node; 0 where its arrays do not reach
+    double at(auto const& field, std::array<int, 2> const& node) const
+    {
+        std::array<int, 2> local;
+        for (std::size_t d = 0; d < 2; ++d)
+        {
+            local[d] = gw + node[d] - cells.lower[d];
+            if (local[d] < 0 or local[d] >= static_cast<int>(field.shape()[d]))
+                return 0.;
+        }
+        return field(local[0], local[1]);
+    }
+
+    Box_t cells;
+    Layout layout;
+    Box_t ghostBox;
+    std::vector<Box_t> neighbours;
+    ParticleArray<2> domain, patchGhost, stock;
+    Grid2D rho;
+    UsableTensorField<2, 1> F;
+    OpenT open;
+};
+
+//! what the border sums give a node: the sum over the patches holding it
+template<typename Patch>
+double borderSummed(std::initializer_list<Patch*> const patches, auto&& fieldOf,
+                    std::array<int, 2> const& node)
+{
+    double total = 0.;
+    for (auto* patch : patches)
+        total += patch->at(fieldOf(*patch), node);
+    return total;
+}
+
+//! a uniform level-0 table along x-lower: level-1 lookups read the same state anywhere
+std::shared_ptr<OpenFaceState<2>> uniformLevel0State(daughton::Moments const& ghost)
+{
+    return uniformState<2>(ghost, Box<int, 2>{{0, -4}, {0, 24}});
+}
+} // namespace
+
+
+template<typename Order>
+struct FineFaceOrder2D : testing::Test
+{
+    static constexpr std::size_t order = Order::value;
+    static constexpr PHARE::SimOpts sim{.dimension = 2, .interp_order = order};
+    static constexpr PHARE::HybridFieldOptions<sim> fieldOptions{};
+    using Layout = GridLayout<PHARE::HybridOptions<fieldOptions>{}>;
+    using Patch  = FinePatch2D<Layout>;
+};
+TYPED_TEST_SUITE(FineFaceOrder2D, Orders);
+
+TYPED_TEST(FineFaceOrder2D, everyFaceNodeIsCompleteAtACoarseFineEdgeAndAtANeighbour)
+{
+    // P: cells y in [8, 15], a coarse-fine edge below (y < 8), Q above (y in [16, 23]). P holds
+    // the level ghost particles of the coarse-fine cells beside it (split from level 0, which
+    // stops at the face: SAMRAI fills nothing beyond it). At level creation (dt = 0) Moments
+    // adds the ghost layer: the face node at y = 8 lacked its outer corner (a quarter) before
+    using Patch             = typename TestFixture::Patch;
+    using Deposit           = Interpolator<2, TestFixture::order>;
+    constexpr int w         = Patch::w;
+    std::uint32_t const ppc = 2000;
+    double const n          = 2.;
+    std::array<double, 3> const V{0.3, 0.1, 0.}, vth{1., 0.8, 0.6};
+    auto const state = uniformLevel0State(maxwellianGhost(n, V, vth));
+
+    Box<int, 2> const cellsP{{0, 8}, {7, 15}}, cellsQ{{0, 16}, {7, 23}};
+    Patch P{cellsP, state, ppc, {cellsQ}};
+    Patch Q{cellsQ, state, ppc, {cellsP}};
+
+    // the plasma near the face (the nodes checked read cells x <= 2)
+    loadMaxwellianInBox(P.domain, Box<int, 2>{{0, 8}, {3, 15}}, n, V, vth, ppc, 11,
+                        fnv1a64("protons"), Patch::level);
+    loadMaxwellianInBox(Q.domain, Box<int, 2>{{0, 16}, {3, 23}}, n, V, vth, ppc, 12,
+                        fnv1a64("protons"), Patch::level);
+    std::vector<Particle<2>> levelGhosts;
+    loadMaxwellianInBox(levelGhosts, Box<int, 2>{{0, 8 - w}, {3, 7}}, n, V, vth, ppc, 13,
+                        fnv1a64("protons"), Patch::level);
+    Deposit{}(P.domain, P.rho, P.F, P.layout);
+    Deposit{}(levelGhosts, P.rho, P.F, P.layout);
+    Deposit{}(Q.domain, Q.rho, Q.F, Q.layout);
+
+    P.apply(ParticleBoundaryStage::Moments, 0., 0.);
+    Q.apply(ParticleBoundaryStage::Moments, 0., 0.);
+
+    auto const rhoOf  = [](Patch& patch) -> auto& { return patch.rho; };
+    auto const fluxOf = [](Patch& patch) -> auto& { return patch.F[0]; };
+    for (int i : {0, 1})
+        for (int j = cellsP.lower[1]; j <= cellsP.upper[1] + 1; ++j) // both end nodes
+        {
+            SCOPED_TRACE("order " + std::to_string(TestFixture::order) + ", node ("
+                         + std::to_string(i) + ", " + std::to_string(j) + ")");
+            EXPECT_NEAR(n, borderSummed({&P, &Q}, rhoOf, {i, j}), 0.06 * n);
+            EXPECT_NEAR(n * V[0], borderSummed({&P, &Q}, fluxOf, {i, j}), 0.12);
+        }
+}
+
+
+TEST(FineFace2D, theEntrantsIntoThePatchCarryTheFluxOfItsOwnFaceCells)
+{
+    // the reservoir is uniform along the face: what lands in P's cells, from its own front, from
+    // the overhang at its coarse-fine edge and from Q's front (Q's strays), is on average the
+    // inward flux through P's face cells, obliquely crossing particles included
+    using Patch = FinePatch2D<GridLayout2D>;
+    std::uint32_t const ppc = 100;
+    double const n = 2., dt = 0.005, uIn = 0.5;
+    std::array<double, 3> const vth{1., 0.8, 0.6};
+    auto const state = uniformLevel0State(maxwellianGhost(n, {uIn, 1.5, 0.}, vth));
+    Box<int, 2> const cellsP{{0, 8}, {9, 15}}, cellsQ{{0, 16}, {9, 23}};
+    Patch P{cellsP, state, ppc, {cellsQ}};
+    Patch Q{cellsQ, state, ppc, {cellsP}};
+
+    int const steps = 400;
+    Entrants intoP;
+    for (int k = 0; k < steps; ++k)
+    {
+        double const time = 0.5 + k * dt;
+        P.step(time, dt);
+        Q.step(time, dt);
+        for (auto const& particle : P.domain)
+        {
+            EXPECT_TRUE(isIn(particle.iCell, cellsP));
+        }
+        intoP.add(P.domain, 1.);
+        for (auto const& stray : Q.patchGhost)
+        {
+            if (isIn(stray.iCell, cellsP))
+            {
+                intoP.add(std::array{stray}, 1.);
+            }
+        }
+    }
+
+    double const faceCellsSteps = static_cast<double>(cellsP.shape()[1] * steps);
+    double const expectedCount
+        = faceCellsSteps * ppc * dt / Patch::dx * inwardNumberFlux(uIn, vth[0]);
+    double const expectedMomentum
+        = faceCellsSteps * n * dt / Patch::dx * inwardMomentumFlux(uIn, vth[0]);
+    EXPECT_NEAR(expectedCount, static_cast<double>(intoP.count), 3. * std::sqrt(expectedCount));
+    EXPECT_NEAR(expectedMomentum, intoP.momentum, 3. * std::sqrt(intoP.momentumSquares));
+    EXPECT_GT(P.open.entrantLosses().intoCoarseFineCells, 0u); // some leave P's front downward
+    EXPECT_EQ(0u, P.open.entrantLosses().pastThePatch);
+}
+
+
+TEST(FineFace2D, anEntrantLandingInACoarseFineCellIsDroppedAndCounted)
+{
+    // a fast drift toward the coarse-fine edge below: many entrants from P's front land in the
+    // level ghost cells y = 7 (|v_y| dt / dx < 1: none farther). No neighbour: what is neither
+    // P's nor beyond the face is the coarser level's. The overhang's entrants that do not land in
+    // P are not P's to count (another patch may have drawn them)
+    using Patch = FinePatch2D<GridLayout2D>;
+    std::uint32_t const ppc = 100;
+    double const n = 2., dt = 0.005;
+    auto const state = uniformLevel0State(maxwellianGhost(n, {1., -4., 0.}, {1., 1., 1.}));
+    Box<int, 2> const cellsP{{0, 8}, {9, 15}};
+    Patch P{cellsP, state, ppc, {}};
+
+    P.apply(ParticleBoundaryStage::StepStart, 0.5, dt);
+    P.apply(ParticleBoundaryStage::Refill, 0.5 + dt, dt);
+    P.apply(ParticleBoundaryStage::Moments, 0.5 + dt, dt);
+    P.apply(ParticleBoundaryStage::Leavers, 0.5 + dt, dt);
+
+    EXPECT_GT(P.open.entrantLosses().intoCoarseFineCells, 0u);
+    EXPECT_EQ(0u, P.open.entrantLosses().pastThePatch);
+    EXPECT_EQ(0u, P.patchGhost.size()); // no neighbour: no stray
+    Entrants own;
+    own.add(P.domain, 1.);
+    for (auto const& particle : P.domain)
+    {
+        EXPECT_TRUE(isIn(particle.iCell, cellsP));
+    }
+    // ghost layer: the 8 cells in front of P and the overhang at both coarse-fine ends (one cell
+    // each at order 1), n per cell; then the entrants, the dropped ones not
+    EXPECT_NEAR(n * (8 + 2) + own.weight, totalOf(P.rho), 1e-9);
+}
+
+
+TEST(FineFace2D, anOverhangCellBetweenTwoPatchesIsDrawnOnce)
+{
+    // P (y in [8, 15]) and R (y in [17, 24]) leave one coarse-fine cell between them along the
+    // face, in the overhang of both: P, first in lexicographic order, draws its ghost layer. The
+    // ghost layer then fills each cell of the union of their ghost boxes once: y in [7, 25], 19
+    // cells (their reservoirs both draw it, each admitting only what lands in its own cells)
+    using Patch = FinePatch2D<GridLayout2D>;
+    double const n = 2.;
+    auto const state = uniformLevel0State(maxwellianGhost(n, {0.3, 0., 0.}, {1., 1., 1.}));
+    Box<int, 2> const cellsP{{0, 8}, {9, 15}}, cellsR{{0, 17}, {9, 24}};
+    Patch P{cellsP, state, 2000, {cellsR}};
+    Patch R{cellsR, state, 2000, {cellsP}};
+    P.apply(ParticleBoundaryStage::Moments, 0., 0.);
+    R.apply(ParticleBoundaryStage::Moments, 0., 0.);
+
+    EXPECT_NEAR(n * 19, totalOf(P.rho) + totalOf(R.rho), 1e-9);
+    EXPECT_NEAR(n * 10, totalOf(P.rho), 1e-9); // y in [7, 16]
+    // the face nodes on both sides of the gap get their outer half, once (no domain here)
+    auto const rhoOf = [](Patch& patch) -> auto& { return patch.rho; };
+    for (int const j : {16, 17})
+    {
+        EXPECT_NEAR(0.5 * n, borderSummed({&P, &R}, rhoOf, {0, j}), 0.05 * n) << "node " << j;
+    }
+}
+
+
+TEST(FineFace2D, entrantsFromAGapCellReachThePatchTheyLandIn)
+{
+    // the gap cell y = 16 between P and R: P draws its ghost layer, but both draw its reservoir
+    // (same particles) and each admits what lands in its own cells. A drift along +y carries
+    // many of them into R, farther than P could hand them over (P's particle ghost width ends at
+    // y = 16): R's entrants still carry the full flux of its face cells
+    using Patch = FinePatch2D<GridLayout2D>;
+    std::uint32_t const ppc = 100;
+    double const n = 2., dt = 0.005, uIn = 0.5;
+    std::array<double, 3> const vth{1., 0.8, 0.6};
+    auto const state = uniformLevel0State(maxwellianGhost(n, {uIn, 1.5, 0.}, vth));
+    Box<int, 2> const cellsP{{0, 8}, {9, 15}}, cellsR{{0, 17}, {9, 24}};
+    Patch P{cellsP, state, ppc, {cellsR}};
+    Patch R{cellsR, state, ppc, {cellsP}};
+
+    int const steps = 400;
+    Entrants intoR;
+    for (int k = 0; k < steps; ++k)
+    {
+        double const time = 0.5 + k * dt;
+        P.step(time, dt);
+        R.step(time, dt);
+        intoR.add(R.domain, 1.);
+        EXPECT_EQ(0u, P.patchGhost.size()); // R's cells are beyond P's reach: no stray
+    }
+    double const faceCellsSteps = static_cast<double>(cellsR.shape()[1] * steps);
+    double const expectedCount
+        = faceCellsSteps * ppc * dt / Patch::dx * inwardNumberFlux(uIn, vth[0]);
+    EXPECT_NEAR(expectedCount, static_cast<double>(intoR.count), 3. * std::sqrt(expectedCount));
+}
+
+
+TEST(FineFace3D, twoPatchesMeetingAtACornerAlongTheFaceDrawTheSharedOverhangOnce)
+{
+    // A (y, z in [0, 3]) and B (y, z in [4, 7]) touch the x-lower face and meet at the corner
+    // y = z = 4 along it. Their ghost boxes share 4 overhang cells: (3, 3) in front of A, (4, 4)
+    // in front of B, (3, 4) and (4, 3) in front of nobody, drawn by A only. The union of the
+    // ghost boxes has 36 + 36 - 4 = 68 cells: n each, once
+    using OpenT  = ParticleBoundaryConditionOpen<ParticleArray<3>, Field3D, GridLayout3D>;
+    using Box3   = Box<int, 3>;
+    double const n = 1.5, dx = 0.05;
+    std::uint32_t const ppc = 2000;
+    auto const state = uniformState<3>(maxwellianGhost(n, {0.5, 0.2, -0.1}, {1., 1., 1.}),
+                                       Box3{{0, -2, -2}, {0, 6, 6}});
+
+    struct Patch3D
+    {
+        Patch3D(Box3 const& cells_, std::shared_ptr<OpenFaceState<3>> const& state_,
+                std::uint32_t const ppc_, std::vector<Box3> neighbours_, double const dx_)
+            : cells{cells_}
+            , layout{{dx_, dx_, dx_},
+                     {static_cast<std::uint32_t>(cells_.shape()[0]),
+                      static_cast<std::uint32_t>(cells_.shape()[1]),
+                      static_cast<std::uint32_t>(cells_.shape()[2])},
+                     {cells_.lower[0] * dx_, cells_.lower[1] * dx_, cells_.lower[2] * dx_},
+                     cells_,
+                     /*level*/ 1}
+            , ghostBox{{-1, cells_.lower[1] - 1, cells_.lower[2] - 1},
+                       {-1, cells_.upper[1] + 1, cells_.upper[2] + 1}}
+            , neighbours{std::move(neighbours_)}
+            , domain{grow(cells_, 2)}
+            , patchGhost{grow(cells_, 2)}
+            , stock{grow(cells_, 2)}
+            , rho{"rho", HybridQuantity::Scalar::rho,
+                  layout.allocSize(HybridQuantity::Scalar::rho), 0.}
+            , F{"F", layout, HybridQuantity::Vector::V}
+            , open{ParticleBoundaryInfo{"protons", ppc_, 5}, state_, 0}
+        {
+        }
+        void levelCreationMoments()
+        {
+            OpenT::data_type data{domain, patchGhost, stock, *(&rho), F};
+            data.sameLevelNeighbours = &neighbours;
+            open.apply(ParticleBoundaryStage::Moments, data, BoundaryLocation::XLower, ghostBox,
+                       layout, 0., 0.);
+        }
+        //! the corner node (0, 4, 4), 0 where the arrays do not reach (order 1: 2 ghost nodes)
+        double cornerNode() const
+        {
+            int const gw = GridLayout3D::options.field_ghost_width;
+            return rho(gw + 0 - cells.lower[0], gw + 4 - cells.lower[1], gw + 4 - cells.lower[2]);
+        }
+        Box3 cells;
+        GridLayout3D layout;
+        Box3 ghostBox;
+        std::vector<Box3> neighbours;
+        ParticleArray<3> domain, patchGhost, stock;
+        Grid3D rho;
+        UsableTensorField<3, 1> F;
+        OpenT open;
+    };
+
+    Box3 const cellsA{{0, 0, 0}, {3, 3, 3}}, cellsB{{0, 4, 4}, {3, 7, 7}};
+    Patch3D A{cellsA, state, ppc, {cellsB}, dx};
+    Patch3D B{cellsB, state, ppc, {cellsA}, dx};
+    A.levelCreationMoments();
+    B.levelCreationMoments();
+
+    EXPECT_NEAR(n * 68, totalOf(A.rho) + totalOf(B.rho), 1e-8);
+    // the corner node gets the outer half of its shape from the 4 ghost cells around it, once
+    // (both patches hold it: the border sums add their parts)
+    EXPECT_NEAR(0.5 * n, A.cornerNode() + B.cornerNode(), 0.05 * n);
+}
+
+
+TEST(FineFace2D, aThinPatchLosesWhatCrossesItAndSaysSoOnce)
+{
+    // a 1-cell-thick patch along the face; entrants move about 1.2 cells: many go through it.
+    // Behind it: the coarser level (lost, counted, one warning), or a same-level neighbour (a
+    // stray, handed over), as far as the particle ghost width reaches
+    using Patch = FinePatch2D<GridLayout2D>;
+    std::uint32_t const ppc = 100;
+    double const n = 2., dt = 0.01;
+    auto const state = uniformLevel0State(maxwellianGhost(n, {6., 0., 0.}, {1., 1., 1.}));
+    Box<int, 2> const thin{{0, 8}, {0, 15}}, behind{{1, 8}, {9, 15}};
+
+    for (bool const neighbourBehind : {false, true})
+    {
+        SCOPED_TRACE(neighbourBehind ? "a neighbour behind" : "the coarser level behind");
+        Patch P{thin, state, ppc,
+                neighbourBehind ? std::vector<Box<int, 2>>{behind} : std::vector<Box<int, 2>>{}};
+        CerrCapture warnings;
+        for (int k = 0; k < 3; ++k)
+        {
+            double const time = 0.5 + k * dt;
+            P.domain.clear();
+            P.patchGhost.clear();
+            for (auto const stage : {ParticleBoundaryStage::StepStart,
+                                     ParticleBoundaryStage::PredictedMoments,
+                                     ParticleBoundaryStage::Refill, ParticleBoundaryStage::Moments,
+                                     ParticleBoundaryStage::Leavers})
+            {
+                EXPECT_NO_THROW(P.apply(stage, stage == ParticleBoundaryStage::StepStart
+                                                   ? time
+                                                   : time + dt,
+                                        dt));
+            }
+            for (auto const& particle : P.domain)
+            {
+                EXPECT_TRUE(isIn(particle.iCell, thin));
+            }
+            for (auto const& stray : P.patchGhost)
+            {
+                EXPECT_TRUE(neighbourBehind and isIn(stray.iCell, behind));
+                EXPECT_EQ(1, stray.iCell[0]); // within the particle ghost width
+            }
+        }
+        auto const& losses = P.open.entrantLosses();
+        EXPECT_GT(losses.pastThePatch, 0u);
+        EXPECT_EQ(1u, warnings.occurrencesOf("went past its patch"));
+        if (neighbourBehind)
+        {
+            EXPECT_GT(P.patchGhost.size(), 0u);
+        }
     }
 }
 

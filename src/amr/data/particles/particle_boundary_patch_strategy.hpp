@@ -6,6 +6,7 @@
 #include "amr/data/tensorfield/tensor_field_data.hpp"
 #include "amr/utilities/boundary/physical_boundary_boxes.hpp"
 
+#include "SAMRAI/hier/HierarchyNeighbors.h"
 #include "SAMRAI/hier/IntVector.h"
 #include "SAMRAI/hier/Patch.h"
 
@@ -31,6 +32,34 @@
 
 namespace PHARE::amr
 {
+
+/**
+ * @brief The boxes of the same-level patches near @p patch, periodic images included, @p patch
+ * itself left out: what a particle boundary condition needs on a refined level to tell a
+ * neighbour's cells from the coarse-fine level-ghost cells (core::ParticleBoundaryData).
+ *
+ * @p neighbors must find every patch whose particle ghost box overlaps that of @p patch:
+ * makeLevelGhostNeighbors (amr_utils.hpp) does. A periodic image of @p patch itself is kept: it is
+ * a neighbour for the cells it covers.
+ */
+template<std::size_t dimension>
+NO_DISCARD std::vector<core::Box<int, dimension>>
+sameLevelNeighbourBoxes(SAMRAI::hier::Patch const& patch,
+                        SAMRAI::hier::HierarchyNeighbors const& neighbors)
+{
+    auto const patchBox = phare_box_from<dimension>(patch.getBox());
+    std::vector<core::Box<int, dimension>> boxes;
+    for (auto const& neighbour :
+         neighbors.getSameLevelNeighbors(patch.getBox(), patch.getPatchLevelNumber()))
+    {
+        auto const box    = phare_box_from<dimension>(neighbour);
+        bool const isSelf = neighbour.getGlobalId() == patch.getGlobalId() and box == patchBox;
+        if (!isSelf)
+            boxes.push_back(box);
+    }
+    return boxes;
+}
+
 
 /**
  * @brief Applies the particle boundary conditions of a population on one patch.
@@ -172,9 +201,12 @@ public:
      * @param stage the moment of the step.
      * @param time the time of the stage (see core::ParticleBoundaryStage).
      * @param dt the duration of the step, 0 outside a step.
+     * @param sameLevelNeighbours on a refined level, the boxes of the same-level patches near
+     * @p patch (sameLevelNeighbourBoxes); null on the root level.
      */
     void apply(SAMRAI::hier::Patch const& patch, core::ParticleBoundaryStage const stage,
-               double const time, double const dt)
+               double const time, double const dt,
+               std::vector<core::Box<int, dimension>> const* sameLevelNeighbours = nullptr)
     {
         assertIDsSet_();
 
@@ -202,6 +234,7 @@ public:
                                *field_data_type::getField(patch, densityId_), flux};
                 if (hasSums())
                     data.sums = sumFields(patch);
+                data.sameLevelNeighbours = sameLevelNeighbours;
 
                 condition->apply(stage, data, boundaryBox.location, boundaryBox.box,
                                  field_data_type::getLayout(patch, densityId_), time, dt);

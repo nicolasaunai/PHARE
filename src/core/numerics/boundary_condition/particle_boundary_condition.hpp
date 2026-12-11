@@ -251,6 +251,11 @@ struct ParticleBoundaryData
     //! on the root level, for a population with a Daughton face: its 10 sum fields, completed by
     //! the border sums (daughton_face_sums.hpp). Null otherwise.
     std::array<FieldT*, 10> sums{};
+    //! on a refined level: the boxes of the same-level patches near this one (periodic images
+    //! included, this patch left out), so that a condition tells a neighbour's cells from the
+    //! coarse-fine level-ghost cells around the patch. Null on the root level, where every cell
+    //! around a patch is a neighbour's or beyond a physical face.
+    std::vector<Box<int, ParticleArrayT::dimension>> const* sameLevelNeighbours = nullptr;
 };
 
 
