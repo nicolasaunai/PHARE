@@ -1,0 +1,189 @@
+"""
+Helpers shared by the open-boundary functional scripts (wind.py, pulse.py, harris_open.py).
+2D runs, level 0. Nothing here starts a simulation.
+
+    fast_speed(...)                 fast speed along x of a uniform plasma (gamma_i = 3, isothermal electrons)
+    yee_profile(hier, name, ...)    mean over y of one field at its own nodes along x (no recentring)
+    collect_profiles(run, times)    the time series of every profile the reports need
+    effective_samples(series)       number of independent samples of a time series (autocorrelation)
+    trend(t, y, period)             relative change of y per `period`, from a straight-line fit
+    odd_even(values)                amplitude of the 2 dx (sawtooth) mode in a short window
+
+Why no recentring: pharesee's default (all_primal=True) averages B_y, B_z across the face, with a ghost
+value. Here every field is read where the code holds it:
+
+    primal along x (index i   -> x = i dx)        n, V, B_x, E_y, E_z     face node = last index
+    dual   along x (index i   -> x = (i + 1/2) dx) B_y, B_z, E_x          last inside = last index
+"""
+
+import numpy as np
+
+PRIMAL_X = ("n", "Vx", "Vy", "Vz", "Bx", "Ey", "Ez")
+DUAL_X = ("By", "Bz", "Ex")
+
+
+def fast_speed(n, vth, Te, B, normal=0):
+    """Fast speed along `normal`: c_s^2 = Te + 3 vth^2 (ions gamma 3, electrons isothermal), v_A^2 = B^2 / n."""
+    cs2 = Te + 3.0 * vth**2
+    va2 = float(np.dot(B, B)) / n
+    van2 = B[normal] ** 2 / n
+    return np.sqrt(0.5 * (cs2 + va2 + np.sqrt(max((cs2 + va2) ** 2 - 4.0 * cs2 * van2, 0.0))))
+
+
+def _patch_data(patch, name):
+    """The patch data called `name`, or the only one whose key ends with it (E and B component keys
+    differ between the recentred and the raw hierarchies)."""
+    if name in patch.patch_datas:
+        return patch.patch_datas[name]
+    matches = [key for key in patch.patch_datas if key.endswith(name)]
+    if len(matches) != 1:
+        raise KeyError(f"no single patch data for '{name}' among {list(patch.patch_datas)}")
+    return patch.patch_datas[matches[0]]
+
+
+def yee_profile(hier, name, level=0, ghosts_beyond=0, cells_x=None):
+    """Mean over y of field `name`, at each of its own nodes along x.
+
+    Returns (index, values): index is the AMR node index along x (add 1/2 for a dual field).
+    `ghosts_beyond` extra nodes are read beyond the x ends of the domain (ghost values, as written
+    in the file), to look at what the face conditions put there: only on the patches that touch an
+    end, which needs `cells_x`, the number of level-0 cells along x. Ghosts of inner patch borders
+    are never read.
+
+    Along y the last primal node of a patch is the first of the next one (or the periodic image):
+    it is left out, so every node counts once."""
+    sums, counts = {}, {}
+    for patch in hier.level(level).patches:
+        pd = _patch_data(patch, name)
+        data = np.asarray(pd.dataset[:])
+        ghosts = np.asarray(pd.ghosts_nbr)
+        nx = patch.box.shape[0]
+        primal_x = pd.centerings[0] == "primal"
+        size_x = nx + (1 if primal_x else 0)
+        if ghosts_beyond and cells_x is None:
+            raise ValueError("ghosts_beyond needs cells_x")
+        below = ghosts_beyond if ghosts_beyond and patch.box.lower[0] == 0 else 0
+        above = ghosts_beyond if ghosts_beyond and patch.box.upper[0] == cells_x - 1 else 0
+        first = ghosts[0] - below
+        last = ghosts[0] + size_x + above
+        if first < 0 or last > data.shape[0]:
+            raise ValueError(f"'{name}' has only {ghosts[0]} ghost nodes along x")
+        if data.ndim == 1:
+            rows = data[first:last, None]
+        else:
+            ny = patch.box.shape[1]
+            rows = data[first:last, ghosts[1] : ghosts[1] + ny]
+        i0 = patch.box.lower[0] - below
+        for k in range(rows.shape[0]):
+            i = i0 + k
+            sums[i] = sums.get(i, 0.0) + float(np.sum(rows[k]))
+            counts[i] = counts.get(i, 0) + rows.shape[1]
+    index = np.array(sorted(sums))
+    return index, np.array([sums[i] / counts[i] for i in index])
+
+
+def _keep_domain(index, values, first, last):
+    """The values whose node index is in [first, last]."""
+    keep = (index >= first) & (index <= last)
+    return index[keep], values[keep]
+
+
+def collect_profiles(run, times, cells_x, ghosts_beyond=1):
+    """Time series of the profiles along x (mean over y), each field at its own nodes.
+
+    Returns a dict of arrays [time, node]:
+        n, Vx, Vy, Vz, Bx, Ey, Ez       cells_x + 1 primal nodes (0 .. cells_x)
+        By, Bz, Ex                      cells_x dual nodes (i + 1/2, i = 0 .. cells_x - 1)
+        By_ghost, Bz_ghost, Ex_ghost    [time, 2]: the first ghost value beyond x-lower and x-upper
+    """
+    out = {name: [] for name in PRIMAL_X + DUAL_X}
+    ghost = {name + "_ghost": [] for name in DUAL_X}
+    for t in times:
+        fluid = {"n": (run.GetNi(t), "value")}
+        velocity = run.GetVi(t)
+        for c in "xyz":
+            fluid["V" + c] = (velocity, c)
+        for name, (hier, key) in fluid.items():
+            index, values = yee_profile(hier, key)
+            out[name].append(_keep_domain(index, values, 0, cells_x)[1])
+
+        fields = {"B": run.GetB(t, all_primal=False), "E": run.GetE(t, all_primal=False)}
+        for name in ("Bx", "Ey", "Ez"):
+            index, values = yee_profile(fields[name[0]], name)
+            out[name].append(_keep_domain(index, values, 0, cells_x)[1])
+        for name in DUAL_X:
+            index, values = yee_profile(
+                fields[name[0]], name, ghosts_beyond=ghosts_beyond, cells_x=cells_x
+            )
+            out[name].append(_keep_domain(index, values, 0, cells_x - 1)[1])
+            lower = values[index == -1]
+            upper = values[index == cells_x]
+            ghost[name + "_ghost"].append([lower[0] if lower.size else np.nan, upper[0] if upper.size else np.nan])
+    return {name: np.array(series) for name, series in {**out, **ghost}.items()}
+
+
+def effective_samples(series):
+    """Number of independent samples in a time series [time] or [time, node].
+
+    N_eff = N / (2 tau), tau = 1/2 + sum of the autocorrelation over the lags until it first turns
+    negative (averaged over the nodes). Dumps closer than a correlation time are not independent:
+    a 3 sigma gate computed with N instead of N_eff is too strict by sqrt(2 tau)."""
+    data = np.asarray(series, dtype=float)
+    if data.ndim == 1:
+        data = data[:, None]
+    nbr = data.shape[0]
+    if nbr < 4:
+        return float(nbr)
+    centred = data - data.mean(axis=0)
+    variance = np.mean(centred**2)
+    if variance == 0.0:
+        return float(nbr)
+    tau = 0.5
+    for lag in range(1, nbr // 2):
+        correlation = np.mean(centred[:-lag] * centred[lag:]) / variance
+        if correlation <= 0.0:
+            break
+        tau += correlation
+    return max(1.0, nbr / (2.0 * tau))
+
+
+def trend(t, y, period):
+    """Relative change of y over one `period`, from a least-squares line: slope * period / mean."""
+    t, y = np.asarray(t, dtype=float), np.asarray(y, dtype=float)
+    if t.size < 3 or np.mean(y) == 0.0:
+        return np.nan
+    slope = np.polyfit(t, y, 1)[0]
+    return slope * period / np.mean(y)
+
+
+def odd_even(values):
+    """Amplitude of the 2 dx mode in a short window: |sum (-1)^k r_k| / len, r = values minus their
+    straight-line fit. A smooth profile gives ~0; a sawtooth of amplitude A gives A."""
+    values = np.asarray(values, dtype=float)
+    k = np.arange(values.size)
+    residual = values - np.polyval(np.polyfit(k, values, 1), k)
+    return abs(np.sum((-1.0) ** k * residual)) / values.size
+
+
+def odd_even_in_sigma(profile, window=6, skipped_ends=10):
+    """The 2 dx amplitude of the last `window` values of `profile`, in units of the rms of the same
+    number computed on every window of the interior (`skipped_ends` values left out at both ends)."""
+    profile = np.asarray(profile, dtype=float)
+    at_face = odd_even(profile[-window:])
+    interior = profile[skipped_ends : profile.size - skipped_ends]
+    inside = [odd_even(interior[i : i + window]) for i in range(0, interior.size - window + 1)]
+    rms = np.sqrt(np.mean(np.square(inside))) if inside else np.nan
+    return at_face, (at_face / rms if rms and rms > 0 else np.nan)
+
+
+def level0_nodes(hier, name, cells):
+    """A primal quantity of level 0 as one array [cells_x + 1, cells_y + 1], patches put together.
+
+    Only for fields that sit on the nodes in the plane without recentring (n, V, E_z): a recentred
+    B_x or B_y on a face node would hold an average with a ghost value."""
+    values = np.full((cells[0] + 1, cells[1] + 1), np.nan)
+    for patch in hier.level(0).patches:
+        block = np.asarray(_patch_data(patch, name)[patch.box])
+        lower = patch.box.lower
+        values[lower[0] : lower[0] + block.shape[0], lower[1] : lower[1] + block.shape[1]] = block
+    return values
