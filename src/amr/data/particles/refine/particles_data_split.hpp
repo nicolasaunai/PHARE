@@ -17,6 +17,9 @@
 #include <SAMRAI/hier/RefineOperator.h>
 #include <SAMRAI/geom/CartesianPatchGeometry.h>
 
+#include <cstddef>
+#include <vector>
+
 
 namespace PHARE
 {
@@ -46,6 +49,47 @@ namespace amr
 
         return toFine;
     }
+
+
+    /**
+     * @brief A non-periodic physical face the destination patch ends on. A child that the
+     * split puts beyond it comes back mirrored about the face (position only).
+     *
+     * Without this the fine cells along the face would be short of particles: children are
+     * spread around their parent, and beyond the face there is no parent to send children
+     * in, while the children sent out are dropped (at order 1 with 4 children, half of the
+     * last 0.57 fine cell). The mirrored child stands where the child of the mirror parent
+     * would be, exact for a plasma uniform across the face.
+     *
+     *      inside          face
+     *   ──────────o───x─────┃ ─ ─ x'      x': child sent beyond the face
+     *           parent      ┃             x : where it is put, at the same distance
+     */
+    struct PhysicalFace
+    {
+        std::size_t direction;
+        bool lower;   //!< the lower face of the direction, else the upper one
+        int faceNode; //!< fine index of the face node (= of the first cell above the face)
+
+        template<typename Particle>
+        void bringBack(Particle& child) const
+        {
+            auto& cell         = child.iCell[direction];
+            auto& delta        = child.delta[direction];
+            bool const outside = lower ? cell < faceNode : cell >= faceNode;
+            if (!outside)
+                return;
+            // x' = 2 faceNode - x, with x = cell + delta and delta in [0, 1)
+            cell  = 2 * faceNode - cell - 1;
+            delta = 1 - delta;
+            if (delta >= 1) // x was on a node (never on the face node itself, which counts as
+                            // inside for the lower face: a set of zero measure)
+            {
+                ++cell;
+                delta = 0;
+            }
+        }
+    };
 
 
     /** \brief the ParticlesRefineOperator is the concrete RefineOperator PHARE provides to
@@ -124,7 +168,8 @@ namespace amr
 
 
             // We have a correct data type, we can now perform the refine
-            refine_(*destinationParticlesData, *sourceParticlesData, destinationFieldOverlap);
+            refine_(*destinationParticlesData, *sourceParticlesData, destinationFieldOverlap,
+                    physicalFacesOf_(destination, *patchGeomDestination));
         }
 
     private:
@@ -138,6 +183,23 @@ namespace amr
                 case ParticlesDataSplitType::coarseBoundaryNew: return "coarseBoundaryNew";
                 default: throw std::runtime_error("End of enum class possible range");
             }
+        }
+
+        static std::vector<PhysicalFace>
+        physicalFacesOf_(SAMRAI::hier::Patch const& patch,
+                         SAMRAI::geom::CartesianPatchGeometry const& geometry)
+        {
+            constexpr int lowerSide = 0, upperSide = 1;
+            std::vector<PhysicalFace> faces;
+            auto const& box = patch.getBox();
+            for (auto direction = 0u; direction < dim; ++direction)
+            {
+                if (geometry.getTouchesRegularBoundary(direction, lowerSide))
+                    faces.push_back({direction, true, box.lower(direction)});
+                if (geometry.getTouchesRegularBoundary(direction, upperSide))
+                    faces.push_back({direction, false, box.upper(direction) + 1});
+            }
+            return faces;
         }
 
         template<typename Fn>
@@ -154,7 +216,8 @@ namespace amr
          */
         void refine_(ParticlesData<ParticleArray>& destParticlesData,
                      ParticlesData<ParticleArray> const& srcParticlesData,
-                     SAMRAI::pdat::CellOverlap const& destFieldOverlap) const
+                     SAMRAI::pdat::CellOverlap const& destFieldOverlap,
+                     std::vector<PhysicalFace> const& physicalFaces) const
         {
             // the source PatchData is a possible restriction of a "real" patchdata
             // (typically if the original patchdata is on a distant MPI rank, the one we are
@@ -215,6 +278,9 @@ namespace amr
                     if (isInBox(splitBox, particleRefinedPos))
                     {
                         split(particleRefinedPos, refinedParticles);
+                        for (auto const& face : physicalFaces)
+                            for (auto& child : refinedParticles)
+                                face.bringBack(child);
 
 
                         // we need to know in which of interior or levelGhostParticlesXXXX

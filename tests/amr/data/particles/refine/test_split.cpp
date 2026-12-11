@@ -5,6 +5,7 @@
 #include <vector>
 #include <sstream>
 #include <algorithm>
+#include <type_traits>
 
 #include "phare_mpi.hpp"
 
@@ -12,6 +13,7 @@
 #include "core/utilities/constants.hpp"
 #include "core/data/particles/particle.hpp"
 #include "amr/data/particles/refine/split.hpp"
+#include "amr/data/particles/refine/particles_data_split.hpp"
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -232,6 +234,142 @@ TYPED_TEST(SplitterTest, matches_smets_2021_tables)
                                         << " delta=" << e.delta << " n=" << e.count << "}\n"
                                         << "actual   " << describe(actual);
     }
+}
+
+
+// ---------------------------------------------------------------- split next to a physical face
+//
+// Fine cells [0, 16) along x between two non-periodic faces, parents spread evenly over them and
+// none beyond (the coarse level has no cell there). The split sends some children beyond a face,
+// where refine_ drops them (isInDest), and no parent beyond the face sends children in: without a
+// correction the cells next to the face are short. PhysicalFace::bringBack mirrors a child that
+// lands beyond the face about it, which stands for the children of the mirror parents: exact for
+// a plasma uniform across the face.
+
+constexpr int lowerFaceNode  = 0;
+constexpr int upperFaceNode  = 16;
+constexpr int parentsPerCell = 4; // at deltas 1/8, 3/8, 5/8, 7/8: mirror symmetric about each face
+
+template<typename Splitter_t>
+std::map<int, double> childWeightPerCell(std::vector<PHARE::amr::PhysicalFace> const& faces)
+{
+    constexpr auto dim = Splitter_t::dimension;
+    Splitter_t split{};
+    std::array<PHARE::core::Particle<dim>, Splitter_t::nbRefinedPart> children;
+    std::map<int, double> weight;
+    for (int cell = lowerFaceNode; cell < upperFaceNode; ++cell)
+        for (int k = 0; k < parentsPerCell; ++k)
+        {
+            PHARE::core::Particle<dim> parent;
+            parent.weight = 1;
+            parent.delta.fill(0.5);
+            parent.iCell[0] = cell;
+            parent.delta[0] = (k + 0.5) / parentsPerCell;
+
+            split(parent, children);
+            for (auto& child : children)
+            {
+                for (auto const& face : faces)
+                    face.bringBack(child);
+                bool const keptByRefine
+                    = child.iCell[0] >= lowerFaceNode and child.iCell[0] < upperFaceNode;
+                if (keptByRefine)
+                    weight[child.iCell[0]] += child.weight;
+            }
+        }
+    return weight;
+}
+
+std::vector<PHARE::amr::PhysicalFace> const bothXFaces{{0, true, lowerFaceNode},
+                                                       {0, false, upperFaceNode}};
+
+template<typename Splitter>
+struct SplitNextToAFaceTest : public ::testing::Test
+{
+};
+
+// the 1D and 2D splits of the hybrid permutations, every interpolation order
+using SplittersNextToAFace
+    = testing::Types<Splitter<1, 1, 2>, Splitter<1, 1, 3>, Splitter<1, 2, 4>, Splitter<1, 3, 5>,
+                     Splitter<2, 1, 4>, Splitter<2, 1, 9>, Splitter<2, 2, 16>, Splitter<2, 3, 25>>;
+
+TYPED_TEST_SUITE(SplitNextToAFaceTest, SplittersNextToAFace);
+
+
+TYPED_TEST(SplitNextToAFaceTest, the_fine_density_is_uniform_up_to_the_face)
+{
+    auto const weight    = childWeightPerCell<TypeParam>(bothXFaces);
+    auto const reference = weight.at(upperFaceNode / 2); // far from both faces
+
+    for (int cell = lowerFaceNode; cell < upperFaceNode; ++cell)
+        EXPECT_NEAR(1., weight.at(cell) / reference, 1e-12) << "fine cell " << cell;
+}
+
+
+// no face to mirror about (a periodic direction, or a patch edge inside the domain): the split
+// is left as it was, and next to the end of the parents the fine cells are short
+TYPED_TEST(SplitNextToAFaceTest, without_a_face_the_cells_next_to_it_are_short)
+{
+    auto const weight    = childWeightPerCell<TypeParam>({});
+    auto const reference = weight.at(upperFaceNode / 2);
+
+    EXPECT_LT(weight.at(lowerFaceNode) / reference, 0.9);
+    EXPECT_LT(weight.at(upperFaceNode - 1) / reference, 0.9);
+    for (int cell = lowerFaceNode + 3; cell < upperFaceNode - 3; ++cell) // the stencil reaches 2
+        EXPECT_NEAR(1., weight.at(cell) / reference, 1e-12) << "fine cell " << cell;
+
+    // PHARE's 2D default (order 1, 4 children at +-delta along x): half the weight goes +delta and
+    // always lands in the last cell; the -delta half lands there only from the parents of the last
+    // cell at delta_k >= delta. On this lattice (delta_k = 1/8, 3/8, 5/8, 7/8, delta = 0.5718)
+    // that is 2 of 4: 1/2 + 1/2 x 2/4 = 0.75 (a continuum of parents would give 1 - delta/2 =
+    // 0.714)
+    if constexpr (std::is_same_v<TypeParam, Splitter<2, 1, 4>>)
+    {
+        double constexpr splitDelta = 0.571783;
+        int parentsReachingBack     = 0;
+        for (int k = 0; k < parentsPerCell; ++k)
+            parentsReachingBack += (k + 0.5) / parentsPerCell >= splitDelta;
+        double const expected = 0.5 + 0.5 * parentsReachingBack / parentsPerCell;
+        EXPECT_NEAR(expected, weight.at(upperFaceNode - 1) / reference, 1e-12);
+    }
+}
+
+
+TEST(PhysicalFace, mirrorsOnlyWhatLandsBeyondItsFaceAlongItsDirection)
+{
+    using Particle = PHARE::core::Particle<2>;
+    auto const at  = [](int cellX, double deltaX, int cellY, double deltaY) {
+        Particle particle;
+        particle.weight = 1;
+        particle.iCell  = {cellX, cellY};
+        particle.delta  = {deltaX, deltaY};
+        return particle;
+    };
+    PHARE::amr::PhysicalFace const upperX{0, false, 16};
+    PHARE::amr::PhysicalFace const lowerX{0, true, 0};
+
+    auto inside = at(5, 0.3, -3, 0.2); // beyond nothing along x; y is not this face's direction
+    auto const before = inside;
+    upperX.bringBack(inside);
+    lowerX.bringBack(inside);
+    EXPECT_EQ(before, inside);
+
+    auto beyondUpper = at(16, 0.25, 2, 0.4); // x = 16.25 -> 15.75
+    upperX.bringBack(beyondUpper);
+    EXPECT_EQ(at(15, 0.75, 2, 0.4), beyondUpper);
+
+    auto onANodeBeyond = at(17, 0., 2, 0.4); // x = 17 -> 15, on a node: delta 0, not 1
+    upperX.bringBack(onANodeBeyond);
+    EXPECT_EQ(at(15, 0., 2, 0.4), onANodeBeyond);
+
+    auto beyondLower = at(-1, 0.25, 2, 0.4); // x = -0.75 -> 0.75
+    lowerX.bringBack(beyondLower);
+    EXPECT_EQ(at(0, 0.75, 2, 0.4), beyondLower);
+
+    PHARE::amr::PhysicalFace const upperY{1, false, 8};
+    auto beyondY = at(3, 0.5, 9, 0.5); // y = 9.5 -> 6.5, x untouched
+    upperY.bringBack(beyondY);
+    EXPECT_EQ(at(3, 0.5, 6, 0.5), beyondY);
 }
 
 } // namespace

@@ -86,8 +86,9 @@ public:
 
 
     /**
-     * @brief The ghost state of an open face, shared by its B, E and particle conditions; null
-     * on a boundary that is not an open face. The messenger fits it (updateOpenFaceStates).
+     * @brief The ghost state of an open face, shared by its particle conditions (its B and E
+     * conditions do not read it); null on a boundary that is not an open face. The messenger fits
+     * it (updateOpenFaceStates).
      */
     std::shared_ptr<open_face_state_type> openFaceState() const { return openFaceState_; }
 

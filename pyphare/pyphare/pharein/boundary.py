@@ -131,10 +131,12 @@ def _checked_number(where, key, val, rule, holds):
 class OpenBoundary(Boundary):
     """Open face. MHD: zero-gradient.
 
-    Hybrid: particles leave, and a reservoir drawn from ONE ghost state per face node comes in;
-    B and E follow the same state (IMPL_SPEC_v1). The ghost state is the plasma fitted inside
-    plus one incoming fast wave of amplitude a, which pulls the normal stress at the face
-    towards a reference:
+    Hybrid: particles leave, and a reservoir drawn from ONE ghost state per face node comes in
+    (IMPL_SPEC_v1). The ghost state is the plasma fitted inside plus one incoming fast wave of
+    amplitude a, which pulls the normal stress at the face towards a reference. The particles
+    alone carry the wave: the ghost B is a plain mirror (scaling it by 1 + a with B_n != 0 puts
+    a current sheet on the face whose Hall field rotates B_t, unstable); the wave's B forms
+    inside, from E. Keys:
 
         stiffness       r >= 0 (default 0): how fast the box is pulled to the reference;
                         0 = no wave, the ghost state is the fit (neutral face)
@@ -143,8 +145,13 @@ class OpenBoundary(Boundary):
         max_amplitude   0 < a_max < 1 (default 0.2): clamp of |a| (the formula is linear, and
                         a >= 1 would give a negative ghost density)
         fit_memory      tau >= 0 (default 0 = none): time filter of the fit
+        wave_memory     >= 0 (default 0): time over which the face forgets the incoming wave
+                        it keeps out. 0: the face holds its total pressure at once (reflects
+                        a pulse, inverted). A few fast crossing times of the box (4 L / c_f is
+                        the usual choice): pulses leave, the box still relaxes to
+                        total_pressure over that time.
 
-    Optional damping layer (see normalize_damping_layer). The layer and the four keys above
+    Optional damping layer (see normalize_damping_layer). The layer and the five keys above
     are taken by hybrid open faces only: a run without a hybrid model refuses them, and in a
     mixed hybrid/MHD run the MHD levels ignore them. Inflow, daughton-open and reflective
     faces refuse the keys."""
@@ -155,6 +162,7 @@ class OpenBoundary(Boundary):
     total_pressure: object = None
     max_amplitude: object = 0.2
     fit_memory: object = 0.0
+    wave_memory: object = 0.0
     location: InitVar[str] = None
     ndim: InitVar[int] = None
 
@@ -164,6 +172,7 @@ class OpenBoundary(Boundary):
         "total_pressure",
         "max_amplitude",
         "fit_memory",
+        "wave_memory",
     )
 
     def __post_init__(self, location, ndim):
@@ -184,6 +193,9 @@ class OpenBoundary(Boundary):
         )
         self.fit_memory = _checked_number(
             where, "fit_memory", self.fit_memory, ">= 0", lambda tau: tau >= 0
+        )
+        self.wave_memory = _checked_number(
+            where, "wave_memory", self.wave_memory, ">= 0", lambda tau: tau >= 0
         )
         if self.total_pressure is not None:
             self.total_pressure = _checked_number(
@@ -209,6 +221,7 @@ class OpenBoundary(Boundary):
         dp.add_double(f"{bc_path}/stiffness", self.stiffness)
         dp.add_double(f"{bc_path}/max_amplitude", self.max_amplitude)
         dp.add_double(f"{bc_path}/fit_memory", self.fit_memory)
+        dp.add_double(f"{bc_path}/wave_memory", self.wave_memory)
         if self.total_pressure is not None:
             dp.add_double(f"{bc_path}/total_pressure", self.total_pressure)
 

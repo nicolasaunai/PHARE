@@ -464,10 +464,11 @@ TEST_F(OpenFaceFit2D, beyondAPhysicalEndOfTheFaceTheStateIsThatOfTheEndNode)
     EXPECT_EQ(nextToEnd.U, cornerCell.U);
     EXPECT_EQ(nextToEnd.P, cornerCell.P);
 
-    // and that state is the plasma with the end node's wave: n_g = (1 + a) n. Statistically: the
-    // end node's s0 is (s1 + s2) / 2 of nodes 1, 2 with the half hat along the face doubled, so
+    // and that state is the plasma with the end node's wave: n_g = (1 + a) n, a smoothed along
+    // the face, n the end node's own fit. Statistically: the end node's s0 is (s1 + s2) / 2 of
+    // nodes 1, 2 with the half hat along the face doubled, so
     // var(s0) = ppc w^2 (5/12 along the normal) (1/3 along the face) 4 = (5/9) n^2 / ppc, a
-    // relative sigma of 1.7 % at ppc = 2000 (the smoothing along the face only lowers it)
+    // relative sigma of 1.7 % at ppc = 2000 (n is not smoothed along the face)
     double const endAmplitude = state.amplitude(0, {0, 0}, onANode);
     double const sigma        = std::sqrt(5. / (9. * ppc));
     EXPECT_NEAR((1. + endAmplitude) * density, cornerCell.n,

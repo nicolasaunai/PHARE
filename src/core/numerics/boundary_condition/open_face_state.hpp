@@ -181,8 +181,8 @@ unpackedFaceNodeRecords(std::span<double const> const flat, std::size_t const nb
 
 /**
  * @brief The face table of one open face: the ghost state of every level-0 face node, the same
- * on every rank, shared by the particle conditions, the B condition and the E condition of the
- * face on every level (IMPL_SPEC_AMR_v1 sections 1 and 2).
+ * on every rank, shared by the particle conditions of the face on every level (IMPL_SPEC_AMR_v1
+ * sections 1 and 2). The B and E conditions do not read it: the ghost B is a plain mirror.
  *
  * The messenger gathers the records of every rank once per coarse step and rebuilds the table;
  * the conditions read it on any level:
@@ -233,11 +233,22 @@ public:
      * One record per node is kept (a node shared by two patches comes twice, equal), then:
      * - at a non-periodic end of the face the end node's slab holds half a hat along that tangent:
      *   its sums are doubled (exact for a uniform plasma), once per such tangent;
-     * - the slab sums are smoothed along each tangent in turn, (1/4, 1/2, 1/4), wrapping or
-     *   continuing the end node as above;
-     * - time filter: filtered <- relax(filtered, smoothed, 1 - exp(-dt / fitMemory)); the
-     *   smoothed sums themselves for a node met for the first time, fitMemory = 0, or dt <= 0;
-     * - the ghost state of each node (ghostState), a = 0 where P_e is not known (NaN).
+     * - time filter: filtered <- relax(filtered, sums, 1 - exp(-dt / fitMemory)); the node's
+     *   sums themselves for a node met for the first time, fitMemory = 0, or dt <= 0;
+     * - the slow reference of the incoming wave: W <- W_target + (W - W_target) exp(-dt /
+     *   waveMemory), from the filtered sums (waveReferenceTarget); W_target itself for a node met
+     *   for the first time, waveMemory = 0, or dt <= 0; W kept where W_target is not known (P_e
+     *   not known, a value not finite);
+     * - the amplitude a of each node from its own filtered state (faceNodeWave, against W where
+     *   waveMemory > 0), a = 0 where P_e is not known (NaN);
+     * - a smoothed along each tangent in turn, (1/4, 1/2, 1/4), wrapping or continuing the end
+     *   node as above; a node with no wave (P_e not known, cf = 0) gives 0 to its neighbours and
+     *   keeps a = 0;
+     * - the ghost state of each node: its own filtered state with its smoothed a (ghostStateWith).
+     *
+     * The control a is smoothed, not the state the ghost particles are drawn from: smoothing the
+     * state along the face flattens what varies on a few cells (a current sheet crossing the face
+     * loses (dy / L)^2 / 2 of its peak density), a bias the face would itself inject.
      *
      * The records are first keyed by node, and every step after that reads the table by node:
      * the result does not depend on the order of the records.
@@ -256,16 +267,11 @@ public:
         auto const measured    = oneRecordPerNode_(std::move(records), tableExtent);
         throwIfIncomplete_(measured, tableExtent, populationMasses.size());
 
-        auto const smoothed = smoothedAlongTheFace_(
-            withWholeHatsAtTheEnds_(slabsOf_(measured), tableExtent), tableExtent);
-        Table table;
-        for (auto const& [node, record] : measured)
-        {
-            auto filtered = filtered_(node, smoothed.at(node), dt);
-            auto ghost    = ghostOf_(filtered, populationMasses, record);
-            table.emplace(node, FaceNodeState{std::move(filtered), std::move(ghost)});
-        }
-        table_  = std::move(table);
+        auto const slabs = withWholeHatsAtTheEnds_(slabsOf_(measured), tableExtent);
+        auto fitted      = fittedNodes_(measured, slabs, populationMasses, dt);
+        auto const a     = smoothedAlongTheFace_(amplitudesOf_(measured, fitted), tableExtent);
+        // replaced only now: fittedNodes_ reads the filtered sums and W of the last rebuild in it
+        table_  = tableOf_(measured, std::move(fitted), a);
         extent_ = tableExtent;
     }
 
@@ -289,7 +295,7 @@ public:
                                      + std::to_string(level));
         auto const node = projected_(faceNode);
         widenExtentTo_(node);
-        table_.insert_or_assign(node, FaceNodeState{{}, std::move(ghost)});
+        table_.insert_or_assign(node, FaceNodeState{{}, std::nullopt, std::move(ghost)});
     }
 
     //! replaced by the face table (forget): kept while the messenger still calls it
@@ -338,7 +344,8 @@ public:
      * level around the position (i and i + 1 along each tangent where it is dual, the node
      * itself along a primal one), each interpolated from the table.
      *
-     * An empty table (never built) gives a = 0: B is then the plain mirror.
+     * An empty table (never built) gives a = 0. No boundary condition reads it (the ghost B is
+     * a plain mirror): it shows the wave the table holds.
      */
     NO_DISCARD double amplitude(int const level, Point const& position,
                                 std::array<QtyCentering, dim> const& centering) const
@@ -361,14 +368,27 @@ private:
     static constexpr std::size_t cornerCount = 1u << (dim - 1);
     using Corners                            = std::array<Point, cornerCount>;
 
-    //! one level-0 face node: the time-filtered sums of each population, and its ghost state
+    //! one level-0 face node: the time-filtered sums of each population, the slow reference W of
+    //! its incoming wave, and its ghost state
     struct FaceNodeState
     {
         std::vector<daughton::Sums> filtered; //!< empty for a node set directly (set())
+        std::optional<double> W;              //!< none for a node set directly, or never known
         FaceNodeGhost ghost;
     };
     using Table = std::map<Point, FaceNodeState>; //!< keyed by the node, normal entry 0
     using Slabs = std::map<Point, std::vector<daughton::Sums>>;
+
+    //! a node during rebuild, between its fit and its ghost state
+    struct FittedNode
+    {
+        std::vector<daughton::Sums> filtered;
+        std::vector<PopulationFit> fits; //!< the node's input views them
+        std::optional<double> W;
+        FaceNodeWave wave; //!< from the node's own state, before a is smoothed
+    };
+    using FittedNodes = std::map<Point, FittedNode>;
+    using Amplitudes  = std::map<Point, std::optional<double>>; //!< none: the node has no wave
 
     //! a face cell is at the dual position along every tangent
     static constexpr std::array<QtyCentering, dim> cellCentering_ = [] {
@@ -552,69 +572,160 @@ private:
         return slabs;
     }
 
-    //! (1/4, 1/2, 1/4) along each tangent in turn, the neighbours resolved as any position
-    Slabs smoothedAlongTheFace_(Slabs slabs, FaceExtent<dim> const& extent) const
+    //! each node from its own sums: time filter, fits, W, and a before the smoothing
+    FittedNodes fittedNodes_(std::map<Point, FaceNodeRecord<dim>> const& measured,
+                             Slabs const& slabs, std::vector<double> const& populationMasses,
+                             double const dt) const
     {
-        for (auto const tangent : tangents_())
+        FittedNodes fitted;
+        for (auto const& [node, record] : measured)
         {
-            Slabs smoothed;
-            for (auto const& [node, slab] : slabs)
-            {
-                auto before = node, after = node;
-                before[tangent] -= 1;
-                after[tangent] += 1;
-                auto const& slabBefore = slabs.at(resolvedOn_(extent, before));
-                auto const& slabAfter  = slabs.at(resolvedOn_(extent, after));
-
-                std::vector<daughton::Sums> here(slab.size());
-                for (std::size_t population = 0; population < slab.size(); ++population)
-                    here[population] = daughton::faceSmooth(
-                        slabBefore[population], slab[population], slabAfter[population]);
-                smoothed.emplace(node, std::move(here));
-            }
-            slabs = std::move(smoothed);
+            auto filtered    = filtered_(node, slabs.at(node), dt);
+            auto fits        = fitsOf_(filtered, populationMasses);
+            auto const input = inputOf_(fits, record);
+            auto const W     = waveReference_(node, waveReferenceTargetOf_(input, record), dt);
+            auto const wave  = waveOf_(input, record, W);
+            fitted.emplace(node, FittedNode{std::move(filtered), std::move(fits), W, wave});
         }
-        return slabs;
+        return fitted;
     }
 
     //! the time filter (fit_memory), from the node's filtered sums of the last rebuild
     std::vector<daughton::Sums>
-    filtered_(Point const& node, std::vector<daughton::Sums> const& smoothed, double const dt) const
+    filtered_(Point const& node, std::vector<daughton::Sums> const& sums, double const dt) const
     {
         auto const previous = table_.find(node);
         bool const remembers
-            = previous != table_.end() and previous->second.filtered.size() == smoothed.size();
+            = previous != table_.end() and previous->second.filtered.size() == sums.size();
         bool const filtersNow = remembers and options_.fitMemory > 0. and dt > 0.;
         if (!filtersNow)
-            return smoothed;
+            return sums;
 
         double const fraction = daughton::relaxFraction(dt, options_.fitMemory);
-        std::vector<daughton::Sums> filtered(smoothed.size());
-        for (std::size_t population = 0; population < smoothed.size(); ++population)
+        std::vector<daughton::Sums> filtered(sums.size());
+        for (std::size_t population = 0; population < sums.size(); ++population)
             filtered[population] = daughton::relax(previous->second.filtered[population],
-                                                   smoothed[population], fraction);
+                                                   sums[population], fraction);
         return filtered;
     }
 
-    FaceNodeGhost ghostOf_(std::vector<daughton::Sums> const& filtered,
-                           std::vector<double> const& populationMasses,
-                           FaceNodeRecord<dim> const& record) const
+    //! the slow reference W (wave_memory), from the node's W of the last rebuild
+    std::optional<double> waveReference_(Point const& node, std::optional<double> const Wtarget,
+                                         double const dt) const
+    {
+        auto const previous  = table_.find(node);
+        bool const remembers = previous != table_.end() and previous->second.W.has_value();
+        if (!Wtarget) // W is not moved by a value that is not known
+            return remembers ? previous->second.W : std::optional<double>{};
+
+        bool const relaxesNow = remembers and options_.waveMemory > 0. and dt > 0.;
+        if (!relaxesNow)
+            return Wtarget;
+        double const fraction = daughton::relaxFraction(dt, options_.waveMemory);
+        return fraction * *Wtarget + (1. - fraction) * *previous->second.W;
+    }
+
+    static std::vector<PopulationFit> fitsOf_(std::vector<daughton::Sums> const& filtered,
+                                              std::vector<double> const& populationMasses)
     {
         std::vector<PopulationFit> fits;
         fits.reserve(filtered.size());
         for (std::size_t population = 0; population < filtered.size(); ++population)
             fits.push_back(PopulationFit{daughton::toMoments(filtered[population]),
                                          populationMasses[population]});
+        return fits;
+    }
 
-        bool const electronPressureKnown = std::isfinite(record.Pe);
-        FaceNodeInput const input{.populations = fits,
-                                  .Bt2         = record.Bt2,
-                                  .Bn2         = record.Bn2,
-                                  .Pe          = electronPressureKnown ? record.Pe : 0.,
-                                  .side        = *side_,
-                                  .normal      = normal_};
-        return ghostState(input, electronPressureKnown ? options_
-                                                       : open_face_detail::withoutWave(options_));
+    static bool electronPressureKnown_(FaceNodeRecord<dim> const& record)
+    {
+        return std::isfinite(record.Pe);
+    }
+
+    //! @p fits must outlive the input, which only views them
+    FaceNodeInput inputOf_(std::vector<PopulationFit> const& fits,
+                           FaceNodeRecord<dim> const& record) const
+    {
+        return {.populations = fits,
+                .Bt2         = record.Bt2,
+                .Bn2         = record.Bn2,
+                .Pe          = electronPressureKnown_(record) ? record.Pe : 0.,
+                .side        = *side_,
+                .normal      = normal_};
+    }
+
+    //! none where P_e is not known: the input holds 0 in its place, which must not move W
+    std::optional<double> waveReferenceTargetOf_(FaceNodeInput const& input,
+                                                 FaceNodeRecord<dim> const& record) const
+    {
+        if (!electronPressureKnown_(record))
+            return std::nullopt;
+        return waveReferenceTarget(input, options_);
+    }
+
+    FaceNodeWave waveOf_(FaceNodeInput const& input, FaceNodeRecord<dim> const& record,
+                         std::optional<double> const W) const
+    {
+        if (!electronPressureKnown_(record))
+            return faceNodeWave(input, open_face_detail::withoutWave(options_));
+        // without memory W is W_target: no W given is the same a, to the bit
+        bool const remembersTheWave = options_.waveMemory > 0.;
+        return faceNodeWave(input, options_, remembersTheWave ? W : std::nullopt);
+    }
+
+    //! a node with no wave of its own must not get one from its neighbours
+    static bool hasAWave_(FaceNodeRecord<dim> const& record, FaceNodeWave const& wave)
+    {
+        return electronPressureKnown_(record) and wave.cf > 0.;
+    }
+
+    static Amplitudes amplitudesOf_(std::map<Point, FaceNodeRecord<dim>> const& measured,
+                                    FittedNodes const& fitted)
+    {
+        Amplitudes amplitudes;
+        for (auto const& [node, fit] : fitted)
+            amplitudes.emplace(node, hasAWave_(measured.at(node), fit.wave)
+                                         ? std::optional{fit.wave.a}
+                                         : std::nullopt);
+        return amplitudes;
+    }
+
+    /**
+     * @brief (1/4, 1/2, 1/4) along each tangent in turn, the neighbours resolved as any position.
+     * A node with no wave gives 0 to its neighbours and keeps none, at every pass. The terms are
+     * added in a fixed order, so the result depends on the table only.
+     */
+    Amplitudes smoothedAlongTheFace_(Amplitudes amplitudes, FaceExtent<dim> const& extent) const
+    {
+        for (auto const tangent : tangents_())
+        {
+            auto const aBeside = [&](Point node, int const offset) {
+                node[tangent] += offset;
+                return amplitudes.at(resolvedOn_(extent, node)).value_or(0.);
+            };
+            auto const smoothedAt = [&](Point const& node, double const a) {
+                return 0.25 * aBeside(node, -1) + 0.5 * a + 0.25 * aBeside(node, +1);
+            };
+            Amplitudes smoothed;
+            for (auto const& [node, a] : amplitudes)
+                smoothed.emplace(node, a ? std::optional{smoothedAt(node, *a)} : std::nullopt);
+            amplitudes = std::move(smoothed);
+        }
+        return amplitudes;
+    }
+
+    //! each node's own filtered state, with its smoothed a
+    Table tableOf_(std::map<Point, FaceNodeRecord<dim>> const& measured, FittedNodes fitted,
+                   Amplitudes const& smoothed) const
+    {
+        Table table;
+        for (auto& [node, fit] : fitted)
+        {
+            auto const input = inputOf_(fit.fits, measured.at(node));
+            FaceNodeWave const wave{.a = smoothed.at(node).value_or(0.), .cf = fit.wave.cf};
+            table.emplace(
+                node, FaceNodeState{std::move(fit.filtered), fit.W, ghostStateWith(input, wave)});
+        }
+        return table;
     }
 
 

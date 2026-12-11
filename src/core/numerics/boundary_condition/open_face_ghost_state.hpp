@@ -16,8 +16,10 @@
 /**
  * @file
  * The ghost state of an open face: the inside state (fitted from the particles near the face)
- * plus one incoming fast wave of amplitude a, the same for every population, B and E (PLAN_v4
- * section 3, IMPL_SPEC_v1 section 1.3).
+ * plus one incoming fast wave of amplitude a, the same for every population (PLAN_v4 section 3,
+ * IMPL_SPEC_v1 section 1.3). The particles alone carry the wave: the ghost B stays a plain
+ * mirror, since a B_t scaled by (1 + a) with B_n != 0 is a current sheet on the face whose Hall
+ * field rotates B_t in the last cell. The wave's B forms inside, from E_t = -(Ve x B)_t.
  *
  * Convention relied on (daughton_injection.hpp): daughton::Moments holds, per population, the
  * number density n, the bulk velocity U and P, the PRESSURE DIVIDED BY THE MASS (P_ab = sum of
@@ -29,6 +31,10 @@ namespace PHARE::core
 //! below this density a population has no state to continue outside (as in the Daughton condition)
 inline constexpr double openFaceDensityMin = 1e-6;
 
+//! k, the share of the gap W - w the wave closes: at a free end (W - w = 2 rho cf u_inc) a wave
+//! of amplitude u_inc / cf comes in, the amplitude of the inverted reflection it cancels
+inline constexpr double openFaceWaveGain = 0.5;
+
 
 struct OpenFaceOptions
 {
@@ -36,6 +42,7 @@ struct OpenFaceOptions
     double totalPressureRef; //!< P_tot,ref; the normal stress reference is P_tot,ref - Bn^2 / 2
     double maxAmplitude = 0.2;
     double fitMemory    = 0.; //!< tau of the time filter, 0 = none
+    double waveMemory   = 0.; //!< time over which W forgets the incoming wave, 0 = W is W_target
 };
 
 
@@ -55,6 +62,14 @@ struct FaceNodeInput
     double Pe;          //!< electron pressure
     Side side;          //!< Upper: the box is below the face along the normal, Lower: above
     std::size_t normal; //!< direction of the face's normal: 0, 1 or 2
+};
+
+
+//! the incoming fast wave a ghost state carries (faceNodeWave, ghostStateWith)
+struct FaceNodeWave
+{
+    double a  = 0.; //!< amplitude, clamped
+    double cf = 0.; //!< fast speed, 0 where the node has no wave
 };
 
 
@@ -307,23 +322,62 @@ namespace open_face_detail
     }
 
 
-    //! amplitude a, before the clamp: stiffness (Pi_ref - Pi) / (rho cf^2), nothing in when the
-    //! outflow is super-fast
-    inline double unclampedAmplitude(FaceNodeInput const& input, OpenFaceOptions const& options,
-                                     Bulk const& bulk, double const cf2)
+    //! cf^2 = (3 Pinn + Pe + Bt^2) / rho, 0 where no population has a state
+    inline double fastSpeedSquared(FaceNodeInput const& input, Bulk const& bulk)
     {
-        // the mirror whatever the inputs: 0 times a stress that is not finite is not 0
-        if (options.stiffness == 0.)
-            return 0.;
+        return bulk.rho > 0. ? (3. * bulk.Pinn + input.Pe + input.Bt2) / bulk.rho : 0.;
+    }
 
+
+    //! the incoming wave of a face node, before its reference W is chosen (ghostState)
+    struct IncomingWave
+    {
+        double w;          //!< incoming invariant Pi - rho cf un
+        double pull;       //!< r (P_tot,ref - Bn^2 / 2 - Pi), 0 when r = 0
+        double rhoCf2;     //!< rho cf^2
+        double machFactor; //!< max(0, 1 - Mn^2)
+
+        double Wtarget() const { return w + pull / openFaceWaveGain; }
+    };
+
+    inline IncomingWave incomingWaveOf(FaceNodeInput const& input, OpenFaceOptions const& options,
+                                       Bulk const& bulk, double const cf2)
+    {
         double const Pi = bulk.Pinn + input.Pe + input.Bt2 / 2;
-        double const a  = options.stiffness * (options.totalPressureRef - input.Bn2 / 2 - Pi)
-                         / (bulk.rho * cf2);
+        double const cf = std::sqrt(cf2);
+        double const un = outwardSign(input.side) * bulk.u[input.normal];
 
         // only an outflow keeps the wave out: into the box (Mn < 0 before the max) it comes in
-        double const Mn
-            = std::max(0., outwardSign(input.side) * bulk.u[input.normal] / std::sqrt(cf2));
-        return a * std::max(0., 1. - Mn * Mn);
+        double const Mn = std::max(0., un / cf);
+        // no pull without stiffness: 0 times a stress that is not finite is not 0
+        double const pull
+            = options.stiffness == 0.
+                  ? 0.
+                  : options.stiffness * (options.totalPressureRef - input.Bn2 / 2 - Pi);
+        return {.w          = Pi - bulk.rho * cf * un,
+                .pull       = pull,
+                .rhoCf2     = bulk.rho * cf2,
+                .machFactor = std::max(0., 1. - Mn * Mn)};
+    }
+
+
+    /**
+     * @brief The amplitude a, before the clamp: k (W - w) / (rho cf^2) max(0, 1 - Mn^2), written
+     * (k (W - W_target) + pull) / (rho cf^2) max(0, 1 - Mn^2) so that no W given (W = W_target)
+     * gives r (P_tot,ref - Bn^2 / 2 - Pi) / (rho cf^2) max(0, 1 - Mn^2) to the bit.
+     */
+    inline double unclampedAmplitude(IncomingWave const& wave, std::optional<double> const W,
+                                     OpenFaceOptions const& options)
+    {
+        // the mirror whatever the inputs: 0 times a stress that is not finite is not 0
+        bool const mirrors = options.stiffness == 0. and !W;
+        // a reference cannot be compared with an invariant that is not finite
+        bool const invariantUnknown = W and !std::isfinite(wave.w);
+        if (mirrors or invariantUnknown)
+            return 0.;
+
+        double const memoryGap = W ? openFaceWaveGain * (*W - wave.Wtarget()) : 0.;
+        return (memoryGap + wave.pull) / wave.rhoCf2 * wave.machFactor;
     }
 
 
@@ -342,47 +396,105 @@ namespace open_face_detail
 
 
 /**
- * @brief The ghost state of a face node, from the populations fitted just inside the face.
- *
- * With rho = sum m n, u the bulk velocity, Pinn the normal ion pressure (with the relative drift
- * of the populations), and n the normal direction:
- *
- *     Pi    = Pinn + Pe + Bt^2 / 2                       normal stress
- *     cf^2  = (3 Pinn + Pe + Bt^2) / rho                 fast speed (ions: gamma = 3)
- *     a     = r (P_tot,ref - Bn^2 / 2 - Pi) / (rho cf^2)
- *     a    *= max(0, 1 - Mn^2),  Mn = max(0, outward u_n / cf)   only a fast outflow keeps it out
- *     a     = clamp(a, -a_max, +a_max)
- *     n_g = (1 + a) n ;  U_g = U - outward cf a e_n ;  P_g = (1 + a) P     (P / n unchanged)
- *
- * The same a for every population. r = 0 gives a = 0, whatever the other inputs, and a ghost
- * equal to the fit. Each population enters as its drawableState: a cold or thin one keeps its n
- * and U (only its covariance is regularised); one with no state (too dilute, or a value not
- * finite) injects nothing: its ghost is empty (n = 0), and it does not enter rho, u, Pinn. If no
- * population has a state, or cf^2 is not positive, a = 0.
+ * @brief W_target of a face node: the value its slow reference W relaxes to (ghostState,
+ * OpenFaceState). Nothing where the node has no wave: no population has a state, cf^2 is not
+ * positive, or W_target is not finite (a value W must not be moved by).
  */
-inline FaceNodeGhost ghostState(FaceNodeInput const& input, OpenFaceOptions const& options)
+inline std::optional<double> waveReferenceTarget(FaceNodeInput const& input,
+                                                 OpenFaceOptions const& options)
+{
+    using namespace open_face_detail;
+
+    auto const bulk  = bulkOf(populationStatesOf(input.populations), input.normal);
+    double const cf2 = fastSpeedSquared(input, bulk);
+    if (!(cf2 > 0.))
+        return std::nullopt;
+    double const Wtarget = incomingWaveOf(input, options, bulk, cf2).Wtarget();
+    if (!std::isfinite(Wtarget))
+        return std::nullopt;
+    return Wtarget;
+}
+
+
+/**
+ * @brief The first step of ghostState: the clamped amplitude a and the fast speed cf of a face
+ * node, from its own fitted state (both 0 if no population has a state or cf^2 is not positive).
+ */
+inline FaceNodeWave faceNodeWave(FaceNodeInput const& input, OpenFaceOptions const& options,
+                                 std::optional<double> const W = std::nullopt)
+{
+    using namespace open_face_detail;
+
+    auto const bulk  = bulkOf(populationStatesOf(input.populations), input.normal);
+    double const cf2 = fastSpeedSquared(input, bulk);
+    if (!(cf2 > 0.))
+        return {};
+    double const a
+        = std::clamp(unclampedAmplitude(incomingWaveOf(input, options, bulk, cf2), W, options),
+                     -options.maxAmplitude, options.maxAmplitude);
+    return {.a = a, .cf = std::sqrt(cf2)};
+}
+
+
+/**
+ * @brief The second step of ghostState: each population's drawableState with @p wave added
+ * (n_g = (1 + a) n, U_g = U - outward cf a e_n, P_g = (1 + a) P); empty (n = 0) for a population
+ * with no state. @p wave need not be the node's own: OpenFaceState gives it a smoothed a.
+ */
+inline FaceNodeGhost ghostStateWith(FaceNodeInput const& input, FaceNodeWave const& wave)
 {
     using namespace open_face_detail;
 
     auto const populations = populationStatesOf(input.populations);
-    auto const bulk        = bulkOf(populations, input.normal);
-    double const cf2 = bulk.rho > 0. ? (3. * bulk.Pinn + input.Pe + input.Bt2) / bulk.rho : 0.;
-
-    FaceNodeGhost ghost;
-    if (cf2 > 0.)
-    {
-        ghost.cf = std::sqrt(cf2);
-        ghost.a  = std::clamp(unclampedAmplitude(input, options, bulk, cf2), -options.maxAmplitude,
-                              options.maxAmplitude);
-    }
-
+    FaceNodeGhost ghost{.a = wave.a, .cf = wave.cf, .populations = {}};
     ghost.populations.reserve(populations.size());
     std::ranges::transform(
         populations, std::back_inserter(ghost.populations), [&](PopulationState const& population) {
-            return population.drawable ? withWave(*population.drawable, ghost.a, ghost.cf, input)
+            return population.drawable ? withWave(*population.drawable, wave.a, wave.cf, input)
                                        : daughton::Moments{};
         });
     return ghost;
+}
+
+
+/**
+ * @brief The ghost state of a face node, from the populations fitted just inside the face.
+ *
+ * With rho = sum m n, u the bulk velocity, un its component along the outward normal, Pinn the
+ * normal ion pressure (with the relative drift of the populations), and n the normal direction:
+ *
+ *     Pi       = Pinn + Pe + Bt^2 / 2                     normal stress
+ *     cf^2     = (3 Pinn + Pe + Bt^2) / rho               fast speed (ions: gamma = 3)
+ *     w        = Pi - rho cf un                           incoming invariant
+ *     W_target = w + (r / k) (P_tot,ref - Bn^2 / 2 - Pi)  no r term when r = 0; k = 1/2
+ *     a        = k (W - w) / (rho cf^2)                   W: the slow reference, W_target if none
+ *     a       *= max(0, 1 - Mn^2),  Mn = max(0, un / cf)   only a fast outflow keeps it out
+ *     a        = clamp(a, -a_max, +a_max)
+ *     n_g = (1 + a) n ;  U_g = U - outward cf a e_n ;  P_g = (1 + a) P     (P / n unchanged)
+ *
+ * With W = W_target, k cancels: a = r (P_tot,ref - Bn^2 / 2 - Pi) / (rho cf^2), the box is held
+ * at its reference at once. Why W: on the staggered mesh a ghost that copies the inside velocity
+ * never compresses the last cell (a free end: dPi = 0, dun = 2 u_inc, a pulse reflected
+ * inverted). A purely outgoing fast wave leaves w unchanged (dPi = rho cf dun), the free end does
+ * not: against a W that remembers the state before the pulse, the first gives a = 0, the second
+ * a = 2 k u_inc / cf, a denser and slower ghost that pushes back. OpenFaceState relaxes W to
+ * W_target over wave_memory, so the box still reaches its reference.
+ *
+ * The same a for every population. With no W given, r = 0 gives a = 0, whatever the other inputs,
+ * and a ghost equal to the fit; with W given, a w that is not finite gives a = 0. Each population
+ * enters as its drawableState: a cold or thin one keeps its n and U (only its covariance is
+ * regularised); one with no state (too dilute, or a value not finite) injects nothing: its ghost
+ * is empty (n = 0), and it does not enter rho, u, Pinn. If no population has a state, or cf^2 is
+ * not positive, a = 0.
+ *
+ * It is faceNodeWave then ghostStateWith: OpenFaceState smooths a along the face between the two.
+ *
+ * @param W the slow reference of the node (OpenFaceState); none: W = W_target.
+ */
+inline FaceNodeGhost ghostState(FaceNodeInput const& input, OpenFaceOptions const& options,
+                                std::optional<double> const W = std::nullopt)
+{
+    return ghostStateWith(input, faceNodeWave(input, options, W));
 }
 
 } // namespace PHARE::core

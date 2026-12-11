@@ -29,7 +29,7 @@
  * What a patch measures at an open face (IMPL_SPEC_AMR_v1 section 1.4), with plain fields and a
  * GridLayout, no SAMRAI: the messenger calls faceNodeRecords on every level-0 patch that touches
  * an open face, gathers the records of every rank and builds the face table from them
- * (OpenFaceState::rebuild: smoothing along the face, time filter, ghost state).
+ * (OpenFaceState::rebuild: time filter, wave amplitude smoothed along the face, ghost state).
  *
  * For each face node of the patch: each population's 10 border-summed sums, read at nodes 1 and
  * 2 inside the face (same tangential index); B and P_e next to the face.

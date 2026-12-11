@@ -256,10 +256,13 @@ private:
     }
 
     /** @brief Register boundary conditions to make a hybrid open face (IMPL_SPEC_v1 section
-     *  2.4): ONE ghost state, fitted by the messenger at each step, shared by all the
-     *  conditions of the face so that particles, B and E agree.
+     *  2.4): ONE ghost state, fitted by the messenger at each step, shared by the particle
+     *  conditions of all the populations of the face.
      *
-     *      B            ->  DivergenceFreeTransverseNeumann with the state: (1 + a) x mirror
+     *      B            ->  DivergenceFreeTransverseNeumann: plain mirror, no state. A ghost
+     *                       B_t scaled by (1 + a) with B_n != 0 is a current sheet on the face
+     *                       whose Hall field rotates B_t in the last cell (unstable): the wave
+     *                       comes in with the particles, its B forms inside from E_t
      *      E            ->  OpenFaceE: ghosts take the face value of E_t, E_n is mirrored
      *      each pop     ->  Open with the state: particles leave, a reservoir drawn from the
      *                       ghost state comes in
@@ -267,7 +270,8 @@ private:
      *
      *  Options, from the dict (defaults in brackets): "stiffness" [0, the mirror],
      *  "total_pressure" [0, required > 0 when stiffness > 0], "max_amplitude" [0.2],
-     *  "fit_memory" [0, no time filter].
+     *  "fit_memory" [0, no time filter], "wave_memory" [0, the face holds its total pressure at
+     *  once].
      */
     static void register_hybrid_open_face_(boundary_ptr_type& boundary,
                                            initializer::PHAREDict const& data,
@@ -284,7 +288,7 @@ private:
         {
             if (quantity == physical_quantity_type::Vector::B)
                 boundary->template registerFieldCondition<
-                    FieldBoundaryConditionType::DivergenceFreeTransverseNeumann>(quantity, state);
+                    FieldBoundaryConditionType::DivergenceFreeTransverseNeumann>(quantity);
             else if (quantity == physical_quantity_type::Vector::E)
                 boundary->template registerFieldCondition<FieldBoundaryConditionType::OpenFaceE>(
                     quantity);
@@ -320,7 +324,8 @@ private:
             .stiffness        = cppdict::get_value(data, "stiffness", 0.),
             .totalPressureRef = cppdict::get_value(data, "total_pressure", 0.),
             .maxAmplitude     = cppdict::get_value(data, "max_amplitude", 0.2),
-            .fitMemory        = cppdict::get_value(data, "fit_memory", 0.)};
+            .fitMemory        = cppdict::get_value(data, "fit_memory", 0.),
+            .waveMemory       = cppdict::get_value(data, "wave_memory", 0.)};
         refuse_meaningless_open_face_options_(options);
         return options;
     }
@@ -348,6 +353,8 @@ private:
             refuse("'max_amplitude' must be > 0 and < 1", options.maxAmplitude);
         if (!isFiniteAndNotNegative(options.fitMemory))
             refuse("'fit_memory' must be a finite number >= 0", options.fitMemory);
+        if (!isFiniteAndNotNegative(options.waveMemory))
+            refuse("'wave_memory' must be a finite number >= 0", options.waveMemory);
 
         bool const pullsTowardsAReference = options.stiffness > 0.;
         if (pullsTowardsAReference and !(options.totalPressureRef > 0.))

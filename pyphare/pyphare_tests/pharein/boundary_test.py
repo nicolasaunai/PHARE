@@ -883,6 +883,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
     total_pressure  > 0, required when stiffness > 0
     max_amplitude   0 < a_max < 1, default 0.2
     fit_memory      >= 0, default 0
+    wave_memory     >= 0, default 0
     """
 
     @staticmethod
@@ -902,16 +903,28 @@ class TestOpenFaceGhostState(unittest.TestCase):
         self.assertIsNone(bc.total_pressure)
         self.assertEqual(0.2, bc.max_amplitude)
         self.assertEqual(0.0, bc.fit_memory)
+        self.assertEqual(0.0, bc.wave_memory)
 
     def test_given_values_are_kept_as_floats(self):
         bc = self._resolve(
-            stiffness=1, total_pressure=2, max_amplitude=0.1, fit_memory=3
+            stiffness=1,
+            total_pressure=2,
+            max_amplitude=0.1,
+            fit_memory=3,
+            wave_memory=4,
         )
         self.assertEqual(
-            (1.0, 2.0, 0.1, 3.0),
-            (bc.stiffness, bc.total_pressure, bc.max_amplitude, bc.fit_memory),
+            (1.0, 2.0, 0.1, 3.0, 4.0),
+            (
+                bc.stiffness,
+                bc.total_pressure,
+                bc.max_amplitude,
+                bc.fit_memory,
+                bc.wave_memory,
+            ),
         )
         self.assertIsInstance(bc.stiffness, float)
+        self.assertIsInstance(bc.wave_memory, float)
 
     def test_bad_values_rejected(self):
         nan, inf = float("nan"), float("inf")
@@ -928,6 +941,9 @@ class TestOpenFaceGhostState(unittest.TestCase):
             ("max_amplitude", nan),
             ("fit_memory", -1.0),
             ("fit_memory", nan),
+            ("wave_memory", -1.0),
+            ("wave_memory", nan),
+            ("wave_memory", inf),
             ("total_pressure", 0.0),
             ("total_pressure", -1.0),
             ("total_pressure", inf),
@@ -951,9 +967,9 @@ class TestOpenFaceGhostState(unittest.TestCase):
 
     def test_populate_dict_writes_what_cpp_reads(self):
         dp = _Recorder()
-        self._resolve(stiffness=0.5, total_pressure=1.5, fit_memory=2.0).populate_dict(
-            dp, "bc", 2
-        )
+        self._resolve(
+            stiffness=0.5, total_pressure=1.5, fit_memory=2.0, wave_memory=8.0
+        ).populate_dict(dp, "bc", 2)
         self.assertEqual(
             {
                 "bc/type": "open",
@@ -961,6 +977,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
                 "bc/total_pressure": 1.5,
                 "bc/max_amplitude": 0.2,
                 "bc/fit_memory": 2.0,
+                "bc/wave_memory": 8.0,
             },
             dp.values,
         )
@@ -970,6 +987,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
         self._resolve().populate_dict(dp, "bc", 2)
         self.assertNotIn("bc/total_pressure", dp.values)
         self.assertEqual(0.0, dp.values["bc/stiffness"])
+        self.assertEqual(0.0, dp.values["bc/wave_memory"])
 
     def test_the_damping_layer_is_still_taken(self):
         bc = self._resolve(
@@ -989,6 +1007,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
             {"stiffness": 0.5, "total_pressure": 1.5},
             {"max_amplitude": 0.1},
             {"fit_memory": 1.0},
+            {"wave_memory": 1.0},
             {"total_pressure": 1.5},
         ):
             with (
@@ -998,7 +1017,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
                 self._resolve(model="MHDModel", **keys)
         self._resolve(model="MHDModel")  # a plain open face stays an MHD face
         self._resolve(
-            model="MHDModel", stiffness=0.0, max_amplitude=0.2
+            model="MHDModel", stiffness=0.0, max_amplitude=0.2, wave_memory=0.0
         )  # the defaults
         self._resolve(
             model=["MHDModel", "HybridModel"], stiffness=0.5, total_pressure=1.5

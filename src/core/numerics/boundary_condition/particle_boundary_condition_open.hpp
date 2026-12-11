@@ -35,7 +35,7 @@ namespace PHARE::core
  * @brief Particle boundary condition of an open face, for one population (IMPL_SPEC_v1 section
  * 1.5, PLAN_v4 section 3, piece B1).
  *
- * With a ghost state (an OpenFaceState shared with the field conditions of the face), particles
+ * With a ghost state (an OpenFaceState shared with the other populations of the face), particles
  * leave freely through the face (the updater drops them) and come in from a reservoir PRIVATE to
  * this condition: it is drawn at each step in the particle ghost cells in front of the patch's own
  * cells, from the full-covariance Gaussian of the ghost state, and pushed in a straight line (no
@@ -108,7 +108,7 @@ public:
 
     /**
      * @param population the population: name, particles per cell, seed.
-     * @param state the ghost state of the face, shared with its field conditions; null: nothing
+     * @param state the ghost state of the face, shared with its other populations; null: nothing
      * comes in (as the default constructor).
      * @param populationIndex index of the population in the state's populations.
      */

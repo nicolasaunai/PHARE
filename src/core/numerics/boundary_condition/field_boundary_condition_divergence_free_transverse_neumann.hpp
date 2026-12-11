@@ -6,13 +6,9 @@
 #include "core/utilities/box/box_spans.hpp"
 #include "core/numerics/boundary_condition/divergence_free_transverse_common.hpp"
 #include "core/numerics/boundary_condition/field_boundary_condition.hpp"
-#include "core/numerics/boundary_condition/open_face_state.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
-#include <memory>
-#include <utility>
 
 namespace PHARE::core
 {
@@ -24,9 +20,9 @@ namespace PHARE::core
  * On the transverse components the ghost value mirrors the first interior value (zero normal
  * gradient): B(index) = B(mirror). The normal component is then set so that div B = 0.
  *
- * With an OpenFaceState (an open face of the hybrid model) the transverse mirror is scaled by the
- * incoming wave: B(index) = (1 + a) B(mirror), a being the amplitude of the state at the tangential
- * position of the ghost point. Without a state the condition is the plain mirror.
+ * It is also the B condition of the hybrid open face, unscaled on purpose: a ghost B_t = (1 + a)
+ * B(mirror) with B_n != 0 is a current sheet on the face nodes, J_t = (a / dx) n x B_t, whose Hall
+ * field rotates B_t in the last cell and grows. The incoming wave is carried by the particles.
  *
  * @warning Only valid for vector fields with the same centering as the magnetic field.
  *
@@ -49,12 +45,7 @@ public:
         N == 3,
         "Divergence-free transverse Neumann boundary condition only applies to vector fields.");
 
-    //! @param openFaceState shared with the other conditions of the same open face; none = mirror
-    explicit FieldBoundaryConditionDivergenceFreeTransverseNeumann(
-        std::shared_ptr<OpenFaceState<dimension>> openFaceState = nullptr)
-        : openFaceState_{std::move(openFaceState)}
-    {
-    }
+    FieldBoundaryConditionDivergenceFreeTransverseNeumann() = default;
 
     FieldBoundaryConditionDivergenceFreeTransverseNeumann(
         FieldBoundaryConditionDivergenceFreeTransverseNeumann const&)
@@ -99,23 +90,11 @@ public:
                     Bc.physicalQuantity())[std::min(iNormal, dimension - 1)];
                 auto fieldBox = gridLayout.toFieldBox(localGhostBox, Bc.physicalQuantity());
 
-                if (openFaceState_)
-                {
-                    for_each_point(fieldBox, [&](auto const& index) {
-                        auto const mirrorIndex
-                            = gridLayout.boundaryMirrored(direction, side, centering, index);
-                        double const a = amplitudeAt(Bc, index, gridLayout);
-                        Bc(index)      = (1.0 + a) * Bc(mirrorIndex);
-                    });
-                }
-                else
-                {
-                    for_each_point(fieldBox, [&](auto const& index) {
-                        auto const mirrorIndex
-                            = gridLayout.boundaryMirrored(direction, side, centering, index);
-                        Bc(index) = Bc(mirrorIndex);
-                    });
-                }
+                for_each_point(fieldBox, [&](auto const& index) {
+                    auto const mirrorIndex
+                        = gridLayout.boundaryMirrored(direction, side, centering, index);
+                    Bc(index) = Bc(mirrorIndex);
+                });
             }
         });
 
@@ -124,24 +103,6 @@ public:
         applyDivergenceFreeNormalComponent<dimension>(fields, iNormal, side, gridLayout,
                                                       localGhostBox);
     }
-
-private:
-    /**
-     * @brief The amplitude of the open face state at the ghost point @p index of the component
-     * @p Bc (local index), along the face: the state averages the face nodes along the tangents
-     * where the component is dual (OpenFaceState::amplitude).
-     */
-    template<typename Index, typename GridLayoutType>
-    double amplitudeAt(field_type const& Bc, Index const& index,
-                       GridLayoutType const& gridLayout) const
-    {
-        return openFaceState_->amplitude(gridLayout.levelNumber(),
-                                         gridLayout.localToAMR(index).toArray(),
-                                         GridLayoutT::centering(Bc.physicalQuantity()));
-    }
-
-
-    std::shared_ptr<OpenFaceState<dimension>> openFaceState_;
 
 }; // class FieldBoundaryConditionDivergenceFreeTransverseNeumann
 

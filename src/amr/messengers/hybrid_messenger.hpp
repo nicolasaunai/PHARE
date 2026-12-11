@@ -369,7 +369,7 @@ namespace amr
         /**
          * @brief Fit the table of every open face, for the coarse step of duration @p dt that
          * starts at @p time (see HybridHybridMessengerStrategy::updateOpenFaceStates): on level 0
-         * only, the particle and field conditions of every level read it. MPI collective.
+         * only, the particle conditions of every level read it. MPI collective.
          */
         void updateOpenFaceStates(IonsT& ions, VecFieldT& B,
                                   typename VecFieldT::field_type& electronPressure, level_t& level,

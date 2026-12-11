@@ -11,13 +11,16 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace PHARE::core;
@@ -333,6 +336,96 @@ TEST(OpenFaceGhostState, AnOffDiagonalPressureIsScaledAndLeavesTheAmplitude)
 }
 
 
+// ------------------------------------------------------------------------- the wave reference W
+//
+//     w = Pi - rho cf un,  W_target = w + (r / k) (P_tot,ref - Bn^2 / 2 - Pi)
+//     a = k (W - w) / (rho cf^2)
+
+TEST(OpenFaceGhostState, WithItsTargetAsReferenceTheAmplitudeIsTheOneWithout)
+{
+    // the reference setup at rest, r = 1: W_target = 3 + 2 * (3.6 - 3) = 4.2
+    std::vector<PopulationFit> const atRest{referenceFit()};
+    EXPECT_NEAR(*waveReferenceTarget(referenceInput(atRest, Side::Upper), options(1.)), 4.2,
+                tolerance);
+
+    struct Case
+    {
+        std::vector<PopulationFit> populations;
+        double Pe, Bt2, Bn2;
+        OpenFaceOptions faceOptions;
+    };
+    std::vector<PopulationFit> const twoPopulations{{maxwellian(1., {0., 0., 0.}, 1.), 1.},
+                                                    {maxwellian(0.25, {0., 0.1, 0.}, 0.125), 4.}};
+    std::vector<Case> const cases{
+        {atRest, 1., 2., 0., options(1.)},               // a = 0.1
+        {{referenceFit(1.)}, 1., 2., 0., options(1.)},   // reduced by the Mach number
+        {atRest, 1., 2., 0., options(10.)},              // clamped
+        {atRest, 1., 2., 0., options(0.)},               // no stiffness: 0
+        {twoPopulations, 0.5, 1., 0.4, options(3., 2.8)} // a = 0.05
+    };
+    for (auto const& [populations, Pe, Bt2, Bn2, faceOptions] : cases)
+    {
+        auto const input = referenceInput(populations, Side::Upper, Pe, Bt2, Bn2);
+        auto const W     = waveReferenceTarget(input, faceOptions);
+        ASSERT_TRUE(W);
+        EXPECT_NEAR(ghostState(input, faceOptions).a, ghostState(input, faceOptions, W).a,
+                    tolerance);
+    }
+}
+
+
+TEST(OpenFaceGhostState, AgainstAFrozenReferenceACleanOutgoingWaveGivesNoWave)
+{
+    // r = 0: W = w = Pi = 3 before the pulse. The pulse: Pe from 1 to 1.1, Pi = 3.1, cf^2 = 6.1,
+    // and the outward velocity un = (Pi - 3) / (rho cf) of an outgoing fast wave (dPi = rho cf
+    // dun), which keeps w = 3
+    std::vector<PopulationFit> const before{referenceFit()};
+    auto const W = waveReferenceTarget(referenceInput(before, Side::Upper), options(0.));
+    ASSERT_TRUE(W);
+    EXPECT_NEAR(*W, 3., tolerance);
+
+    std::vector<PopulationFit> const outgoing{referenceFit((3.1 - 3.) / std::sqrt(6.1))};
+    auto const ghost = ghostState(referenceInput(outgoing, Side::Upper, 1.1), options(0.), W);
+    EXPECT_NEAR(ghost.a, 0., tolerance);
+}
+
+
+TEST(OpenFaceGhostState, AgainstAFrozenReferenceAFreeEndPushesBack)
+{
+    // a free end: the stress unchanged (dPi = 0), the outward velocity up by 2 u_inc. The plasma
+    // flows in at 0.5 before and 0.3 after (u_inc = 0.1): Mn = 0, no Mach factor, and
+    // a = k (W - w) / (rho cf^2) = k rho cf 2 u_inc / (rho cf^2) = 2 k u_inc / cf
+    double const uInc = 0.1;
+    std::vector<PopulationFit> const before{referenceFit(-0.5)};
+    std::vector<PopulationFit> const freeEnd{referenceFit(-0.5 + 2. * uInc)};
+    auto const W = waveReferenceTarget(referenceInput(before, Side::Upper), options(0.));
+    ASSERT_TRUE(W);
+    auto const ghost = ghostState(referenceInput(freeEnd, Side::Upper), options(0.), W);
+
+    double const cf = std::sqrt(6.);
+    double const a  = 2. * openFaceWaveGain * uInc / cf;
+    EXPECT_GT(a, 0.);
+    EXPECT_NEAR(ghost.a, a, tolerance);
+    EXPECT_NEAR(ghost.populations[0].n, 1. + a, tolerance);           // denser
+    EXPECT_NEAR(ghost.populations[0].U[0], -0.3 - cf * a, tolerance); // slower outward
+}
+
+
+TEST(OpenFaceGhostState, WithoutStiffnessAReferenceGivesKTimesItsGapToTheInvariant)
+{
+    // at rest w = Pi = 3; W = 3.6: a = k (3.6 - 3) / (rho cf^2) = 0.5 * 0.6 / 6
+    std::vector<PopulationFit> const populations{referenceFit()};
+    EXPECT_NEAR(ghostState(referenceInput(populations, Side::Upper), options(0.), 3.6).a, 0.05,
+                tolerance);
+
+    // w not finite (Bt2 = +inf: cf = +inf, rho cf un = inf * 0): no wave, and no target for W
+    double const infinite         = std::numeric_limits<double>::infinity();
+    auto const notFiniteInvariant = referenceInput(populations, Side::Upper, 1., infinite);
+    EXPECT_EQ(ghostState(notFiniteInvariant, options(0.), 3.6).a, 0.);
+    EXPECT_FALSE(waveReferenceTarget(notFiniteInvariant, options(0.)));
+}
+
+
 // ------------------------------------------------------------------------- drawableState
 
 TEST(OpenFaceDrawableState, AThinOrBrokenPopulationHasNone)
@@ -564,7 +657,7 @@ TEST(OpenFaceState, BeyondTheNodesSetTheEndNodeIsContinued)
 TEST(OpenFaceState, AnEmptyTableHasNoAmplitudeAndACellReadingItThrows)
 {
     OpenFaceState<2> face{options(1.), 0};
-    // the amplitude: 0 on purpose (B is then the plain mirror)
+    // the amplitude: 0, no wave in a table never built
     EXPECT_EQ(face.amplitude(0, {0, 3}, primalAlongY), 0.);
     // a cell: a fill before the first fit would inject nothing silently
     try
@@ -657,12 +750,24 @@ void expectSameTable(OpenFaceState<2> const& table, OpenFaceState<2> const& othe
         EXPECT_EQ(cell.P, otherCell.P) << "cell " << j;
     }
 }
+
+// the records of nodes 0 to 8 as two ranks sharing node 4 give them, gathered the other way
+// round, each list reversed
+std::vector<FaceNodeRecord<2>> gatheredByTwoRanks(auto densityOf)
+{
+    auto below = recordsFor(0, 4, densityOf);
+    auto above = recordsFor(4, 8, densityOf);
+    std::vector<FaceNodeRecord<2>> records(above.rbegin(), above.rend());
+    records.insert(records.end(), below.rbegin(), below.rend());
+    return records;
+}
 } // namespace
 
 
 TEST(OpenFaceTable, TheTableDoesNotDependOnTheOrderNorOnTheSplitOfTheRecords)
 {
-    // nodes 0 to 8, a density that varies (so does a); a second rebuild runs the time filter
+    // nodes 0 to 8, a density that varies (so does a, then smoothed along the face); a second
+    // rebuild runs the time filter
     auto const densityOf   = [](int const j) { return 1. + 0.1 * j + 0.01 * j * j; };
     auto const denserOf    = [&](int const j) { return 1.2 * densityOf(j); };
     auto tableOptions      = withMemory(0.5);
@@ -673,17 +778,9 @@ TEST(OpenFaceTable, TheTableDoesNotDependOnTheOrderNorOnTheSplitOfTheRecords)
     fromOne.rebuild(recordsFor(0, 8, densityOf), oneMass, alongY(0, 8, false), 0.);
     fromOne.rebuild(recordsFor(0, 8, denserOf), oneMass, alongY(0, 8, false), 0.1);
 
-    // two ranks sharing node 4, gathered the other way round, each list reversed
-    auto const gathered = [](auto valueOf) {
-        auto below = recordsFor(0, 4, valueOf);
-        auto above = recordsFor(4, 8, valueOf);
-        std::vector<FaceNodeRecord<2>> records(above.rbegin(), above.rend());
-        records.insert(records.end(), below.rbegin(), below.rend());
-        return records;
-    };
     OpenFaceState<2> fromTwo{tableOptions, BoundaryLocation::XUpper};
-    fromTwo.rebuild(gathered(densityOf), oneMass, alongY(0, 8, false), 0.);
-    fromTwo.rebuild(gathered(denserOf), oneMass, alongY(0, 8, false), 0.1);
+    fromTwo.rebuild(gatheredByTwoRanks(densityOf), oneMass, alongY(0, 8, false), 0.);
+    fromTwo.rebuild(gatheredByTwoRanks(denserOf), oneMass, alongY(0, 8, false), 0.1);
 
     ASSERT_NE(fromOne.amplitude(0, {0, 2}, primalAlongY),
               fromOne.amplitude(0, {0, 3}, primalAlongY));
@@ -724,26 +821,178 @@ TEST(OpenFaceTable, AUniformPlasmaGivesTheUniformStateUpToAndBeyondBothKindsOfEn
 }
 
 
-TEST(OpenFaceTable, TheSmoothingWrapsAlongAPeriodicTangent)
+TEST(OpenFaceTable, AStatePeakedAlongTheFaceIsNotFlattened)
 {
-    // n = 2 on node 0, 1 elsewhere. Smoothed: node 0 = 1.5, nodes 1 and 7 = 1.25 (periodic: 8
-    // nodes, node 8 is node 0, given too here), the others 1. stiffness 0: the ghost is the fit
-    auto const spikeAt0 = [](int const j) { return j == 0 or j == 8 ? 2. : 1.; };
+    // n = 3 on one node, 1 on the others; stiffness 0, no memory: each node's ghost is its own fit
+    // and a cell the mean of its two nodes. Smoothing the fit along the face would lower the peak
+    // (3 -> 2 here): a sheet a few cells thick crossing the face would be drained by its ghost
+    auto const fittedAlongAPeriodicFace
+        = [](int const j) { return (j % 8 + 8) % 8 == 0 ? 3. : 1.; };
     OpenFaceState<2> periodic{options(0.), BoundaryLocation::XLower};
-    periodic.rebuild(recordsFor(0, 8, spikeAt0), oneMass, alongY(0, 8, true), 0.);
+    periodic.rebuild(recordsFor(0, 7, fittedAlongAPeriodicFace), oneMass, alongY(0, 8, true), 0.);
+    for (int j = -2; j <= 9; ++j)
+        EXPECT_NEAR(0.5 * (fittedAlongAPeriodicFace(j) + fittedAlongAPeriodicFace(j + 1)),
+                    periodic.cellGhost(0, {0, j}, 0).n, tolerance)
+            << "cell " << j;
 
-    EXPECT_NEAR(periodic.cellGhost(0, {0, 6}, 0).n, 0.5 * (1. + 1.25), tolerance);
-    EXPECT_NEAR(periodic.cellGhost(0, {0, 7}, 0).n, 0.5 * (1.25 + 1.5), tolerance);
-    EXPECT_NEAR(periodic.cellGhost(0, {0, 0}, 0).n, 0.5 * (1.5 + 1.25), tolerance);
-    // beyond the periodic ends: the nodes wrap
-    EXPECT_NEAR(periodic.cellGhost(0, {0, -1}, 0).n, 0.5 * (1.25 + 1.5), tolerance);
-    EXPECT_NEAR(periodic.cellGhost(0, {0, 16}, 0).n, 0.5 * (1.5 + 1.25), tolerance);
+    // not periodic: the end nodes hold half a hat (n / 2, doubled by the table), and beyond an
+    // end the end node is continued
+    auto const fittedAlongAPhysicalFace = [](int const j) { return j == 4 ? 3. : 1.; };
 
-    // not periodic: node 7 does not see node 0 (the end node 8, half a hat: n = 1 once doubled)
-    auto const halfAt8 = [&](int const j) { return j == 8 ? 0.5 : spikeAt0(j); };
+    auto const recorded = [&](int const j) {
+        bool const atAnEnd = j == 0 or j == 8;
+        return atAnEnd ? 0.5 * fittedAlongAPhysicalFace(j) : fittedAlongAPhysicalFace(j);
+    };
     OpenFaceState<2> physical{options(0.), BoundaryLocation::XLower};
-    physical.rebuild(recordsFor(0, 8, halfAt8), oneMass, alongY(0, 8, false), 0.);
-    EXPECT_NEAR(physical.cellGhost(0, {0, 7}, 0).n, 1., tolerance);
+    physical.rebuild(recordsFor(0, 8, recorded), oneMass, alongY(0, 8, false), 0.);
+    for (int j = -2; j <= 9; ++j)
+        EXPECT_NEAR(0.5
+                        * (fittedAlongAPhysicalFace(std::clamp(j, 0, 8))
+                           + fittedAlongAPhysicalFace(std::clamp(j + 1, 0, 8))),
+                    physical.cellGhost(0, {0, j}, 0).n, tolerance)
+            << "cell " << j;
+}
+
+
+namespace
+{
+// n = 1 and P_e = 1 at every node but the loud one, P_e = loudPe: with r = 1, P_tot,ref = 3,
+// a = 0 elsewhere (Pi = 3) and loudA there (Pi = 3.6, rho cf^2 = 6.6), before the smoothing
+constexpr double loudPe = 1.6;
+constexpr double loudA  = (3. - 3.6) / 6.6;
+
+OpenFaceOptions loudOptions()
+{
+    return options(1., 3.);
+}
+
+// nodes lower to upper of an x face; physicalEnds: the end nodes hold half a hat (n / 2)
+std::vector<FaceNodeRecord<2>> loudAt(int const loudNode, int const lower, int const upper,
+                                      bool const physicalEnds)
+{
+    std::vector<FaceNodeRecord<2>> records;
+    for (int j = lower; j <= upper; ++j)
+    {
+        bool const halfAHat = physicalEnds and (j == lower or j == upper);
+        records.push_back(recordAt(j, halfAHat ? 0.5 : 1., j == loudNode ? loudPe : 1.));
+    }
+    return records;
+}
+
+// n = 1 at every node: n_g = 1 + a, its smoothed a; a cell is the mean of its two nodes
+void expectSmoothedAmplitudes(OpenFaceState<2> const& table, auto const& smoothedAOf,
+                              int const lastNode)
+{
+    for (int j = 0; j <= lastNode; ++j)
+        EXPECT_NEAR(smoothedAOf(j), table.amplitude(0, {0, j}, primalAlongY), tolerance)
+            << "node " << j;
+    for (int j = 0; j < lastNode; ++j)
+        EXPECT_NEAR(0.5 * ((1. + smoothedAOf(j)) + (1. + smoothedAOf(j + 1))),
+                    table.cellGhost(0, {0, j}, 0).n, tolerance)
+            << "cell " << j;
+}
+} // namespace
+
+
+TEST(OpenFaceTable, TheAmplitudeIsSmoothedAlongTheFaceWrappingOrRepeatingTheEndNode)
+{
+    // a from node 0 only. Periodic (8 nodes, node 8 is node 0): 1/4, 1/2, 1/4 of it on the nodes
+    // 7, 0, 1. Physical end: node 0 is its own neighbour beyond the end, 3/4 there, 1/4 on node 1
+    OpenFaceState<2> periodic{loudOptions(), BoundaryLocation::XLower};
+    periodic.rebuild(loudAt(0, 0, 7, false), oneMass, alongY(0, 8, true), 0.);
+    auto const aroundNode0 = [](int const j) {
+        if (j == 0 or j == 8)
+            return 0.5 * loudA;
+        return j == 1 or j == 7 ? 0.25 * loudA : 0.;
+    };
+    expectSmoothedAmplitudes(periodic, aroundNode0, 8);
+
+    OpenFaceState<2> physical{loudOptions(), BoundaryLocation::XLower};
+    physical.rebuild(loudAt(0, 0, 8, true), oneMass, alongY(0, 8, false), 0.);
+    auto const besideAPhysicalEnd = [](int const j) {
+        if (j == 0)
+            return 0.75 * loudA;
+        return j == 1 ? 0.25 * loudA : 0.;
+    };
+    expectSmoothedAmplitudes(physical, besideAPhysicalEnd, 8);
+}
+
+
+TEST(OpenFaceTable, ANodeWithoutElectronPressureNeitherGivesNorReceivesAnAmplitude)
+{
+    // the loud node 0 and, beside it, node 1 with P_e not known: node 1 keeps a = 0 exactly and
+    // its own fit, and gives 0 to node 0 (1/2 of its a, 1/4 of 0 from node 7) and to node 2
+    auto records  = loudAt(0, 0, 7, false);
+    records[1].Pe = notFinite;
+    OpenFaceState<2> table{loudOptions(), BoundaryLocation::XLower};
+    table.rebuild(records, oneMass, alongY(0, 8, true), 0.);
+
+    EXPECT_EQ(0., table.amplitude(0, {0, 1}, primalAlongY));
+    EXPECT_NEAR(0.5 * loudA, table.amplitude(0, {0, 0}, primalAlongY), tolerance);
+    EXPECT_NEAR(0.25 * loudA, table.amplitude(0, {0, 7}, primalAlongY), tolerance);
+    EXPECT_NEAR(0., table.amplitude(0, {0, 2}, primalAlongY), tolerance);
+    // cell 1: nodes 1 and 2, both n = 1 with a = 0; cell 0: node 0 with half of loudA, node 1
+    EXPECT_NEAR(1., table.cellGhost(0, {0, 1}, 0).n, tolerance);
+    EXPECT_NEAR(0.5 * ((1. + 0.5 * loudA) + 1.), table.cellGhost(0, {0, 0}, 0).n, tolerance);
+}
+
+
+TEST(OpenFaceTable, InThreeDimensionsTheSmoothingsAlongBothTangentsCompose)
+{
+    // an x face, y periodic (nodes 0 to 3, node 4 is node 0), z not (nodes 0 to 3, half a hat at
+    // both ends), the loud node at (y, z) = (0, 0): a = weightAlongY(y) weightAlongZ(z) loudA
+    std::vector<FaceNodeRecord<3>> records;
+    for (int y = 0; y <= 3; ++y)
+        for (int z = 0; z <= 3; ++z)
+        {
+            bool const halfAHat = z == 0 or z == 3;
+            bool const loud     = y == 0 and z == 0;
+            records.push_back({.node = {0, y, z},
+                               .slab = {daughton::maxwellianSums(halfAHat ? 0.5 : 1., {0., 0., 0.},
+                                                                 {1., 1., 1.})},
+                               .Bt2  = 2.,
+                               .Bn2  = 0.,
+                               .Pe   = loud ? loudPe : 1.});
+        }
+    FaceExtent<3> const face{
+        .lowerNode = {0, 0, 0}, .upperNode = {0, 4, 3}, .periodic = {false, true, false}};
+    OpenFaceState<3> table{loudOptions(), BoundaryLocation::XLower};
+    table.rebuild(records, oneMass, face, 0.);
+    // the records in the reverse order: the same table, to the bit
+    OpenFaceState<3> reversed{loudOptions(), BoundaryLocation::XLower};
+    reversed.rebuild(std::vector<FaceNodeRecord<3>>(records.rbegin(), records.rend()), oneMass,
+                     face, 0.);
+
+    auto const weightAlongY = [](int const y) {
+        int const wrapped = y % 4;
+        return wrapped == 0 ? 0.5 : (wrapped == 1 or wrapped == 3) ? 0.25 : 0.;
+    };
+    auto const weightAlongZ = [](int const z) { return z == 0 ? 0.75 : z == 1 ? 0.25 : 0.; };
+    auto const smoothedAOf
+        = [&](int const y, int const z) { return weightAlongY(y) * weightAlongZ(z) * loudA; };
+
+    using enum QtyCentering;
+    std::array<QtyCentering, 3> const onANode{primal, primal, primal};
+    for (int y = 0; y <= 3; ++y)
+        for (int z = 0; z <= 3; ++z)
+        {
+            double const a = table.amplitude(0, {0, y, z}, onANode);
+            EXPECT_NEAR(smoothedAOf(y, z), a, tolerance) << "node " << y << ", " << z;
+            EXPECT_EQ(a, reversed.amplitude(0, {0, y, z}, onANode)) << "node " << y << ", " << z;
+        }
+
+    // a cell: the mean of its 4 nodes, each n_g = 1 + a (n = 1)
+    for (int y = 0; y <= 3; ++y)
+        for (int z = 0; z <= 2; ++z)
+        {
+            double const expected
+                = 0.25
+                  * ((1. + smoothedAOf(y, z)) + (1. + smoothedAOf(y + 1, z))
+                     + (1. + smoothedAOf(y, z + 1)) + (1. + smoothedAOf(y + 1, z + 1)));
+            double const n = table.cellGhost(0, {0, y, z}, 0).n;
+            EXPECT_NEAR(expected, n, tolerance) << "cell " << y << ", " << z;
+            EXPECT_EQ(n, reversed.cellGhost(0, {0, y, z}, 0).n) << "cell " << y << ", " << z;
+        }
 }
 
 
@@ -825,6 +1074,154 @@ TEST(OpenFaceTable, NoMemoryOrNoTimeStepMeansNoFilter)
 {
     EXPECT_EQ(2., filteredDensity(withMemory(0.), 1., 2., 1, 0.1));
     EXPECT_EQ(2., filteredDensity(withMemory(1.), 1., 2., 1, 0.));
+}
+
+
+// ------------------------------------------------------------------------- the wave reference
+
+namespace
+{
+// a uniform periodic face at rest of 4 nodes (recordAt: P / m = n, Bt2 = 2): Pi = n + 2 = w,
+// rho cf^2 = 3 n + 3; n = 1: Pi = 3, rho cf^2 = 6; n = 1.2: Pi = 3.2, rho cf^2 = 6.6.
+// With r = 1 and P_tot,ref = 3.6: W_target = w + (r / k) (3.6 - Pi) = 5.2 - n
+OpenFaceOptions withWaveMemory(double const stiffness, double const waveMemory)
+{
+    auto withIt       = options(stiffness);
+    withIt.waveMemory = waveMemory;
+    return withIt;
+}
+
+void rebuildUniform(OpenFaceState<2>& table, double const n, double const dt, double const Pe = 1.)
+{
+    auto records = recordsFor(0, 3, [&](int) { return n; });
+    for (auto& record : records)
+        record.Pe = Pe;
+    table.rebuild(records, oneMass, alongY(0, 4, true), dt);
+}
+
+double uniformAmplitude(OpenFaceState<2> const& table)
+{
+    return table.amplitude(0, {0, 1}, primalAlongY);
+}
+} // namespace
+
+
+TEST(OpenFaceTable, NoWaveMemoryOrNoTimeStepHoldsTheTotalPressureAtOnce)
+{
+    // n from 1 to 1.2: a = r (3.6 - 3.2) / 6.6, the first fit forgotten
+    for (auto const& [waveMemory, dt] : {std::pair{0., 0.1}, std::pair{1., 0.}})
+    {
+        OpenFaceState<2> table{withWaveMemory(1., waveMemory), BoundaryLocation::XLower};
+        rebuildUniform(table, 1., 0.);
+        rebuildUniform(table, 1.2, dt);
+        EXPECT_NEAR(0.4 / 6.6, uniformAmplitude(table), tolerance)
+            << "waveMemory " << waveMemory << ", dt " << dt;
+    }
+}
+
+
+TEST(OpenFaceTable, TheWaveReferenceRelaxesAsExpOfMinusTOverTau)
+{
+    // n from 1 to 1.2 at t = 0, r = 1, tau = 1: W_target from 4.2 to 4, W(t) = 4 + 0.2 exp(-t),
+    // a(t) = k (W(t) - 3.2) / 6.6 = (0.4 + 0.1 exp(-t)) / 6.6, whatever the step
+    double const tau = 1.;
+    for (double const dt : {0.1, 0.25})
+    {
+        OpenFaceState<2> table{withWaveMemory(1., tau), BoundaryLocation::XLower};
+        rebuildUniform(table, 1., 0.);
+        for (int step = 1; step <= 4; ++step)
+        {
+            rebuildUniform(table, 1.2, dt);
+            double const t = step * dt;
+            EXPECT_NEAR((0.4 + 0.1 * std::exp(-t / tau)) / 6.6, uniformAmplitude(table), tolerance)
+                << "dt " << dt << ", t " << t;
+        }
+    }
+}
+
+
+TEST(OpenFaceTable, OnceTheWaveReferenceHasConvergedTheAmplitudeIsTheOneWithoutMemory)
+{
+    // tau = 0.5, 40 steps of 1: exp(-80) of the gap is left, a = r (3.6 - 3.2) / 6.6
+    OpenFaceState<2> table{withWaveMemory(1., 0.5), BoundaryLocation::XLower};
+    rebuildUniform(table, 1., 0.);
+    for (int step = 0; step < 40; ++step)
+        rebuildUniform(table, 1.2, 1.);
+    EXPECT_NEAR(0.4 / 6.6, uniformAmplitude(table), tolerance);
+}
+
+
+TEST(OpenFaceTable, AFrozenWaveReferenceKeepsTheStateBeforeTheChange)
+{
+    // r = 0, tau = infinity: W stays w = 3 of n = 1; at n = 1.2, w = 3.2:
+    // a = k (3 - 3.2) / 6.6 = -1 / 66 at every step
+    OpenFaceState<2> table{withWaveMemory(0., std::numeric_limits<double>::infinity()),
+                           BoundaryLocation::XLower};
+    rebuildUniform(table, 1., 0.);
+    for (int step = 0; step < 3; ++step)
+    {
+        rebuildUniform(table, 1.2, 0.5);
+        EXPECT_NEAR(-1. / 66., uniformAmplitude(table), tolerance) << "step " << step;
+    }
+}
+
+
+TEST(OpenFaceTable, WithoutElectronPressureTheWaveReferenceIsKept)
+{
+    // r = 0, tau = 1: W = 3 at n = 1. Then n = 1.2 with P_e not known: no wave, and W is not moved
+    // by the 0 the input holds in place of P_e. Then P_e known, 0.5 later: one relaxation only,
+    // W = 3.2 - 0.2 exp(-0.5), a = k (W - 3.2) / 6.6
+    OpenFaceState<2> table{withWaveMemory(0., 1.), BoundaryLocation::XLower};
+    rebuildUniform(table, 1., 0.);
+    rebuildUniform(table, 1.2, 0.5, notFinite);
+    EXPECT_EQ(0., uniformAmplitude(table));
+    rebuildUniform(table, 1.2, 0.5);
+    EXPECT_NEAR(-0.1 * std::exp(-0.5) / 6.6, uniformAmplitude(table), tolerance);
+}
+
+
+TEST(OpenFaceTable, ForgetForgetsTheWaveReference)
+{
+    // without forget a = (0.4 + 0.1 exp(-0.1)) / 6.6; after it, n = 1.2 is met for the first time
+    OpenFaceState<2> table{withWaveMemory(1., 1.), BoundaryLocation::XLower};
+    rebuildUniform(table, 1., 0.);
+    table.forget();
+    rebuildUniform(table, 1.2, 0.1);
+    EXPECT_NEAR(0.4 / 6.6, uniformAmplitude(table), tolerance);
+}
+
+
+TEST(OpenFaceTable, TheWaveReferenceDoesNotDependOnTheOrderNorOnTheSplitOfTheRecords)
+{
+    // nodes 0 to 8, a density that varies along the face and in time: W differs per node
+    auto const densityOf   = [](int const j) { return 1. + 0.1 * j + 0.01 * j * j; };
+    auto const denserOf    = [&](int const j) { return 1.2 * densityOf(j); };
+    auto tableOptions      = withWaveMemory(1., 0.3);
+    tableOptions.fitMemory = 0.5;
+    auto const face        = alongY(0, 8, false);
+
+    OpenFaceState<2> fromOne{tableOptions, BoundaryLocation::XUpper};
+    fromOne.rebuild(recordsFor(0, 8, densityOf), oneMass, face, 0.);
+    fromOne.rebuild(recordsFor(0, 8, denserOf), oneMass, face, 0.1);
+    fromOne.rebuild(recordsFor(0, 8, densityOf), oneMass, face, 0.2);
+
+    OpenFaceState<2> fromTwo{tableOptions, BoundaryLocation::XUpper};
+    fromTwo.rebuild(gatheredByTwoRanks(densityOf), oneMass, face, 0.);
+    fromTwo.rebuild(gatheredByTwoRanks(denserOf), oneMass, face, 0.1);
+    fromTwo.rebuild(gatheredByTwoRanks(densityOf), oneMass, face, 0.2);
+
+    // the memory is at work: without it the amplitude differs
+    auto noWaveMemory       = tableOptions;
+    noWaveMemory.waveMemory = 0.;
+    OpenFaceState<2> withoutIt{noWaveMemory, BoundaryLocation::XUpper};
+    withoutIt.rebuild(recordsFor(0, 8, densityOf), oneMass, face, 0.);
+    withoutIt.rebuild(recordsFor(0, 8, denserOf), oneMass, face, 0.1);
+    withoutIt.rebuild(recordsFor(0, 8, densityOf), oneMass, face, 0.2);
+    ASSERT_GT(std::abs(fromOne.amplitude(0, {0, 4}, primalAlongY)
+                       - withoutIt.amplitude(0, {0, 4}, primalAlongY)),
+              1e-6);
+
+    expectSameTable(fromOne, fromTwo, -2, 10);
 }
 
 
