@@ -69,6 +69,7 @@ DENSITY = 1.0
 CELLS_Y = 10
 PULSE_HALF_EXTENT = 3.0  # the pulse is "inside" within 3 widths of its centre
 WARM_VTH, WARM_TE = 0.3, 0.1  # --warm: the plasma of the wind matrix
+DEFAULT_EPS, DEFAULT_PPC = 0.1, 400  # run names carry eps and ppc when they differ (the reference must match)
 FILTER_HALF_WIDTH = 4.0  # the signed reflection reads the nodes within 4 pulse widths of the image
 
 
@@ -76,7 +77,9 @@ def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kind", required=True, choices=("fast", "sound"))
     parser.add_argument("--faces", default="open", choices=("s1", "open", "periodic"))
-    parser.add_argument("--eps", type=float, default=0.1, help="relative amplitude of the pulse")
+    parser.add_argument("--eps", type=float, default=DEFAULT_EPS,
+                        help="relative amplitude of the pulse; negative: a rarefaction (density dip), whose outgoing "
+                             "halves move the plasma toward the box at the faces")
     parser.add_argument("--width", type=float, default=10.0, help="Gaussian width of the pulse, in cells")
     parser.add_argument("--b0", type=float, default=1.0)
     parser.add_argument("--vth", type=float, default=0.1)
@@ -87,7 +90,7 @@ def parse():
     add_wave_memory_argument(parser)
     parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open faces)")
     parser.add_argument("--seed", type=int, default=12334)
-    parser.add_argument("--ppc", type=int, default=400)
+    parser.add_argument("--ppc", type=int, default=DEFAULT_PPC)
     parser.add_argument("--cells", type=int, default=200, help="cells along x")
     parser.add_argument("--dx", type=float, default=0.5)
     parser.add_argument("--dt", type=float, default=0.005)
@@ -136,7 +139,9 @@ def out_dir(args):
         return Path(args.out)
     stiff = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}" if args.faces == "open" else ""
     plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
-    name = f"{args.kind}{plasma}_{args.faces}{stiff}_cells{args.cells}_seed{args.seed}{args.tag}"
+    pulse_part = "" if args.eps == DEFAULT_EPS else f"_eps{args.eps:g}"
+    sampling = "" if args.ppc == DEFAULT_PPC else f"_ppc{args.ppc}"
+    name = f"{args.kind}{plasma}{pulse_part}_{args.faces}{stiff}_cells{args.cells}{sampling}_seed{args.seed}{args.tag}"
     return WORKTREE / "build" / "runs" / "pulse" / name
 
 
@@ -339,7 +344,9 @@ def analyse(args, pulse, out):
             f"({before.sum()} dumps before t = {pulse.arrival:.1f})",
             f"reflected energy {reflected:+.3e} ({after.sum()} dumps, t in ({pulse.exit:.1f}, "
             f"{min(pulse.exit + pulse.arrival, comes_round):.1f}))",
-            f"REFLECTED FRACTION: energy {100 * fraction:+.2f} % +- {100 * sigma:.2f} %, amplitude ~ {100 * amplitude:+.1f} %",
+            f"energy of the difference after exit (NOT a reflection measure when the pulse is damped or spreads, e.g. "
+            f"a Landau-damped sound pulse: use SIGNED REFLECTION): {100 * fraction:+.2f} % +- {100 * sigma:.2f} % of the "
+            f"pulse, amplitude ~ {100 * amplitude:+.1f} %",
         ]
         lines.append("SIGNED REFLECTION (reflected density / outgoing half; -1 free end, +1 wall; R_u from V_x):")
         for face_name, values in signed_reflection(args, pulse, t, difference, after).items():

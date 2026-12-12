@@ -61,6 +61,11 @@ Usage (8 patches of 32 x 32 at the defaults: one per rank on 8 ranks):
     mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 --tag _big   # ~45 min
     mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 \\
         --refine box --refine-box 160 191 36 59 --tag _big                        # level 1 on the x-upper face
+    # the demo: the centre X point wins early (GEM-normalised seed psi = 0.2 / 0.4 B0 L, slower drive), ~36 min each
+    mpirun --bind-to none -n 8 python3 harris_open.py --sheet 1 --perturbation 0.1 --perturbation-width 2 --cells 96 64 \\
+        --largest-patch 24 32 --vin 0.1 --ramp 20 --ppc 100 --final-time 120 --tag _demoA
+    mpirun --bind-to none -n 8 python3 harris_open.py --sheet 1 --perturbation 0.2 --perturbation-width 2 --cells 96 64 \\
+        --largest-patch 24 32 --vin 0.1 --ramp 20 --ppc 100 --final-time 120 --tag _demoB
     python3 harris_open.py --analyse-only [same options]
 """
 
@@ -99,6 +104,9 @@ def parse():
     parser.add_argument("--sheet", type=float, default=2.0,
                         help="half thickness L of the sheet (default 2: 4 cells at dx 0.5, see resolution_line)")
     parser.add_argument("--perturbation", type=float, default=0.1)
+    parser.add_argument("--perturbation-width", type=float, default=1.0,
+                        help="width sigma of the X-point seed: psi = p sigma exp(-r^2 / sigma^2), so B_seed ~ p and the "
+                             "seed flux is p sigma (GEM / PHARE harris_2d: p 0.1, sigma 1 on L = 0.5, i.e. psi = 0.2 B0 L)")
     parser.add_argument("--te", type=float, default=0.1)
     parser.add_argument("--cells", type=int, nargs=2, default=(128, 64))
     parser.add_argument("--largest-patch", type=int, nargs="+", default=[32],
@@ -165,12 +173,14 @@ class Sheet:
 
     def bx(self, x, y):
         x0, y0 = self._centred(x, y)
-        seed = -2 * self.args.perturbation * y0 * np.exp(-(x0**2 + y0**2))
+        width = self.args.perturbation_width
+        seed = -2 * self.args.perturbation * (y0 / width) * np.exp(-(x0**2 + y0**2) / width**2)
         return B0 * np.tanh(y0 / self.args.sheet) + seed
 
     def by(self, x, y):
         x0, y0 = self._centred(x, y)
-        return 2 * self.args.perturbation * x0 * np.exp(-(x0**2 + y0**2))
+        width = self.args.perturbation_width
+        return 2 * self.args.perturbation * (x0 / width) * np.exp(-(x0**2 + y0**2) / width**2)
 
     def ion_temperature(self, x, y):
         b2 = self.bx(x, y) ** 2 + self.by(x, y) ** 2
@@ -432,14 +442,18 @@ def one_dump(run, t, args, sheet, maps=None):
     Pxx = level0_nodes(run.GetPressure(t, "protons"), "Pxx", cells)
     for name, face_index, inside_index, sign in (("xlower", 0, FACE_INSIDE_CELLS, -1.0),
                                                  ("xupper", -1, -1 - FACE_INSIDE_CELLS, 1.0)):
-        numbers[f"face_Pxx_{name}"] = Pxx[face_index, :].copy()
-        # free-end indicator: normal stress Pi = P_xx + n T_e + B_t^2 / 2 and outward u_x, at the face node and
+        # P_xx on the face node is NOT completed by the ghost layer (about half the inside value in run cf_wm0,
+        # while n and the flux are complete): the face takes the temperature of the next node inside
+        next_inside = 1 if face_index == 0 else -2
+        Txx = Pxx[next_inside, :] / np.maximum(n[next_inside, :], 1e-12)
+        numbers[f"face_Pxx_{name}"] = n[face_index, :] * Txx
+        # free-end indicator: normal stress Pi = n T_xx + n T_e + B_t^2 / 2 and outward u_x, at the face node and
         # FREE_END_DEPTH cells inside (B recentred: the face value averages the mirror ghost, i.e. the inside)
-        for where, index in (("face", face_index), ("deep", FREE_END_DEPTH if face_index == 0 else -1 - FREE_END_DEPTH)):
-            numbers[f"{where}_Pi_{name}"] = Pxx[index, :] + args.te * n[index, :] + 0.5 * (By[index, :] ** 2 + Bz[index, :] ** 2)
+        deep = FREE_END_DEPTH if face_index == 0 else -1 - FREE_END_DEPTH
+        for where, index, pressure in (("face", face_index, numbers[f"face_Pxx_{name}"]), ("deep", deep, Pxx[deep, :])):
+            numbers[f"{where}_Pi_{name}"] = pressure + args.te * n[index, :] + 0.5 * (By[index, :] ** 2 + Bz[index, :] ** 2)
             numbers[f"{where}_uout_{name}"] = sign * Vx[index, :]
         # the exhaust at the face: |B_x| < B0 / 2, read one node inside (the recentred face node averages a ghost)
-        next_inside = 1 if face_index == 0 else -2
         numbers[f"face_exhaust_{name}"] = np.abs(Bx[next_inside, :]) < 0.5 * B0
         numbers[f"face_n_{name}"] = n[face_index, :].copy()
         numbers[f"face_n_inside_{name}"] = n[inside_index, :].copy()
@@ -465,11 +479,15 @@ def one_dump(run, t, args, sheet, maps=None):
 def face_profiles(run, t, args):
     """Profiles along the x-upper face at time t: n, u_x, E_z, and inward / outward particle flux."""
     cells = tuple(args.cells)
-    n = level0_nodes(run.GetNi(t), "value", cells)[-1, :]
+    density = level0_nodes(run.GetNi(t), "value", cells)
+    n = density[-1, :]
     ux = level0_nodes(run.GetVi(t), "x", cells)[-1, :]
     Ez = level0_nodes(run.GetE(t, all_primal=False), "Ez", cells)[-1, :]
     pressure = run.GetPressure(t, "protons")
-    Pxx = level0_nodes(pressure, "Pxx", cells)[-1, :]  # "protons_Pxx" (pharesee/run/utils.py:494)
+    # "protons_Pxx" (pharesee/run/utils.py:494); the face node's is not completed by the ghost layer: take the
+    # temperature of the next node inside
+    Pxx_inside = level0_nodes(pressure, "Pxx", cells)[-2, :]
+    Pxx = n * Pxx_inside / np.maximum(density[-2, :], 1e-12)
     return n, ux, Ez, inward_over_outward(n, ux, Pxx)
 
 
@@ -553,25 +571,23 @@ def resolution_line(args):
 
 
 def free_end_lines(series, args):
-    """Per dump, per x face, in the exhaust (|B_x| < B0/2 at the face): outward u_x at the face over u_x FREE_END_DEPTH
-    cells in, and (Pi_face - Pi_in) / Pi_in. A transparent face: ~1 and ~0. A free end (the face holds the
-    pressure, the velocity doubles): the ratio goes toward 2 and Pi_face falls below Pi_in as the exhaust front
-    arrives. A wall: the ratio toward 0, Pi_face above."""
-    lines = ["", f"Free-end indicator in the exhaust (|B_x| < B0/2): u_out face / u_out {FREE_END_DEPTH} cells in, "
-             f"(Pi face - Pi in) / Pi in; transparent ~1 and ~0, free end -> 2 and < 0, wall -> 0 and > 0 "
-             "(nodes: exhaust width at the face)",
-             "     t |  x-lo: u ratio  dPi/Pi  nodes |  x-up: u ratio  dPi/Pi  nodes"]
+    """Per dump, per x face, over the sheet / exhaust (|B_x| < B0/2 at the face, or |y - y_c| <= L): outward u_x
+    FREE_END_DEPTH cells in, its change at the face (du = u_face - u_in) and (Pi_face - Pi_in) / Pi_in.
+    Transparent: du ~ 0, dPi ~ 0. Free end (the face holds the pressure, the velocity doubles): du -> +u_in and
+    dPi < 0 once the exhaust arrives (u_in of order V_A,up). Wall: du -> -u_in, dPi > 0."""
+    y = np.arange(args.cells[1] + 1) * args.dx
+    in_sheet = np.abs(y - 0.5 * args.cells[1] * args.dx) <= args.sheet
+    lines = ["", f"Free-end indicator over the sheet / exhaust: u_in = outward u_x {FREE_END_DEPTH} cells in, du = u_face - "
+             "u_in, dPi/Pi = (Pi face - Pi in) / Pi in; transparent du ~ 0 and dPi ~ 0, free end du -> +u_in and dPi < 0, "
+             "wall du -> -u_in and dPi > 0",
+             "     t |  x-lo:  u_in     du   dPi/Pi |  x-up:  u_in     du   dPi/Pi"]
     for k, t in enumerate(series["t"]):
         columns = []
         for name in ("xlower", "xupper"):
-            exhaust = series[f"face_exhaust_{name}"][k].astype(bool)
-            if not exhaust.any():
-                columns.append("     -       -      0")
-                continue
-            u_face, u_deep = series[f"face_uout_{name}"][k][exhaust].mean(), series[f"deep_uout_{name}"][k][exhaust].mean()
-            pi_face, pi_deep = series[f"face_Pi_{name}"][k][exhaust].mean(), series[f"deep_Pi_{name}"][k][exhaust].mean()
-            ratio = u_face / u_deep if abs(u_deep) > 1e-3 else np.nan
-            columns.append(f"{ratio:7.2f}  {(pi_face - pi_deep) / pi_deep:+6.3f}  {int(exhaust.sum()):5d}")
+            band = series[f"face_exhaust_{name}"][k].astype(bool) | in_sheet
+            u_face, u_deep = series[f"face_uout_{name}"][k][band].mean(), series[f"deep_uout_{name}"][k][band].mean()
+            pi_face, pi_deep = series[f"face_Pi_{name}"][k][band].mean(), series[f"deep_Pi_{name}"][k][band].mean()
+            columns.append(f"{u_deep:+6.3f} {u_face - u_deep:+6.3f}  {(pi_face - pi_deep) / pi_deep:+6.3f}")
         lines.append(f"{t:6.1f} |        " + " |        ".join(columns))
     return lines
 
@@ -631,7 +647,7 @@ def comparison_lines(series, args, sheet):
 
 def analyse(args, sheet, out):
     path = out / "timeseries.npz"
-    has_face_numbers = path.exists() and "deep_Pi_xupper" in np.load(path).files
+    has_face_numbers = path.exists() and "deep_Pi_xupper" in np.load(path).files and "free_end_v2" in np.load(path).files
     if args.analyse_only and path.exists() and has_face_numbers:
         series = dict(np.load(path))
         run = None
@@ -643,6 +659,7 @@ def analyse(args, sheet, out):
         dumps = [one_dump(run, t, args, sheet, maps) for t in times]
         series = {key: np.array([dump[key] for dump in dumps]) for key in dumps[0]}
         series["t"] = times
+        series["free_end_v2"] = np.array(True)
         np.savez(path, **series)
         np.savez(out / "maps.npz", t=times, **{name: np.array(value, dtype=np.float32) for name, value in maps.items()})
 
