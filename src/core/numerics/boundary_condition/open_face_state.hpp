@@ -650,23 +650,23 @@ private:
         {
             auto fits                      = fitsOf_(band.meanSumsPerBandCell, populationMasses);
             auto const input               = inputOf_(fits, band);
-            auto const* previous           = previousStateOf_(faceCell);
-            auto const lastW               = previous ? previous->W : std::nullopt;
-            auto const lastAlfvenReference = previous ? previous->alfvenReference : std::nullopt;
-            auto const W = relaxedToward_(lastW, waveReferenceTargetOf_(input, band), dt);
-            auto const alfvenReference
-                = relaxedToward_(lastAlfvenReference, alfvenReferenceTargetOf_(fits, band), dt);
+            auto const& previous = previousStateOf_(faceCell);
+            auto const W = relaxedToward_(previous.W, waveReferenceTargetOf_(input, band), dt);
+            auto const alfvenReference = relaxedToward_(previous.alfvenReference,
+                                                        alfvenReferenceTargetOf_(fits, band), dt);
             auto const wave = waveOf_(input, band, W);
             fitted.emplace(faceCell, FittedCell{std::move(fits), W, alfvenReference, wave});
         }
         return fitted;
     }
 
-    //! the cell's state of the last rebuild; null for a cell met for the first time
-    FaceCellState const* previousStateOf_(Point const& faceCell) const
+    //! the cell's state of the last rebuild; for a cell met for the first time, one with no
+    //! reference
+    FaceCellState const& previousStateOf_(Point const& faceCell) const
     {
+        static FaceCellState const neverSeen{};
         auto const found = table_.find(faceCell);
-        return found == table_.end() ? nullptr : &found->second;
+        return found == table_.end() ? neverSeen : found->second;
     }
 
     /**
