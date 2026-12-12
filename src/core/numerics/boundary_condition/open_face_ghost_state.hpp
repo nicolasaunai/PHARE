@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <iterator>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <vector>
 
@@ -105,11 +106,15 @@ namespace open_face_detail
     inline constexpr std::array<std::array<std::size_t, 2>, 3> crossPairs{{{0, 1}, {0, 2}, {1, 2}}};
 
 
+    //! every value of @p values is finite: neither NaN nor infinite
+    inline bool allFinite(std::ranges::input_range auto const& values)
+    {
+        return std::ranges::all_of(values, [](double const value) { return std::isfinite(value); });
+    }
+
     inline bool isFinite(daughton::Moments const& moments)
     {
-        auto const finite = [](double const value) { return std::isfinite(value); };
-        return std::isfinite(moments.n) and std::ranges::all_of(moments.U, finite)
-               and std::ranges::all_of(moments.P, finite);
+        return std::isfinite(moments.n) and allFinite(moments.U) and allFinite(moments.P);
     }
 
     //! is there a population to continue outside: finite values, a density above the floor

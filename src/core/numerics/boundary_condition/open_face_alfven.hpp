@@ -48,6 +48,10 @@
  * Why the face node itself, not the reservoir: the last cell's B_t responds to V_face -
  * V_inside, a quantity of order dx d/dx, so the value at the face node must be exact to that
  * order, which a reservoir fitted on a band of cells cannot give.
+ *
+ * Known limits, not handled: the references are per level-0 face cell and averaged at the
+ * nodes, so a steady field that varies along the face on the scale of a coarse cell is pulled
+ * toward its smoothed profile; and the shift scales as 1 / sqrt(rho), with no density floor.
  */
 namespace PHARE::core
 {
@@ -93,14 +97,6 @@ struct AlfvenReference
     }
 };
 
-//! the references moved toward @p target by @p fraction (daughton::relax, componentwise)
-inline AlfvenReference relax(AlfvenReference const& last, AlfvenReference const& target,
-                             double const fraction)
-{
-    return daughton::relax(last, target, fraction);
-}
-
-
 //! what the rule reads at one face node: the ion moments and B there
 struct FaceNodePlasma
 {
@@ -115,10 +111,18 @@ struct FaceNodePlasma
 namespace open_face_alfven_detail
 {
     using Vector3 = std::array<double, 3>;
+    using open_face_detail::allFinite;
 
-    inline bool allFinite(Vector3 const& vector)
+    //! the tangential part of @p vector
+    inline Vector3 tangentialPartOf(Vector3 vector, std::size_t const normal)
     {
-        return std::ranges::all_of(vector, [](double const value) { return std::isfinite(value); });
+        vector[normal] = 0.;
+        return vector;
+    }
+
+    inline double squaredNorm(Vector3 const& vector)
+    {
+        return std::inner_product(vector.begin(), vector.end(), vector.begin(), 0.);
     }
 
     //! every value the rule reads is finite: a node that is not is left as it is
@@ -133,22 +137,8 @@ namespace open_face_alfven_detail
     inline bool carriesAnAlfvenWave(FaceNodePlasma const& node, AlfvenReference const& reference)
     {
         bool const hasPlasma = node.rho > 0. and node.Ne > 0.;
-        bool const hasAField
-            = std::inner_product(reference.B.begin(), reference.B.end(), reference.B.begin(), 0.)
-              > 0.;
+        bool const hasAField = squaredNorm(reference.B) > 0.;
         return isMeasured(node, reference) and hasPlasma and hasAField;
-    }
-
-    //! the tangential part of @p vector
-    inline Vector3 tangentialPartOf(Vector3 vector, std::size_t const normal)
-    {
-        vector[normal] = 0.;
-        return vector;
-    }
-
-    inline double squaredNorm(Vector3 const& vector)
-    {
-        return std::inner_product(vector.begin(), vector.end(), vector.begin(), 0.);
     }
 
     //! s = sign(Bref_n outwardSign)
@@ -161,20 +151,21 @@ namespace open_face_alfven_detail
     /**
      * @brief The share of the incoming wave the face lets in: max(0, 1 - M^2), times
      * Bref_n^2 / (Bref_n^2 + delta^2 |Bref_t|^2), the fade where the field barely crosses it.
+     * A Bref_n^2 of 0 (also a tiny Bref_n whose square underflows) lets nothing in.
      */
     inline double inflowShareOf(FaceNodePlasma const& node, AlfvenReference const& reference,
                                 double const outwardSign, std::size_t const normal)
     {
-        double const Bn           = reference.B[normal];
-        double const alfvenSpeed  = std::abs(Bn) / std::sqrt(node.rho);
-        bool const crossesTheFace = alfvenSpeed > 0.;
-        if (!crossesTheFace)
+        double const Brefn             = reference.B[normal];
+        double const Brefn2            = Brefn * Brefn;
+        bool const fieldCrossesTheFace = Brefn2 > 0.;
+        if (!fieldCrossesTheFace)
             return 0.;
-        double const M     = std::max(0., outwardSign * node.u[normal]) / alfvenSpeed;
-        double const delta = openFaceAlfvenObliquity;
-        double const crossing
-            = Bn * Bn
-              / (Bn * Bn + delta * delta * squaredNorm(tangentialPartOf(reference.B, normal)));
+        double const alfvenSpeed = std::abs(Brefn) / std::sqrt(node.rho);
+        double const M           = std::max(0., outwardSign * node.u[normal]) / alfvenSpeed;
+        double const delta       = openFaceAlfvenObliquity;
+        double const Breft2      = squaredNorm(tangentialPartOf(reference.B, normal));
+        double const crossing    = Brefn2 / (Brefn2 + delta * delta * Breft2);
         return std::max(0., 1. - M * M) * crossing;
     }
 
@@ -194,17 +185,26 @@ namespace open_face_alfven_detail
         return velocityGap;
     }
 
-    //! P @p tangential: its part that is an Alfvén wave, for the reference field @p Bref
-    inline Vector3 alfvenPartOf(Vector3 tangential, Vector3 const& Bref, std::size_t const normal)
+    /**
+     * @brief P @p tangentialVelocity: its part that is an Alfvén wave, for the reference field
+     * @p Bref. A denominator of 0 (a field whose squares underflow) is no field: no correction.
+     */
+    inline Vector3 alfvenPartOf(Vector3 tangentialVelocity, Vector3 const& Bref,
+                                std::size_t const normal)
     {
-        auto const Bt        = tangentialPartOf(Bref, normal);
-        double const Bn      = Bref[normal];
-        double const BtDotV  = std::inner_product(Bt.begin(), Bt.end(), tangential.begin(), 0.);
-        double const delta   = openFaceAlfvenObliquity;
-        double const alongBt = BtDotV / (squaredNorm(Bt) + delta * delta * Bn * Bn);
+        auto const Breft         = tangentialPartOf(Bref, normal);
+        double const Brefn       = Bref[normal];
+        double const delta       = openFaceAlfvenObliquity;
+        double const denominator = squaredNorm(Breft) + delta * delta * Brefn * Brefn;
+        bool const hasAField     = denominator > 0.;
+        if (!hasAField)
+            return Vector3{};
+        double const BreftDotVelocity
+            = std::inner_product(Breft.begin(), Breft.end(), tangentialVelocity.begin(), 0.);
+        double const alongBreft = BreftDotVelocity / denominator;
         for (std::size_t component = 0; component < 3; ++component)
-            tangential[component] -= alongBt * Bt[component];
-        return tangential;
+            tangentialVelocity[component] -= alongBreft * Breft[component];
+        return tangentialVelocity;
     }
 } // namespace open_face_alfven_detail
 

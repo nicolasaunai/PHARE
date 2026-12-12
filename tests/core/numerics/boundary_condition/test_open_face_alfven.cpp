@@ -234,6 +234,22 @@ TEST(OpenFaceAlfven, ANodeWithoutPlasmaOrWithAValueNotFiniteIsUntouched)
 }
 
 
+TEST(OpenFaceAlfven, AReferenceFieldWhoseSquaresUnderflowGivesNoCorrectionAndNoNaN)
+{
+    // Bref_n = 1e-161: Bref_n^2 ~ 1e-322 > 0, but delta^2 Bref_n^2 underflows to 0, the
+    // denominator of P with it. Bref_n = 1e-170: Bref_n^2 underflows, the field does not cross
+    for (Vector3 const& Bref : {Vector3{1e-161, 0., 0.}, Vector3{1e-170, 1e-155, 0.}})
+    {
+        AlfvenReference const reference{.U = {0., 0., 0.}, .B = Bref};
+        Vector3 const u{0., 0.2, -0.3};
+        auto const node = plasmaWith(1., 1., u, u, Bref);
+        auto const heldChargeFlux
+            = chargeFluxHoldingTheAlfvenReference(node, reference, Side::Lower, 0);
+        EXPECT_EQ(node.chargeFlux, heldChargeFlux);
+    }
+}
+
+
 // ------------------------------------------------------------------------- the references
 
 namespace

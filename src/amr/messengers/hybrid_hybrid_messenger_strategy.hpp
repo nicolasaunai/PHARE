@@ -92,7 +92,6 @@ namespace amr
         using VectorFieldDataT  = TensorFieldData<1, GridLayoutT, GridT, core::HybridQuantity>;
         using ResourcesManagerT = HybridModel::resources_manager_type;
         using BoundaryManagerT  = HybridModel::boundary_manager_type;
-        using OpenFaceStateT    = BoundaryManagerT::boundary_type::open_face_state_type;
         using IPhysicalModel    = HybridModel::Interface;
 
         static constexpr std::size_t dimension   = GridLayoutT::dimension;
@@ -505,10 +504,7 @@ namespace amr
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::holdIncomingAlfvenWaves");
             if (!hasOpenFace_())
                 return;
-            std::vector<std::pair<core::BoundaryLocation, std::shared_ptr<OpenFaceStateT>>>
-                openFaces;
-            for (auto const location : openFaceLocations_())
-                openFaces.emplace_back(location, openFaceStateAt_(location));
+            auto const openFaces = openFaceLocations_();
             for (auto& patch : level)
             {
                 auto dataOnPatch  = resourcesManager_->setOnPatch(*patch, ions, B);
@@ -518,10 +514,10 @@ namespace amr
                     .chargeDensity = ions.chargeDensity(),
                     .bulkVelocity  = ions.velocity(),
                     .chargeFlux    = ions.chargeFlux()};
-                for (auto const& [location, state] : openFaces)
+                for (auto const location : openFaces)
                     if (touchesTheFace_(*patch, location))
-                        core::holdIncomingAlfvenWaveOnFaceNodes(*state, location, layout, B,
-                                                                ionMoments);
+                        core::holdIncomingAlfvenWaveOnFaceNodes(*openFaceStateAt_(location),
+                                                                location, layout, B, ionMoments);
             }
         }
 

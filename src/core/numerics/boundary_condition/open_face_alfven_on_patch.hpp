@@ -42,7 +42,9 @@ struct IonMomentsOnPatch
 
 namespace open_face_alfven_detail
 {
-    //! the moment nodes of @p patchCells on the face at @p location, in AMR indices
+    //! the moment nodes of @p patchCells on the face at @p location, in AMR indices. Trap: for a
+    //! patch that does not touch the face it is an interior layer of nodes:
+    //! holdIncomingAlfvenWaveOnFaceNodes requires a patch that touches the face
     template<std::size_t dim>
     NO_DISCARD Box<int, dim> faceNodesOf(Box<int, dim> const& patchCells,
                                          BoundaryLocation const location)
@@ -114,18 +116,18 @@ namespace open_face_alfven_detail
     plasmaAt(VecFieldT const& B, IonMomentsOnPatch<FieldT, VecFieldT> const& ionMoments,
              std::array<std::uint32_t, GridLayoutT::dimension> const& local)
     {
-        using Scalar        = HybridQuantity::Scalar;
-        auto const index    = meshIndexOf(local);
-        auto const valuesOf = [&](VecFieldT const& vector) -> std::array<double, 3> {
+        using Scalar         = HybridQuantity::Scalar;
+        auto const meshIndex = meshIndexOf(local);
+        auto const valuesOf  = [&](VecFieldT const& vector) -> std::array<double, 3> {
             return {vector[0](local), vector[1](local), vector[2](local)};
         };
         return {.rho        = ionMoments.massDensity(local),
                 .Ne         = ionMoments.chargeDensity(local),
                 .u          = valuesOf(ionMoments.bulkVelocity),
                 .chargeFlux = valuesOf(ionMoments.chargeFlux),
-                .B          = {GridLayoutT::template project<Scalar::Bx, Scalar::Vx>(B[0], index),
-                               GridLayoutT::template project<Scalar::By, Scalar::Vy>(B[1], index),
-                               GridLayoutT::template project<Scalar::Bz, Scalar::Vz>(B[2], index)}};
+                .B = {GridLayoutT::template project<Scalar::Bx, Scalar::Vx>(B[0], meshIndex),
+                      GridLayoutT::template project<Scalar::By, Scalar::Vy>(B[1], meshIndex),
+                      GridLayoutT::template project<Scalar::Bz, Scalar::Vz>(B[2], meshIndex)}};
     }
 } // namespace open_face_alfven_detail
 

@@ -208,8 +208,11 @@ unpackedBandCellRecords(std::span<double const> const flat, std::size_t const nb
 /**
  * @brief The face table of one open face: the ghost state of every level-0 face cell, the same
  * on every rank, shared by the particle conditions of the face on every level (IMPL_SPEC_AMR_v1
- * sections 1 and 2; what is fitted, and why per cell: open_face_fit.hpp). The B and E
- * conditions do not read it: the ghost B is a plain mirror.
+ * sections 1 and 2; what is fitted, and why per cell: open_face_fit.hpp). The rule of the
+ * incoming Alfvén wave on the face nodes reads it too (holdIncomingAlfvenWaveOnFaceNodes,
+ * open_face_alfven_on_patch.hpp): the references of the face cells (alfvenReferenceOfCell) and
+ * the ends of the face (liesOnAnotherPhysicalFace). The B and E conditions do not read it: the
+ * ghost B is a plain mirror.
  *
  * The messenger gathers the records of every rank once per coarse step and rebuilds the table;
  * the particle conditions read it on any level (cellGhost):
@@ -645,12 +648,14 @@ private:
         FittedCells fitted;
         for (auto const& [faceCell, band] : measured)
         {
-            auto fits            = fitsOf_(band.meanSumsPerBandCell, populationMasses);
-            auto const input     = inputOf_(fits, band);
-            auto const* previous = previousStateOf_(faceCell);
-            auto const W = waveReference_(previous, waveReferenceTargetOf_(input, band), dt);
+            auto fits                      = fitsOf_(band.meanSumsPerBandCell, populationMasses);
+            auto const input               = inputOf_(fits, band);
+            auto const* previous           = previousStateOf_(faceCell);
+            auto const lastW               = previous ? previous->W : std::nullopt;
+            auto const lastAlfvenReference = previous ? previous->alfvenReference : std::nullopt;
+            auto const W = relaxedToward_(lastW, waveReferenceTargetOf_(input, band), dt);
             auto const alfvenReference
-                = alfvenReference_(previous, alfvenReferenceTargetOf_(fits, band), dt);
+                = relaxedToward_(lastAlfvenReference, alfvenReferenceTargetOf_(fits, band), dt);
             auto const wave = waveOf_(input, band, W);
             fitted.emplace(faceCell, FittedCell{std::move(fits), W, alfvenReference, wave});
         }
@@ -664,19 +669,22 @@ private:
         return found == table_.end() ? nullptr : &found->second;
     }
 
-    //! the slow reference W (wave_memory), from the cell's W of the last rebuild; none: unknown
-    std::optional<double> waveReference_(FaceCellState const* previous,
-                                         std::optional<double> const Wtarget, double const dt) const
+    /**
+     * @brief The law of the slow references (wave_memory), W and the Alfvén references: not moved
+     * by a target that is not known; the target itself the first time, without wave memory, or
+     * for dt <= 0; otherwise relaxed toward it by 1 - exp(-dt / wave_memory). None: unknown.
+     */
+    template<typename Value>
+    std::optional<Value> relaxedToward_(std::optional<Value> const& last,
+                                        std::optional<Value> const& target, double const dt) const
     {
-        bool const hasLastW = previous != nullptr and previous->W.has_value();
-        if (!Wtarget) // W is not moved by a value that is not known
-            return hasLastW ? previous->W : std::nullopt;
-
-        bool const relaxesNow = hasLastW and options_.remembersTheWaves() and dt > 0.;
+        if (!target)
+            return last;
+        bool const relaxesNow = last.has_value() and options_.remembersTheWaves() and dt > 0.;
         if (!relaxesNow)
-            return Wtarget;
+            return target;
         double const fraction = daughton::relaxFraction(dt, options_.waveMemory);
-        return daughton::relax(*previous->W, *Wtarget, fraction);
+        return daughton::relax(*last, *target, fraction);
     }
 
     /**
@@ -691,29 +699,10 @@ private:
             return std::nullopt;
         auto const bulk
             = open_face_detail::bulkOf(open_face_detail::populationStatesOf(fits), normal_);
-        bool const bulkVelocityKnown
-            = bulk.rho > 0. and std::ranges::all_of(bulk.u, [](double const component) {
-                  return std::isfinite(component);
-              });
+        bool const bulkVelocityKnown = bulk.rho > 0. and open_face_detail::allFinite(bulk.u);
         if (!bulkVelocityKnown)
             return std::nullopt;
         return AlfvenReference{.U = bulk.u, .B = band.B};
-    }
-
-    //! the Alfvén references (wave_memory), from the cell's of the last rebuild: the law of W
-    std::optional<AlfvenReference> alfvenReference_(FaceCellState const* previous,
-                                                    std::optional<AlfvenReference> const& target,
-                                                    double const dt) const
-    {
-        bool const hasLastReference = previous != nullptr and previous->alfvenReference;
-        if (!target) // not moved by a value that is not known
-            return hasLastReference ? previous->alfvenReference : std::nullopt;
-
-        bool const relaxesNow = hasLastReference and options_.remembersTheWaves() and dt > 0.;
-        if (!relaxesNow)
-            return target;
-        double const fraction = daughton::relaxFraction(dt, options_.waveMemory);
-        return relax(*previous->alfvenReference, *target, fraction);
     }
 
     static std::vector<PopulationFit> fitsOf_(std::vector<daughton::Sums> const& sums,
@@ -731,8 +720,7 @@ private:
 
     static bool magneticFieldKnown_(MeasuredCell const& band)
     {
-        return std::ranges::all_of(band.B,
-                                   [](double const component) { return std::isfinite(component); });
+        return open_face_detail::allFinite(band.B);
     }
 
     //! @p fits must outlive the input, which only views them
