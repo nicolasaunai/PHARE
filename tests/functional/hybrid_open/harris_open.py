@@ -36,6 +36,16 @@ THE DEMO (defaults), and why
             outflow 1.1-2.2 at both open faces; a big plasmoid (n 2.4) leaves THROUGH the x-lower face at t ~ 88, a
             small one through x-upper, and the X point keeps reconnecting to t = 120.
 
+THE REFERENCE (--x-faces periodic --cells 480 64 --window 96)
+    The same sheet, seed and drive in a box 5 times longer, periodic along x: no x face at all. The analysis reads
+    its middle 96 cells only, so every "x face" number of the report is read on a virtual wall, at the place of the
+    open run's faces, with real plasma on both sides. What the open face should do is what happens there.
+    Valid until what the X point sends out comes round the long way: (240 - 24) / c_fast(lobe) = 216 / 2.24 ~ 96
+    after it is sent (the seed's first waves from t = 0, reconnection's from t ~ 25).
+    Not the same problem downstream: the driven sheet beyond the walls is real, it can tear by itself and push back
+    on the exhaust; the open face assumes nothing pushes back. The particles differ too (other random draws):
+    compare against the spread between two seeds of the open run, not dump by dump.
+
 WHAT WE EXPECT (code units)
     rate      in a steady state curl E = 0 in 2D, so E_z is the same everywhere: E_z at the X point -> E_drive
               = -0.2, and so do E_z along the x faces (lobes: V_y B_x; exhaust: -V_x B_y). The reconnection
@@ -77,6 +87,7 @@ Usage (8 patches of 24 x 32 at the defaults: one per rank on 8 ranks):
     mpirun --bind-to none -n 8 python3 harris_open.py --refine sheet --tag _amr --compare <unrefined run dir>
     mpirun --bind-to none -n 8 python3 harris_open.py --refine tagging --tag _amr --compare <unrefined run dir>
     mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 --tag _big
+    mpirun --bind-to none -n 16 python3 harris_open.py --x-faces periodic --cells 480 64 --window 96 --tag _periodic
     mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 \\
         --refine box --refine-box 160 191 36 59 --tag _big                       # level 1 on the x-upper face
     # the first case (the causal chain of openbc_discussion/ARTIFACT_OUTLINE.md): thick sheet, GEM-size seed
@@ -138,6 +149,12 @@ def parse():
     parser.add_argument("--refine-box", type=int, nargs=4, default=None, metavar=("X0", "X1", "Y0", "Y1"),
                         help="--refine box: a static level-1 box, coarse cells [X0, X1] x [Y0, Y1] (X1 = cells_x - 1: it "
                              "touches the x-upper open face)")
+    parser.add_argument("--x-faces", default="open", choices=("open", "periodic"),
+                        help="periodic: no x face at all. With a box much longer than the open one and --window, "
+                        "the reference a virtual wall is read in (see THE REFERENCE)")
+    parser.add_argument("--window", type=int, default=None, metavar="CELLS",
+                        help="analyse only the middle CELLS cells along x: its two ends are virtual walls, read "
+                        "as the x faces of the open run of that size")
     parser.add_argument("--compare", default=None,
                         help="run directory of the same case without refinement: the report compares the rate history "
                              "and the face table with it")
@@ -252,7 +269,30 @@ def boundaries(args, sheet):
 
     # the x faces are open, so pyphare lists them as Hall-free faces (boundary.hall_free_faces); the driven
     # y faces impose E (fixed_E) and are not listed
-    return {"xlower": open_face(), "xupper": open_face(), "ylower": driven(-1), "yupper": driven(+1)}
+    y_faces = {"ylower": driven(-1), "yupper": driven(+1)}
+    if args.x_faces == "periodic":
+        return y_faces
+    return {"xlower": open_face(), "xupper": open_face(), **y_faces}
+
+
+def analysed_cells(args):
+    """Cells along x and y that the analysis reads: the whole box, or its middle --window cells along x."""
+    return (args.window or args.cells[0], args.cells[1])
+
+
+def analysed_nodes(args, hier, name):
+    """level0_nodes of the analysed part of the box: [analysed cells_x + 1, cells_y + 1]. With --window its
+    first and last rows are the virtual walls."""
+    window = analysed_cells(args)[0]
+    first = (args.cells[0] - window) // 2
+    return level0_nodes(hier, name, tuple(args.cells))[first : first + window + 1, :]
+
+
+def x_faces_line(args):
+    if args.x_faces == "open":
+        return f"open x faces, stiffness {args.stiffness:g}"
+    walls = f", virtual walls around the middle {args.window} cells" if args.window else ""
+    return f"periodic along x ({args.cells[0]} cells){walls}"
 
 
 def timestamps_of(args):
@@ -417,16 +457,20 @@ def inward_over_outward(n, u, P_xx):
 
 def one_dump(run, t, args, sheet, maps=None):
     """The numbers of one dump; if `maps` is a dict of lists, the 2D maps of the movie are appended to it."""
-    cells, dl = tuple(args.cells), args.dx
-    nx, ny = cells
+    dl = args.dx
+    nx, ny = analysed_cells(args)
+
+    def nodes(hier, name):
+        return analysed_nodes(args, hier, name)
+
     ion_density = run.GetNi(t)
-    n = level0_nodes(ion_density, "value", cells)
+    n = nodes(ion_density, "value")
     velocity = run.GetVi(t)
-    Vx, Vy = level0_nodes(velocity, "x", cells), level0_nodes(velocity, "y", cells)
-    Ez = level0_nodes(run.GetE(t, all_primal=False), "Ez", cells)  # primal in x and y: no recentring
+    Vx, Vy = nodes(velocity, "x"), nodes(velocity, "y")
+    Ez = nodes(run.GetE(t, all_primal=False), "Ez")  # primal in x and y: no recentring
     B = run.GetB(t)  # recentred on the nodes: fine inside, the face values average a ghost
-    Bx, By = level0_nodes(B, "x", cells), level0_nodes(B, "y", cells)
-    Bz = level0_nodes(B, "z", cells)
+    Bx, By = nodes(B, "x"), nodes(B, "y")
+    Bz = nodes(B, "z")
 
     iy = ny // 2
     ix = x_point(By[:, iy], nx // 2, nx // 4)
@@ -460,7 +504,7 @@ def one_dump(run, t, args, sheet, maps=None):
         maps["boxes"].append(level1_boxes(ion_density, args))
     # along each x face, per dump: the face node and the node FACE_INSIDE_CELLS inside (the band the fit reads
     # is 1-2 nodes inside: a face-made deficit shows as face < inside), outward u_x, E_z
-    Pxx = level0_nodes(run.GetPressure(t, "protons"), "Pxx", cells)
+    Pxx = nodes(run.GetPressure(t, "protons"), "Pxx")
     for name, face_index, inside_index, sign in (("xlower", 0, FACE_INSIDE_CELLS, -1.0),
                                                  ("xupper", -1, -1 - FACE_INSIDE_CELLS, 1.0)):
         # P_xx on the face node is NOT completed by the ghost layer (about half the inside value in run cf_wm0,
@@ -499,15 +543,14 @@ def one_dump(run, t, args, sheet, maps=None):
 
 def face_profiles(run, t, args):
     """Profiles along the x-upper face at time t: n, u_x, E_z, and inward / outward particle flux."""
-    cells = tuple(args.cells)
-    density = level0_nodes(run.GetNi(t), "value", cells)
+    density = analysed_nodes(args, run.GetNi(t), "value")
     n = density[-1, :]
-    ux = level0_nodes(run.GetVi(t), "x", cells)[-1, :]
-    Ez = level0_nodes(run.GetE(t, all_primal=False), "Ez", cells)[-1, :]
+    ux = analysed_nodes(args, run.GetVi(t), "x")[-1, :]
+    Ez = analysed_nodes(args, run.GetE(t, all_primal=False), "Ez")[-1, :]
     pressure = run.GetPressure(t, "protons")
     # "protons_Pxx" (pharesee/run/utils.py:494); the face node's is not completed by the ghost layer: take the
     # temperature of the next node inside
-    Pxx_inside = level0_nodes(pressure, "Pxx", cells)[-2, :]
+    Pxx_inside = analysed_nodes(args, pressure, "Pxx")[-2, :]
     Pxx = n * Pxx_inside / np.maximum(density[-2, :], 1e-12)
     return n, ux, Ez, inward_over_outward(n, ux, Pxx)
 
@@ -691,8 +734,8 @@ def analyse(args, sheet, out):
 
     lines = [
         f"[{out.name}]  V_in {args.vin:g} = {args.vin / sheet.lobe_alfven:.2f} V_A,b; E_drive {sheet.drive:+g} "
-        f"= {sheet.drive / sheet.lobe_alfven:+.2f} B0 V_A,b; open x faces, stiffness {args.stiffness:g}; ramp {args.ramp:g}",
-        f"influx expected once ramped: {2 * args.background * args.vin * sheet.length[0]:.2f} per unit time",
+        f"= {sheet.drive / sheet.lobe_alfven:+.2f} B0 V_A,b; {x_faces_line(args)}; ramp {args.ramp:g}",
+        f"influx expected once ramped: {2 * args.background * args.vin * analysed_cells(args)[0] * args.dx:.2f} per unit time",
         resolution_line(args) + f"; wave_memory {args.wave_memory:g}",
         layer_line(args),
         refinement_line(args),
@@ -805,7 +848,7 @@ def render_movie(args, out, series, maps, dumps, x_nodes, y_nodes, name, fps):
     n, V_x on the colour scales of the whole run, and the particle fluxes through the open faces in the window."""
     from movies import assemble, map_frame, render_frames
 
-    nx, ny = args.cells
+    nx, ny = analysed_cells(args)
     x, y = x_nodes * args.dx, y_nodes * args.dx
     extent = (x[0], x[-1], y[0], y[-1])
     open_faces = [face for face, node in (("xlower", 0), ("xupper", nx)) if node in x_nodes]
@@ -839,7 +882,7 @@ def movie(args, out, series):
         raise ValueError("timeseries.npz has no face numbers: run --analyse-only once more without the cache")
     maps = dict(np.load(out / "maps.npz"))
     t = maps["t"]
-    nx, ny = args.cells
+    nx, ny = analysed_cells(args)
     every_x, every_y = np.arange(nx + 1), np.arange(ny + 1)
     render_movie(args, out, series, maps, np.arange(t.size), every_x, every_y, "harris", MOVIE_FPS)
     t0, t1, x0, x1 = args.zoom
@@ -859,7 +902,7 @@ def timeseries_figure(args, sheet, out, series):
     t = series["t"]
     drive = ramp_factor(t, args.ramp)
     up_rate = np.abs(series["Ez_X"]) / np.maximum(series["B_up"] * series["VA_up"], 1e-12)
-    expected_influx = 2 * args.background * args.vin * sheet.length[0] * drive
+    expected_influx = 2 * args.background * args.vin * analysed_cells(args)[0] * args.dx * drive
     measured_influx = -(series["mass_out_ylower"] + series["mass_out_yupper"])
     outflux = series["mass_out_xlower"] + series["mass_out_xupper"]
 
