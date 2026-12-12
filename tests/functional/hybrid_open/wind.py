@@ -49,6 +49,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from open_common import (  # noqa: E402
+    alfven_characteristics,
     collect_profiles,
     effective_samples,
     face_wave_speed,
@@ -236,7 +237,8 @@ def setup(args, wind, out):
     timestamps = timestamps_of(args)
     for quantity in ["E", "B"]:
         ph.ElectromagDiagnostics(quantity=quantity, write_timestamps=timestamps)
-    for quantity in ["charge_density", "bulkVelocity"]:
+    # charge_flux: what Ohm reads (Ve = (F - J) / n), so the face check sees an override of it
+    for quantity in ["charge_density", "bulkVelocity", "charge_flux"]:
         ph.FluidDiagnostics(quantity=quantity, write_timestamps=timestamps)
     return sim
 
@@ -254,7 +256,8 @@ def read_profiles(args, wind, out):
     from pyphare.pharesee.run import Run
 
     times = timestamps_of(args)
-    data = collect_profiles(Run(str(out)), times, args.cells)
+    data = collect_profiles(Run(str(out)), times, args.cells,
+                            charge_flux=(out / "ions_charge_flux.h5").exists())
     data.update(
         t=times, dx=args.dx, dt=args.dt, V=wind.V, B=wind.B, vth=args.vth, Te=args.te,
         ppc=args.ppc, seed=args.seed, fast=wind.fast,
@@ -545,6 +548,85 @@ def report_face_E(report, data, wind, late, reference, args):
             report.gate(f"{name} {where}", bool(ok), text)
 
 
+# rms of E_t - ideal Ohm on an open face node: 1e-4 to 1.5e-3 measured without an override (the y mean of a
+# product is not the product of the y means), 1.5e-2 to 2.6e-2 with one
+FACE_OHM_TOLERANCE = 3e-3
+
+
+def ideal_face_E(data, velocity, node):
+    """E_y, E_z = -(V x B) on a face node [time], B_t from the last cell and its ghost (mean over y: the
+    Hall and pressure terms have no tangential part there, the mirror makes d/dx B_t = 0)."""
+    side = 0 if node == 0 else 1
+    cell = 0 if node == 0 else -1
+    B = {name: 0.5 * (data[name][:, cell] + data[name + "_ghost"][:, side]) for name in ("By", "Bz")}
+    B["Bx"] = data["Bx"][:, node]
+    V = {c: velocity[c][:, node] for c in "xyz"}
+    return {"Ey": -(V["z"] * B["Bx"] - V["x"] * B["Bz"]), "Ez": -(V["x"] * B["By"] - V["y"] * B["Bx"])}
+
+
+def report_face_ohm(report, data, args):
+    """Gate: Ohm on each face node used the velocity of the dumps (F / n when the charge flux is dumped,
+    what Ohm reads; else the bulk velocity). A face that overrides the velocity Ohm reads shows here."""
+    has_flux = "Fx" in data
+    velocities = {"bulk V": {c: data["V" + c] for c in "xyz"}}
+    if has_flux:
+        velocities["F / n"] = {c: data["F" + c] / data["n"] for c in "xyz"}
+    gated = "F / n" if has_flux else "bulk V"
+    after_start = data["t"] > 0
+    report.say("Ohm on the face nodes: rms over the dumps of E_t - ideal Ohm from each velocity  [Ey  Ez]"
+               + ("" if has_flux else "   (charge_flux not dumped: Ohm reads it, not the bulk V)"))
+    open_faces = [(where, node) for where, node, face in (("x-lower", 0, args.lower), ("x-upper", -1, args.upper))
+                  if face == "open"]
+    for where, node in open_faces:
+        texts, worst = [], 0.0
+        for label, velocity in velocities.items():
+            ideal = ideal_face_E(data, velocity, node)
+            rms = [np.sqrt(np.mean((data[name][after_start, node] - ideal[name][after_start]) ** 2))
+                   for name in ("Ey", "Ez")]
+            texts.append(f"{label}: {rms[0]:.1e} {rms[1]:.1e}")
+            if label == gated:
+                worst = max(rms)
+        report.gate(f"face Ohm {where}", bool(worst <= FACE_OHM_TOLERANCE),
+                    "   ".join(texts) + f"   (gate on {gated}, {FACE_OHM_TOLERANCE:g})")
+
+
+TRANSVERSE_DRIFT_LIMIT = 0.01  # |W_in| (velocity of the inward Alfven wave): f2 0.02-0.08, periodic and super <= 0.006
+DRIFT_BAND = 10  # nodes: the face band and the middle band of the drift
+
+
+def alfven_direction(wind):
+    """Unit vector (y, z) of n x B_t, the Alfven polarisation along x; None when B_t = 0 (both are)."""
+    B_t = np.asarray(wind.B[1:], dtype=float)
+    size = np.linalg.norm(B_t)
+    return None if size == 0 else np.array([-B_t[1], B_t[0]]) / size
+
+
+def report_transverse_drift(report, data, wind):
+    """Gate: the inward Alfven wave the x-upper face sends in (W_left, y-uniform), worst over the run, in the
+    last DRIFT_BAND nodes; the middle band and, with B oblique, the in-plane component for information."""
+    if wind.B[0] == 0:
+        return  # no Alfven wave along x
+    inward = alfven_characteristics(data)["left"]
+    inward = inward - inward[0].mean(axis=0)  # the departure from the initial wind
+    direction = alfven_direction(wind)
+    bands = {"face": slice(-DRIFT_BAND, None),
+             "middle": slice(inward.shape[1] // 2 - DRIFT_BAND // 2, inward.shape[1] // 2 + DRIFT_BAND // 2)}
+
+    def worst(band, project):
+        series = inward[:, band].mean(axis=1)
+        values = np.linalg.norm(series, axis=1) if project is None else np.abs(series @ project)
+        return values.max(), data["t"][values.argmax()]
+
+    face, at = worst(bands["face"], direction)
+    middle, _ = worst(bands["middle"], direction)
+    in_plane = "" if direction is None else (
+        f"; in plane (fast / slow, information) {worst(bands['face'], np.array([-direction[1], direction[0]]))[0]:.4f}")
+    report.say("Transverse drift: the inward Alfven wave W_in = (V_t + s B_t / sqrt(n)) / 2, y mean, worst over the run")
+    report.gate("transverse drift", bool(face <= TRANSVERSE_DRIFT_LIMIT),
+                f"last {DRIFT_BAND} nodes {face:.4f} (t = {at:g}), middle {middle:.4f}{in_plane}   "
+                f"(limit {TRANSVERSE_DRIFT_LIMIT:g})")
+
+
 def report_frozen_in(report, data, wind, late):
     """Gate: B_t / n flat through the last cells (the flux leaves with the plasma)."""
     fields = tangential_fields(wind)
@@ -663,6 +745,8 @@ def analyse(args, wind, out):
     report_flux(report, data, late, reference, args)
     report_trends(report, data, wind, args, reference)
     report_face_E(report, data, wind, late, reference, args)
+    report_face_ohm(report, data, args)
+    report_transverse_drift(report, data, wind)
     report_frozen_in(report, data, wind, late)
     report_odd_even(report, data, wind, late)
     report_momentum_budget(report, data, wind, late, args)

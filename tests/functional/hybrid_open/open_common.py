@@ -94,21 +94,27 @@ def _keep_domain(index, values, first, last):
     return index[keep], values[keep]
 
 
-def collect_profiles(run, times, cells_x, ghosts_beyond=1):
+def collect_profiles(run, times, cells_x, ghosts_beyond=1, charge_flux=False):
     """Time series of the profiles along x (mean over y), each field at its own nodes.
 
     Returns a dict of arrays [time, node]:
         n, Vx, Vy, Vz, Bx, Ey, Ez       cells_x + 1 primal nodes (0 .. cells_x)
+        Fx, Fy, Fz                      with charge_flux: the ion charge flux Ohm divides by n
         By, Bz, Ex                      cells_x dual nodes (i + 1/2, i = 0 .. cells_x - 1)
         By_ghost, Bz_ghost, Ex_ghost    [time, 2]: the first ghost value beyond x-lower and x-upper
     """
-    out = {name: [] for name in PRIMAL_X + DUAL_X}
+    fluxes = ("Fx", "Fy", "Fz") if charge_flux else ()
+    out = {name: [] for name in PRIMAL_X + fluxes + DUAL_X}
     ghost = {name + "_ghost": [] for name in DUAL_X}
     for t in times:
         fluid = {"n": (run.GetNi(t), "value")}
         velocity = run.GetVi(t)
         for c in "xyz":
             fluid["V" + c] = (velocity, c)
+        if charge_flux:
+            flux = run.GetChargeFlux(t)
+            for c in "xyz":
+                fluid["F" + c] = (flux, c)
         for name, (hier, key) in fluid.items():
             index, values = yee_profile(hier, key)
             out[name].append(_keep_domain(index, values, 0, cells_x)[1])

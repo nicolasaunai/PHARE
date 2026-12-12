@@ -12,6 +12,9 @@ splits in two halves that travel to the two x faces. What comes back is the refl
     --kind alfven  B = B_x. A transverse B_y = eps B0 G(x), V = 0: two Alfven waves along B, one to each
                    face, each with half of B_y and V_y = -+ B_y / sqrt(n). Tests the transverse closure
                    of a face that B crosses (the drift of By = Vy seen in the wind matrix f2).
+                   --angle A: B = B0 (cos A, sin A, 0); the pulse is then B_z, along n x B_t (the Alfven
+                   polarisation, speed B0 cos A / sqrt(n) along x). B_y, in the plane of B and n, belongs to
+                   the fast and slow waves: the report says how much of it the face sends back.
 
     faces: --faces s1 (known state at rest, mirror fields), open (--stiffness, 0 = neutral face), periodic
 
@@ -53,9 +56,14 @@ the incident wave, the incoming one the reflection, back at that node 2 PROBE_CE
 R = +1: V_t comes back with its sign, B_t inverted, B_t stays 0 at the face (the end of the field line slides
 freely, no kink: a FREE END). R = -1: V_t = 0 at the face (the end of the line is held: LINE-TIED).
 Today's face (ghost V_t copied, B_t mirrored) gives one or the other depending on how a 1D model builds the
-face node (+0.97 node copy, -0.98 half inside / half ghost): this run decides. The level W_in already has at the probe
-before the pulse arrives is the drift of the face; it is subtracted and reported. --faces periodic: no
-measure (the other half comes round onto the probe at the same time).
+face node (+0.97 node copy, -0.98 half inside / half ghost): this run decides (hackA: -0.6 to -1, line-tied).
+The faces drift (W_in random-walks) by about the size of the reflection during the pulse. Two defences:
+    --twin    the same command with --eps 0 (same seed, same number of ranks: the same particles) is run too
+              and its invariants subtracted: its noise and its drift cancel
+    baseline  without a twin, the drift of W_in is taken off as a line from its mean over BASELINE_SPAN just
+              before the pulse to its mean just after it (both reported)
+R_y and R_z are given apart: the incident pulse is y, the Hall term has turned a part of it into z.
+--faces periodic: no measure (the other half comes round onto the probe at the same time).
 
 Plasma: --vth 0.1 --te 0.5 by default; --warm is the plasma of the wind matrix (vth 0.3, T_e 0.1).
 
@@ -64,7 +72,9 @@ Usage:
     mpirun --bind-to none -n 4 python3 pulse.py --kind fast --faces s1 --ref <reference>/profiles.npz
     mpirun --bind-to none -n 2 python3 pulse.py --kind fast --warm --faces periodic --cells 400
     mpirun --bind-to none -n 2 python3 pulse.py --kind fast --warm --ref <warm reference>/profiles.npz
-    mpirun --bind-to none -n 2 python3 pulse.py --kind alfven --warm --stiffness 0.5    # today's open face
+    mpirun --bind-to none -n 2 python3 pulse.py --kind alfven --warm --eps 0 --no-movie  # its twin (same -n)
+    mpirun --bind-to none -n 2 python3 pulse.py --kind alfven --warm --stiffness 0.5 \
+        --twin <eps 0 run>/profiles.npz                                                  # today's open face
     mpirun --bind-to none -n 2 python3 pulse.py --kind alfven --warm --faces s1         # a held state
 """
 
@@ -93,7 +103,7 @@ WARM_VTH, WARM_TE = 0.3, 0.1  # --warm: the plasma of the wind matrix
 DEFAULT_EPS, DEFAULT_PPC = 0.1, 400  # run names carry eps and ppc when they differ (the reference must match)
 FILTER_HALF_WIDTH = 4.0  # the signed reflection reads the nodes within 4 pulse widths of the image
 PROBE_CELLS = 6  # alfven: the invariants are read this many cells inside each face
-ALFVEN_MOVIE_PANELS = (("By", "B_y", 0.0), ("Vy", "V_y", 0.0), ("Bz", "B_z", 0.0), ("Vz", "V_z", 0.0))
+BASELINE_SPAN = 10.0  # alfven: the drift of W_in is measured over this time just before and just after the pulse
 
 
 def parse():
@@ -105,6 +115,8 @@ def parse():
                              "halves move the plasma toward the box at the faces")
     parser.add_argument("--width", type=float, default=10.0, help="Gaussian width of the pulse, in cells")
     parser.add_argument("--b0", type=float, default=1.0)
+    parser.add_argument("--angle", type=float, default=0.0,
+                        help="alfven: angle of B from the face normal, in the x-y plane, degrees (0 = B_x)")
     parser.add_argument("--vth", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.5)
     parser.add_argument("--warm", action="store_true", help="the plasma of the wind matrix: vth 0.3, T_e 0.1")
@@ -121,6 +133,8 @@ def parse():
     parser.add_argument("--final-time", type=float, default=None, help="default: the pulse leaves, comes back half-way")
     parser.add_argument("--dump-dt", type=float, default=0.5)
     parser.add_argument("--ref", default=None, help="profiles.npz of the longer periodic run")
+    parser.add_argument("--twin", default=None, help="alfven: profiles.npz of the same command with --eps 0 "
+                        "(same seed and ranks), subtracted")
     parser.add_argument("--analyse-only", action="store_true")
     parser.add_argument("--no-movie", action="store_true", help="skip pulse.mp4")
     parser.add_argument("--out", default=None)
@@ -135,12 +149,18 @@ def parse():
 
 class Pulse:
     def __init__(self, args):
-        self.B = np.array([0.0, 0.0, args.b0]) if args.kind == "fast" else np.array([args.b0, 0.0, 0.0])
+        self.B = {
+            "fast": np.array([0.0, 0.0, args.b0]),
+            "sound": np.array([args.b0, 0.0, 0.0]),
+            "alfven": args.b0 * np.array([np.cos(np.radians(args.angle)), np.sin(np.radians(args.angle)), 0.0]),
+        }[args.kind]
+        # alfven: the component (y, z) the pulse is in, n x B_t when B has a part along the face
+        self.polarisation = 1 if args.kind == "alfven" and args.angle != 0 else 0
         self.sound2 = args.te + 3.0 * args.vth**2
         self.speed = {
             "fast": lambda: fast_speed(DENSITY, args.vth, args.te, self.B),
             "sound": lambda: np.sqrt(self.sound2),
-            "alfven": lambda: abs(args.b0) / np.sqrt(DENSITY),
+            "alfven": lambda: abs(self.B[0]) / np.sqrt(DENSITY),
         }[args.kind]()
         self.length = args.cells * args.dx
         self.centre = 0.5 * self.length
@@ -164,7 +184,7 @@ def out_dir(args):
         return Path(args.out)
     stiff = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}" if args.faces == "open" else ""
     plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
-    pulse_part = "" if args.eps == DEFAULT_EPS else f"_eps{args.eps:g}"
+    pulse_part = ("" if args.eps == DEFAULT_EPS else f"_eps{args.eps:g}") + (f"_angle{args.angle:g}" if args.angle else "")
     sampling = "" if args.ppc == DEFAULT_PPC else f"_ppc{args.ppc}"
     name = f"{args.kind}{plasma}{pulse_part}_{args.faces}{stiff}_cells{args.cells}{sampling}_seed{args.seed}{args.tag}"
     return WORKTREE / "build" / "runs" / "pulse" / name
@@ -222,14 +242,17 @@ def setup(args, pulse, out):
     def const(value):
         return lambda x, y: value + 0.0 * x
 
-    def transverse():  # the alfven pulse: B_y = eps B0 shape, no background B_y
-        return lambda x, y: args.eps * pulse.B[0] * pulse.shape(x)
+    def with_alfven_pulse(component):  # the background, plus eps |B| shape on the pulse's polarisation
+        background = float(pulse.B[component])
+        if args.kind != "alfven" or component != 1 + pulse.polarisation:
+            return const(background)
+        return lambda x, y: background + args.eps * args.b0 * pulse.shape(x)
 
     compressive = args.kind != "alfven"
     ph.MaxwellianFluidModel(
         bx=const(pulse.B[0]),
-        by=const(0.0) if compressive else transverse(),
-        bz=raised(pulse.B[2]) if args.kind == "fast" else const(0.0),
+        by=with_alfven_pulse(1),
+        bz=raised(pulse.B[2]) if args.kind == "fast" else with_alfven_pulse(2),
         protons={
             "charge": 1,
             "density": raised(DENSITY) if compressive else const(DENSITY),
@@ -330,52 +353,110 @@ def signed_reflection(args, pulse, t, difference, after):
     return out
 
 
-def alfven_reflection(args, pulse, data):
-    """R and |R| of each face from the Alfven invariants at the node PROBE_CELLS inside it (docstring
-    ALFVEN), with the drift W_in had there before the pulse and at the end of the run."""
-    invariants = alfven_characteristics(data)
-    t = data["t"]
+def alfven_invariants(args, data):
+    """The Alfven invariants of the run and their times; with --twin, minus those of the twin (the same
+    command with --eps 0: same particles, so its noise and the drift of its faces cancel here)."""
+    invariants, t = alfven_characteristics(data), data["t"]
+    if not args.twin:
+        return invariants, t
+    twin = dict(np.load(args.twin))
+    nbr = min(t.size, twin["t"].size)
+    if not np.allclose(t[:nbr], twin["t"][:nbr]):
+        raise ValueError("--twin: the two runs were not dumped at the same times")
+    of_twin = alfven_characteristics(twin)
+    return {direction: invariants[direction][:nbr] - of_twin[direction][:nbr] for direction in invariants}, t[:nbr]
+
+
+def probe_windows(args, pulse, t):
+    """The dumps at a probe: `before` and `after` (BASELINE_SPAN each) frame `passing`, where the incident
+    wave goes by and its reflection comes back `lag` dumps later."""
     lag = round(2 * PROBE_CELLS * args.dx / pulse.speed / args.dump_dt)  # probe -> face -> probe, in dumps
     distance = 0.5 * pulse.length - PROBE_CELLS * args.dx
     reach = PULSE_HALF_EXTENT * pulse.width
-    quiet = t < (distance - reach) / pulse.speed  # before the front reaches the probe
-    passing = ~quiet & (t <= (distance + reach) / pulse.speed + lag * args.dump_dt)
-    enough_quiet_dumps = quiet.sum() >= max(2, lag)  # the shifted incident wave starts in them
-    run_outlasts_the_pulse = passing.any() and not passing[-1]
-    if not (enough_quiet_dumps and run_outlasts_the_pulse):
-        raise ValueError("alfven: the run does not hold the pulse passing the probes, with quiet dumps before")
-    faces = {"x-upper": (args.cells - PROBE_CELLS, "right", "left"), "x-lower": (PROBE_CELLS, "left", "right")}
-    out = {}
-    for face, (probe, outgoing, incoming) in faces.items():
-        incident = invariants[outgoing][:, probe]
-        reflected = invariants[incoming][:, probe]
-        drift_before = reflected[quiet].mean(axis=0)
-        reflected = reflected - drift_before
-        incident = incident - incident[quiet].mean(axis=0)
-        noise = np.mean(np.sum(reflected[quiet] ** 2, axis=1))  # per dump, y and z together
+    front, back = (distance - reach) / pulse.speed, (distance + reach) / pulse.speed + lag * args.dump_dt
+    windows = {"lag": lag,
+               "before": (t >= front - BASELINE_SPAN) & (t < front),
+               "passing": (t >= front) & (t <= back),
+               "after": (t > back) & (t <= back + BASELINE_SPAN)}
+    shifted_incident_inside_the_run = np.flatnonzero(windows["passing"]).min() >= lag
+    if min(windows[name].sum() for name in ("before", "passing", "after")) < 2 or not shifted_incident_inside_the_run:
+        raise ValueError("alfven: the run does not frame the pulse passing the probes (quiet dumps before and after)")
+    return windows
 
-        rows = np.flatnonzero(passing)
-        earlier = incident[rows - lag]  # the incident wave when it passed the probe on its way out
-        incident_energy = np.sum(earlier**2)
-        R = np.sum(reflected[rows] * earlier) / incident_energy
-        R_sigma = np.sqrt(0.5 * noise / incident_energy)  # dumps taken as independent
-        reflected_energy = np.sum(reflected[rows] ** 2) - rows.size * noise
-        size = np.sqrt(max(reflected_energy, 0.0) / (np.sum(incident[rows] ** 2) - rows.size * noise))
-        drift_end = invariants[incoming][-10:, probe].mean(axis=0)
-        out[face] = dict(R=R, R_sigma=R_sigma, size=size, drift_before=drift_before, drift_end=drift_end)
-    return out
+
+def without_drift(series, t, windows):
+    """series [time, 2] minus its drift: a line from its mean before the pulse to its mean after it."""
+    before, after = series[windows["before"]].mean(axis=0), series[windows["after"]].mean(axis=0)
+    t_before, t_after = t[windows["before"]].mean(), t[windows["after"]].mean()
+    share = np.clip((t - t_before) / (t_after - t_before), 0.0, 1.0)[:, None]
+    return series - (before + share * (after - before)), before, after
+
+
+def face_reflection(incident, reflected, t, windows):
+    """R (y and z together, then each), its sigma, |R| and the drift of W_in at one probe."""
+    incident = without_drift(incident, t, windows)[0]
+    reflected, drift_before, drift_after = without_drift(reflected, t, windows)
+    noise = np.mean(reflected[windows["before"]] ** 2, axis=0)  # per dump and component
+    rows = np.flatnonzero(windows["passing"])
+    earlier = incident[rows - windows["lag"]]  # the incident wave when it passed the probe on its way out
+    incident_energy = np.sum(earlier**2, axis=0)
+    correlation = np.sum(reflected[rows] * earlier, axis=0)
+    reflected_energy = np.sum(reflected[rows] ** 2) - rows.size * noise.sum()
+    # what comes back in each component, in amplitude of the whole incident wave (noise taken off)
+    sent_back = np.sqrt(np.maximum(np.sum(reflected[rows] ** 2, axis=0) - rows.size * noise, 0.0)
+                        / incident_energy.sum())
+    return dict(R=correlation.sum() / incident_energy.sum(), R_y=correlation[0] / incident_energy[0], sent_back=sent_back,
+                R_z=correlation[1] / incident_energy[1], z_share=incident_energy[1] / incident_energy.sum(),
+                R_sigma=np.sqrt(np.sum(noise * incident_energy)) / incident_energy.sum(),  # dumps independent
+                size=np.sqrt(max(reflected_energy, 0.0) / (np.sum(incident[rows] ** 2) - rows.size * noise.sum())),
+                drift_before=drift_before, drift_after=drift_after)
+
+
+def alfven_reflection(args, pulse, data):
+    """R and |R| of each face from the Alfven invariants at the node PROBE_CELLS inside it (docstring
+    ALFVEN), with the drift W_in had there just before and just after the pulse."""
+    invariants, t = alfven_invariants(args, data)
+    windows = probe_windows(args, pulse, t)
+    faces = {"x-upper": (args.cells - PROBE_CELLS, "right", "left"), "x-lower": (PROBE_CELLS, "left", "right")}
+    return {face: face_reflection(invariants[outgoing][:, probe], invariants[incoming][:, probe], t, windows)
+            for face, (probe, outgoing, incoming) in faces.items()}
 
 
 def alfven_lines(args, pulse, data):
     if args.faces == "periodic":
         return ["periodic faces: no reflection to measure (the other half comes round onto the probes)"]
+    if args.eps == 0:
+        return ["eps 0: the twin of a pulse run (--twin), nothing to measure"]
     lines = [f"SIGNED ALFVEN REFLECTION at {PROBE_CELLS} cells inside each face (+1 free end: B_t inverted, "
-             f"-1 line-tied: V_t inverted; incident amplitude {0.5 * args.eps * pulse.B[0] / np.sqrt(DENSITY):.3f}):"]
+             f"-1 line-tied: V_t inverted; incident amplitude {alfven_amplitude(args):.3f}; "
+             + (f"twin subtracted: {Path(args.twin).parent.name})" if args.twin else "no --twin: the drift of the faces is only "
+                "taken off as a line, run the --eps 0 twin)")]
     for face, values in alfven_reflection(args, pulse, data).items():
-        before, end = (np.array2string(values[k], precision=4, sign="+") for k in ("drift_before", "drift_end"))
-        lines.append(f"    {face}: R = {values['R']:+.3f} +- {values['R_sigma']:.3f}   |R| = {values['size']:.3f}   "
-                     f"W_in (y, z) before the pulse {before}, last 10 dumps {end}")
+        before, after = (np.array2string(values[k], precision=4, sign="+") for k in ("drift_before", "drift_after"))
+        lines.append(f"    {face}: R = {values['R']:+.3f} +- {values['R_sigma']:.3f}   R_y = {values['R_y']:+.3f}   "
+                     f"R_z = {values['R_z']:+.3f} ({100 * values['z_share']:.0f} % of the incident in z)   "
+                     f"|R| = {values['size']:.3f}   W_in (y, z) just before {before}, just after {after}")
+        if pulse.polarisation:  # oblique: z is the Alfven wave, y the fast / slow pair
+            lines.append(f"        oblique: Alfven (n x B_t = z) R_z = {values['R_z']:+.3f}; in plane (y, fast / slow, "
+                         f"not an Alfven invariant: indicative) sent back {values['sent_back'][0]:.3f} of the incident")
     return lines
+
+
+def alfven_amplitude(args):
+    """Velocity of each outgoing half: half of eps B0, over sqrt(n)."""
+    return 0.5 * args.eps * abs(args.b0) / np.sqrt(DENSITY)
+
+
+def background_invariants(pulse):
+    """W_right, W_left of the uniform background (V = 0, B_t / sqrt(n)): (y, z)."""
+    sign = np.sign(pulse.B[0]) or 1.0
+    b_t = sign * pulse.B[1:] / np.sqrt(DENSITY)
+    return {"right": -0.5 * b_t, "left": 0.5 * b_t}
+
+
+def alfven_movie_panels(pulse):
+    """pulse.mp4 panels for an alfven pulse: B_t and V_t, each about its background."""
+    return (("By", "B_y", float(pulse.B[1])), ("Vy", "V_y", 0.0), ("Bz", "B_z", float(pulse.B[2])), ("Vz", "V_z", 0.0))
 
 
 def alfven_spacetime(out, data, pulse, args):
@@ -385,8 +466,9 @@ def alfven_spacetime(out, data, pulse, args):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    invariants = alfven_characteristics(data)
-    top = 0.5 * args.eps * abs(pulse.B[0]) / np.sqrt(DENSITY)
+    background = background_invariants(pulse)
+    invariants = {direction: values - background[direction] for direction, values in alfven_characteristics(data).items()}
+    top = alfven_amplitude(args)
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
     extent = (0.0, pulse.length, data["t"][0], data["t"][-1])
     for ax, (direction, label) in zip(axes, (("right", "toward +x"), ("left", "toward -x"))):
@@ -470,7 +552,7 @@ def analyse(args, pulse, out):
         from movies import pulse_movie
 
         background = {"n": DENSITY, **({"Bz": float(pulse.B[2])} if args.kind == "fast" else {})}
-        shown = ALFVEN_MOVIE_PANELS if args.kind == "alfven" else None
+        shown = alfven_movie_panels(pulse) if args.kind == "alfven" else None
         pulse_movie(out, Path(args.ref).parent if args.ref else None, background, title=out.name, shown=shown)
 
 

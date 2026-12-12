@@ -38,6 +38,9 @@ Usage (from the worktree, PYTHONPATH set as for wind.py):
     python3 tests/functional/hybrid_open/wind_matrix.py --tag m1 --summary-only            # table from what exists
     python3 tests/functional/hybrid_open/wind_matrix.py --tag m2 --fields oblique --winds rest --cells-y 20 40
     final pass: see FINAL_PASS below (--faces open_r0.5 --sub-seeds 2 --with-memory0 bz:sub)
+    Alfven pass, the B_n != 0 rows only (ALFVEN_PASS):
+    python3 tests/functional/hybrid_open/wind_matrix.py --tag a1 --ranks 2 --fields bx oblique lobe --winds sub rest \
+        --faces open_r0.5 --sub-seeds 2
 """
 
 import argparse
@@ -70,6 +73,8 @@ FACES = {"open_r0": ["--upper", "open", "--stiffness", "0"],
          "open_r0.5": ["--upper", "open", "--stiffness", "0.5"]}
 AGREE = 1e-9  # relative difference still called round-off
 FINAL_PASS = ["--faces", "open_r0.5", "--sub-seeds", "2", "--with-memory0", "bz:sub"]
+# the rows where B crosses the face (the Alfven closure): sub and rest, two seeds for sub
+ALFVEN_PASS = ["--fields", "bx", "oblique", "lobe", "--winds", "sub", "rest", "--faces", "open_r0.5", "--sub-seeds", "2"]
 REFERENCE_TEXT = {"s1": "s1 run (known wind at the face)", "periodic": "periodic box at rest",
                   "wind": "the wind itself (run's own noise)"}
 
@@ -234,6 +239,8 @@ GATE_COLUMNS = (  # (column, gate names starting with)
     ("B_t/n", ("By / n", "Bz / n")),
     ("2dx", ("n  2dx", "Vx 2dx", "By 2dx", "Bz 2dx", "Ex 2dx")),
     ("along face", ("Bz along face", "Bx along face", "n  along face")),
+    ("face Ohm", ("face Ohm",)),
+    ("drift", ("transverse drift",)),
 )
 
 
