@@ -23,8 +23,8 @@
  * What a level-0 patch measures at an open face (IMPL_SPEC_AMR_v1 section 1.4), with plain
  * particle arrays, fields and a GridLayout, no SAMRAI: the messenger calls bandCellRecords on
  * every level-0 patch that holds cells of the band of an open face, gathers the records of every
- * rank and builds the face table from them (OpenFaceState::rebuild: band sums per face cell, time
- * filter, wave amplitude smoothed along the face, ghost state).
+ * rank and builds the face table from them (OpenFaceState::rebuild: band sums per face cell, wave
+ * amplitude smoothed along the face, ghost state).
  *
  * The band of a face is the faceSumBandDepth layers of cells next to it. For each band cell a
  * patch holds: each population's plain sums over its domain particles in that cell, each particle
@@ -42,6 +42,11 @@
  * inside smooths again: a current sheet crossing the face was flattened there, thinned,
  * reconnected and detached from the face. Summing each particle once, in its own cell, gives
  * each face cell the mean density of its own band, unbiased whatever the profile along the face.
+ *
+ * Which level fits what: on level 0 the face table holds the whole ghost state. On a finer level
+ * a patch touching the face fits the state of its own face cells from its own band (heldBandMean,
+ * no communication: a sheet resolved by that level only keeps its fine profile), and takes the
+ * wave (a, cf) from the table, for the level-0 cell that contains the fine one.
  */
 namespace PHARE::core
 {
@@ -108,6 +113,38 @@ struct OpenFaceBandOnPatch
     //! index along the normal of the node @p depth nodes inside the face
     NO_DISCARD int nodeInside(int const depth) const { return faceNode - outward * depth; }
 
+    //! the cell of the band @p depth cells inside the face from @p faceCell
+    NO_DISCARD Point bandCellAt(Point faceCell, int const depth) const
+    {
+        faceCell[normal] = faceCellLayer - outward * depth;
+        return faceCell;
+    }
+
+    //! the layers of the band the patch holds, from the face: all of them, unless the patch is
+    //! thinner than the band (a patch that touches the face holds at least one)
+    NO_DISCARD int layersHeld() const
+    {
+        return heldCells ? heldCells->upper[normal] - heldCells->lower[normal] + 1 : 0;
+    }
+
+    //! does the patch touch the face (it holds the face cells in front of its cells)?
+    NO_DISCARD bool holdsTheFaceLayer() const
+    {
+        return heldCells and heldCells->lower[normal] <= faceCellLayer
+               and faceCellLayer <= heldCells->upper[normal];
+    }
+
+    //! the face cells the patch holds, none if it does not touch the face
+    NO_DISCARD std::optional<Box<int, dim>> heldFaceCells() const
+    {
+        if (!holdsTheFaceLayer())
+            return std::nullopt;
+        auto faceCells          = *heldCells;
+        faceCells.lower[normal] = faceCellLayer;
+        faceCells.upper[normal] = faceCellLayer;
+        return faceCells;
+    }
+
 private:
     static constexpr int noOverhang = 0; // only domain particles are summed
 };
@@ -160,6 +197,25 @@ NO_DISCARD daughton::Sums cellSums(ParticleArrayT const& particles,
     for (auto const& particle : inCell)
         sums.add(particle.weight, particle.v);
     return sums;
+}
+
+
+/**
+ * @brief The plain sums per band cell of the face cell @p faceCell, from the particles of one
+ * patch alone: the layers of the band it holds (OpenFaceBandOnPatch::layersHeld, at least one:
+ * the patch touches the face), divided by their number. A patch thinner than the band uses fewer
+ * layers: its fit then depends on the patch layout, though it is statistically equivalent.
+ */
+template<typename ParticleArrayT, std::size_t dim>
+NO_DISCARD daughton::Sums heldBandMean(ParticleArrayT const& particles,
+                                       OpenFaceBandOnPatch<dim> const& band,
+                                       std::array<int, dim> const& faceCell)
+{
+    int const layers = band.layersHeld();
+    daughton::Sums total;
+    for (int depth = 0; depth < layers; ++depth)
+        total += cellSums(particles, band.bandCellAt(faceCell, depth));
+    return (1. / static_cast<double>(layers)) * total;
 }
 
 

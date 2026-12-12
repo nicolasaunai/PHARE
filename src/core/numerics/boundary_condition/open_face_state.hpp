@@ -239,24 +239,22 @@ public:
      *   density; B and P_e from the face cell's own record. A cell held by overlapping patches
      *   comes once per patch: its records are added too (the patch that does not own the cell
      *   holds no particle there), in the order of their values, and the first gives B and P_e;
-     * - time filter: filtered <- relax(filtered, slab, 1 - exp(-dt / fitMemory)); the slab
-     *   itself for a cell met for the first time, fitMemory = 0, or dt <= 0;
      * - the slow reference of the incoming wave: W <- W_target + (W - W_target) exp(-dt /
-     *   waveMemory), from the filtered sums (waveReferenceTarget); W_target itself for a cell met
+     *   waveMemory), from the slab (waveReferenceTarget); W_target itself for a cell met
      *   for the first time, waveMemory = 0, or dt <= 0; W kept where W_target is not known (P_e
      *   not known, a value not finite);
-     * - the amplitude a of each cell from its own filtered state (faceCellWave, against W where
+     * - the amplitude a of each cell from its own fitted state (faceCellWave, against W where
      *   waveMemory > 0), a = 0 where P_e is not known (NaN);
      * - a smoothed along each tangent in turn, (1/4, 1/2, 1/4) over the cells, wrapping along a
      *   periodic tangent, repeating the end cell beyond another end; a cell with no wave (P_e not
      *   known, cf = 0) gives 0 to its neighbours and keeps a = 0;
-     * - the ghost state of each cell: its own filtered state with its smoothed a (ghostStateWith).
+     * - the ghost state of each cell: its own fitted state with its smoothed a (ghostStateWith).
      *
      * The control a is smoothed, not the state the ghost particles are drawn from: smoothing the
      * state along the face flattens what varies on a few cells, a bias the face would inject.
      *
      * @param populationMasses the mass of each population, in the ions' order.
-     * @param dt the coarse time step since the last rebuild; <= 0: the first fit, no filter.
+     * @param dt the coarse time step since the last rebuild; <= 0: the first fit, W = W_target.
      */
     void rebuild(std::vector<BandCellRecord<dim>> records,
                  std::vector<double> const& populationMasses, FaceExtent<dim> const& extent,
@@ -272,13 +270,13 @@ public:
 
         auto fitted  = fittedCells_(measured, populationMasses, dt);
         auto const a = smoothedAlongTheFace_(amplitudesOf_(measured, fitted), tableExtent);
-        // replaced only now: fittedCells_ reads the filtered sums and W of the last rebuild in it
+        // replaced only now: fittedCells_ reads the W of the last rebuild in it
         table_  = tableOf_(measured, std::move(fitted), a);
         extent_ = tableExtent;
     }
 
 
-    //! empties the table: tests, and whatever must start the time filters afresh
+    //! empties the table: tests, and whatever must start the wave reference afresh
     void forget()
     {
         table_.clear();
@@ -287,8 +285,8 @@ public:
 
 
     /**
-     * @brief Tests only: the ghost state of a level-0 face cell, set directly (no fit, no time
-     * filter). The table then spans the cells set, not periodic.
+     * @brief Tests only: the ghost state of a level-0 face cell, set directly (no fit, no wave
+     * reference). The table then spans the cells set, not periodic.
      */
     void set(int const level, Point const& faceCell, FaceCellGhost ghost)
     {
@@ -297,7 +295,7 @@ public:
                                      + std::to_string(level));
         auto const cell = projected_(faceCell);
         widenExtentTo_(cell);
-        table_.insert_or_assign(cell, FaceCellState{{}, std::nullopt, std::move(ghost)});
+        table_.insert_or_assign(cell, FaceCellState{std::nullopt, std::move(ghost)});
     }
 
 
@@ -333,13 +331,25 @@ public:
     }
 
 
+    /**
+     * @brief The incoming wave {a, cf} of the level-0 face cell that contains the level-@p level
+     * cell @p faceCell: a refined level fits the state of its own cells, the wave (slow, smooth
+     * along the face) comes from the table.
+     *
+     * @throws std::runtime_error if the table is empty, as cellGhost.
+     */
+    NO_DISCARD FaceCellWave waveOfCell(int const level, Point const& faceCell) const
+    {
+        auto const& ghost = stateOfFaceCell_(level, faceCell).ghost;
+        return {.a = ghost.a, .cf = ghost.cf};
+    }
+
+
 private:
-    //! one level-0 face cell: the time-filtered sums of each population, the slow reference W of
-    //! its incoming wave, and its ghost state
+    //! one level-0 face cell: the slow reference W of its incoming wave, and its ghost state
     struct FaceCellState
     {
-        std::vector<daughton::Sums> filtered; //!< empty for a cell set directly (set())
-        std::optional<double> W;              //!< none for a cell set directly, or never known
+        std::optional<double> W; //!< none for a cell set directly, or never known
         FaceCellGhost ghost;
     };
     using Table = std::map<Point, FaceCellState>; //!< keyed by the face cell, normal entry 0
@@ -390,7 +400,6 @@ private:
     //! a cell during rebuild, between its fit and its ghost state
     struct FittedCell
     {
-        std::vector<daughton::Sums> filtered;
         std::vector<PopulationFit> fits; //!< the cell's input views them
         std::optional<double> W;
         FaceCellWave wave; //!< from the cell's own state, before a is smoothed
@@ -565,20 +574,19 @@ private:
                                          + std::to_string(faceSumBandDepth) + " cells");
     }
 
-    //! each cell from its own sums: time filter, fits, W, and a before the smoothing
+    //! each cell from its own sums: fits, W, and a before the smoothing
     FittedCells fittedCells_(Measured const& measured, std::vector<double> const& populationMasses,
                              double const dt) const
     {
         FittedCells fitted;
         for (auto const& [faceCell, band] : measured)
         {
-            auto const* previous = previousStateOf_(faceCell);
-            auto filtered        = filtered_(previous, band.meanSumsPerBandCell, dt);
-            auto fits            = fitsOf_(filtered, populationMasses);
-            auto const input     = inputOf_(fits, band);
-            auto const W    = waveReference_(previous, waveReferenceTargetOf_(input, band), dt);
-            auto const wave = waveOf_(input, band, W);
-            fitted.emplace(faceCell, FittedCell{std::move(filtered), std::move(fits), W, wave});
+            auto fits        = fitsOf_(band.meanSumsPerBandCell, populationMasses);
+            auto const input = inputOf_(fits, band);
+            auto const W     = waveReference_(previousStateOf_(faceCell),
+                                              waveReferenceTargetOf_(input, band), dt);
+            auto const wave  = waveOf_(input, band, W);
+            fitted.emplace(faceCell, FittedCell{std::move(fits), W, wave});
         }
         return fitted;
     }
@@ -588,25 +596,6 @@ private:
     {
         auto const found = table_.find(faceCell);
         return found == table_.end() ? nullptr : &found->second;
-    }
-
-    //! the time filter (fit_memory), from the cell's filtered sums of the last rebuild
-    std::vector<daughton::Sums> filtered_(FaceCellState const* previous,
-                                          std::vector<daughton::Sums> const& sums,
-                                          double const dt) const
-    {
-        bool const hasLastFilteredSums
-            = previous != nullptr and previous->filtered.size() == sums.size();
-        bool const filtersNow = hasLastFilteredSums and options_.fitMemory > 0. and dt > 0.;
-        if (!filtersNow)
-            return sums;
-
-        double const fraction = daughton::relaxFraction(dt, options_.fitMemory);
-        std::vector<daughton::Sums> filtered(sums.size());
-        for (std::size_t population = 0; population < sums.size(); ++population)
-            filtered[population]
-                = daughton::relax(previous->filtered[population], sums[population], fraction);
-        return filtered;
     }
 
     //! the slow reference W (wave_memory), from the cell's W of the last rebuild; none: unknown
@@ -624,14 +613,14 @@ private:
         return daughton::relax(*previous->W, *Wtarget, fraction);
     }
 
-    static std::vector<PopulationFit> fitsOf_(std::vector<daughton::Sums> const& filtered,
+    static std::vector<PopulationFit> fitsOf_(std::vector<daughton::Sums> const& sums,
                                               std::vector<double> const& populationMasses)
     {
         std::vector<PopulationFit> fits;
-        fits.reserve(filtered.size());
-        for (std::size_t population = 0; population < filtered.size(); ++population)
-            fits.push_back(PopulationFit{daughton::toMoments(filtered[population]),
-                                         populationMasses[population]});
+        fits.reserve(sums.size());
+        for (std::size_t population = 0; population < sums.size(); ++population)
+            fits.push_back(
+                PopulationFit{daughton::toMoments(sums[population]), populationMasses[population]});
         return fits;
     }
 
@@ -708,7 +697,7 @@ private:
         return amplitudes;
     }
 
-    //! each cell's own filtered state, with its smoothed a
+    //! each cell's own fitted state, with its smoothed a
     Table tableOf_(Measured const& measured, FittedCells fitted, Amplitudes const& smoothed) const
     {
         Table table;
@@ -716,8 +705,7 @@ private:
         {
             auto const input = inputOf_(fit.fits, measured.at(faceCell));
             FaceCellWave const wave{.a = smoothed.at(faceCell).value_or(0.), .cf = fit.wave.cf};
-            table.emplace(faceCell, FaceCellState{std::move(fit.filtered), fit.W,
-                                                  ghostStateWith(input, wave)});
+            table.emplace(faceCell, FaceCellState{fit.W, ghostStateWith(input, wave)});
         }
         return table;
     }

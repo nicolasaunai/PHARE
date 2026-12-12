@@ -144,14 +144,15 @@ class OpenBoundary(Boundary):
                         reference is P_tot,ref - B_n^2 / 2
         max_amplitude   0 < a_max < 1 (default 0.2): clamp of |a| (the formula is linear, and
                         a >= 1 would give a negative ghost density)
-        fit_memory      tau >= 0 (default 0 = none): time filter of the fit
         wave_memory     >= 0 (default 0): time over which the face forgets the incoming wave
                         it keeps out. 0: the face holds its total pressure at once (reflects
                         a pulse, inverted). A few fast crossing times of the box (4 L / c_f is
                         the usual choice): pulses leave, the box still relaxes to
-                        total_pressure over that time.
+                        total_pressure over that time. The fitted plasma itself has no memory:
+                        a reservoir that does not follow the inside is unstable when B crosses
+                        the face, and the slow part is carried by this reference.
 
-    Optional damping layer (see normalize_damping_layer). The layer and the five keys above
+    Optional damping layer (see normalize_damping_layer). The layer and the four keys above
     are taken by hybrid open faces only: a run without a hybrid model refuses them, and in a
     mixed hybrid/MHD run the MHD levels ignore them. Inflow, daughton-open and reflective
     faces refuse the keys."""
@@ -161,7 +162,6 @@ class OpenBoundary(Boundary):
     stiffness: object = 0.0
     total_pressure: object = None
     max_amplitude: object = 0.2
-    fit_memory: object = 0.0
     wave_memory: object = 0.0
     location: InitVar[str] = None
     ndim: InitVar[int] = None
@@ -171,7 +171,6 @@ class OpenBoundary(Boundary):
         "stiffness",
         "total_pressure",
         "max_amplitude",
-        "fit_memory",
         "wave_memory",
     )
 
@@ -190,9 +189,6 @@ class OpenBoundary(Boundary):
             self.max_amplitude,
             "> 0 and < 1",
             lambda a: 0 < a < 1,
-        )
-        self.fit_memory = _checked_number(
-            where, "fit_memory", self.fit_memory, ">= 0", lambda tau: tau >= 0
         )
         self.wave_memory = _checked_number(
             where, "wave_memory", self.wave_memory, ">= 0", lambda tau: tau >= 0
@@ -220,7 +216,6 @@ class OpenBoundary(Boundary):
         super().populate_dict(dp, bc_path, ndim)
         dp.add_double(f"{bc_path}/stiffness", self.stiffness)
         dp.add_double(f"{bc_path}/max_amplitude", self.max_amplitude)
-        dp.add_double(f"{bc_path}/fit_memory", self.fit_memory)
         dp.add_double(f"{bc_path}/wave_memory", self.wave_memory)
         if self.total_pressure is not None:
             dp.add_double(f"{bc_path}/total_pressure", self.total_pressure)

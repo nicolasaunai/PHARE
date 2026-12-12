@@ -479,7 +479,7 @@ namespace amr
          * Each rank records the band cells of its level-0 patches (each population's sums over
          * the domain particles of the cell, and B and P_e of a face cell: open_face_fit.hpp), every
          * rank gathers every rank's records, and each face's state rebuilds its table from them
-         * (band sums per face cell, time filter over @p dt, smoothed wave, ghost state).
+         * (band sums per face cell, wave reference W over @p dt, smoothed wave, ghost state).
          *
          * MPI collective: every rank calls it at the same moments.
          */
@@ -1001,11 +1001,11 @@ namespace amr
         //! the moments, whose deposit needs the open faces' state
         enum class ElectronPressure { computed, notComputedYet };
 
-        //! at level creation and after a level-0 regrid: a first fit (dt = 0, no time filter),
+        //! at level creation and after a level-0 regrid: a first fit (dt = 0: W = W_target),
         //! with a = 0 since P_e is not computed yet. The first step fits again, with P_e
         void initOpenFaceStates_(HybridModel& model, level_t& level)
         {
-            constexpr double firstFit = 0.; // dt <= 0: no time filter
+            constexpr double firstFit = 0.; // dt <= 0: W starts at W_target
             auto& state               = model.state;
             fitOpenFaceTables_(state.ions, state.electromag.B, state.electrons.pressure(),
                                ElectronPressure::notComputedYet, level, firstFit);

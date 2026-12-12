@@ -52,8 +52,7 @@ template<std::size_t dim>
 std::shared_ptr<OpenFaceState<dim>> uniformState(daughton::Moments const& ghost,
                                                  Box<int, dim> const& faceCells)
 {
-    OpenFaceOptions const options{
-        .stiffness = 0., .totalPressureRef = 0., .maxAmplitude = 0.2, .fitMemory = 0.};
+    OpenFaceOptions const options{.stiffness = 0., .totalPressureRef = 0., .maxAmplitude = 0.2};
     auto state = std::make_shared<OpenFaceState<dim>>(options, xNormal);
     for_each_point(faceCells, [&](auto const& cell) {
         state->set(0, cell.toArray(), FaceCellGhost{.a = 0., .cf = 0., .populations = {ghost}});
@@ -1238,6 +1237,194 @@ TEST(FineFace2D, aThinPatchLosesWhatCrossesItAndSaysSoOnce)
             EXPECT_GT(P.patchGhost.size(), 0u);
         }
     }
+}
+
+
+// ======================================================================== refined levels: the
+// state A refined level's patch fits the state of its own face cells from its own band (the plasma
+// as it starts the step), the wave from the level-0 table; the coarse-fine overhang, and a face
+// cell whose band has too few particles, take the table's level-0 state. Observed through the ghost
+// layer of level creation (Moments, dt = 0): summed across the face, at order 1 a node y gets
+// half of the ghost cells y - 1 and y of every layer, n_g each (ppc particles of weight n_g / ppc):
+// a relative sigma of about 1 / sqrt(12 ppc), 0.7 % here.
+
+namespace
+{
+using FinePatch = FinePatch2D<GridLayout2D>;
+
+//! the sum over x of @p field at the AMR node row @p y of @p patch
+double acrossTheFace(FinePatch const& patch, auto const& field, int const y)
+{
+    auto const localY = static_cast<std::uint32_t>(FinePatch::gw + y - patch.cells.lower[1]);
+    double total      = 0.;
+    for (std::uint32_t ix = 0; ix < field.shape()[0]; ++ix)
+        total += field(ix, localY);
+    return total;
+}
+
+//! what the ghost layer gives the node row @p y: w (n_g(y - 1) + n_g(y)) / 2, n_g = 0 where the
+//! patch draws nothing
+double expectedAcrossTheFace(FinePatch const& patch, auto const& ghostDensityOf, int const y)
+{
+    auto const drawn = [&](int const row) {
+        bool const inTheGhostBox
+            = row >= patch.ghostBox.lower[1] and row <= patch.ghostBox.upper[1];
+        return inTheGhostBox ? ghostDensityOf(row) : 0.;
+    };
+    return FinePatch::w * 0.5 * (drawn(y - 1) + drawn(y));
+}
+
+struct FineFaceState2D : testing::Test
+{
+    static constexpr std::uint32_t ppc = 2000;
+    static constexpr double n          = 1.;
+    std::array<double, 3> const V{0.3, 0.1, 0.};
+    std::array<double, 3> const vth{0.1, 0.1, 0.1};
+    Box<int, 2> const cells{{0, 8}, {7, 15}};
+
+    //! the band of the face (x = 0 to 2) of @p patch, row by row
+    void loadBand(FinePatch& patch, auto const& densityOfRow, int const firstRow, int const lastRow,
+                  int const thickness = faceSumBandDepth) const
+    {
+        for (int row = firstRow; row <= lastRow; ++row)
+            loadMaxwellianInBox(patch.domain, Box<int, 2>{{0, row}, {thickness - 1, row}},
+                                densityOfRow(row), V, vth, ppc, 20 + row, fnv1a64("protons"),
+                                FinePatch::level);
+    }
+
+    static constexpr double relativeTolerance = 0.05;
+
+    void expectGhostLayer(FinePatch const& patch, auto const& ghostDensityOf, int const firstNode,
+                          int const lastNode) const
+    {
+        for (int y = firstNode; y <= lastNode; ++y)
+        {
+            double const expected = expectedAcrossTheFace(patch, ghostDensityOf, y);
+            EXPECT_NEAR(expected, acrossTheFace(patch, patch.rho, y), relativeTolerance * expected)
+                << "node " << y;
+        }
+    }
+};
+} // namespace
+
+
+TEST_F(FineFaceState2D, aFineRowDenserThanItsCoarseCellKeepsItsOwnDensity)
+{
+    // the table is uniform n: the coarse cell holding the fine row 11 says n, its own band 3 n
+    auto const state = uniformLevel0State(maxwellianGhost(n, V, vth));
+    FinePatch P{cells, state, ppc, {}};
+    auto const densityOfRow = [&](int const row) { return row == 11 ? 3. * n : n; };
+    loadBand(P, densityOfRow, 8, 15);
+
+    P.apply(ParticleBoundaryStage::Moments, 0., 0.);
+
+    expectGhostLayer(P, densityOfRow, 9, 15);
+    // the coarse cell's state would give w n at the nodes 11 and 12
+    double const aroundThePeak = 2. * FinePatch::w * n;
+    EXPECT_NEAR(aroundThePeak, acrossTheFace(P, P.rho, 11), relativeTolerance * aroundThePeak);
+}
+
+
+TEST_F(FineFaceState2D, theWaveIsTheOneOfTheLevel0CellThatContainsTheFineCell)
+{
+    // a = 0.1 in the level-0 cells up to 5 (fine rows up to 11), 0.2 above; cf = 0.5. The ghost
+    // of a fine cell: n_g = (1 + a) n of its own fit, U_x shifted toward the box (lower face) by
+    // cf a
+    double const cf = 0.5;
+    auto const aOf  = [](int const fineRow) { return (fineRow >> 1) <= 5 ? 0.1 : 0.2; };
+    auto state      = std::make_shared<OpenFaceState<2>>(
+        OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, xNormal);
+    for (int coarseRow = -4; coarseRow <= 12; ++coarseRow)
+        state->set(0, {0, coarseRow},
+                   FaceCellGhost{.a           = aOf(2 * coarseRow),
+                                 .cf          = cf,
+                                 .populations = {maxwellianGhost(n, V, vth)}});
+    FinePatch P{cells, state, ppc, {}};
+    loadBand(P, [&](int) { return n; }, 8, 15);
+
+    P.apply(ParticleBoundaryStage::Moments, 0., 0.);
+
+    for (int y : {9, 10, 11, 13, 14, 15}) // both cells of the node in the same level-0 cell
+    {
+        double const a        = aOf(y);
+        double const expected = FinePatch::w * (1. + a) * n;
+        EXPECT_NEAR(expected, acrossTheFace(P, P.rho, y), relativeTolerance * expected)
+            << "node " << y;
+        EXPECT_NEAR(V[0] + cf * a, acrossTheFace(P, P.F[0], y) / acrossTheFace(P, P.rho, y), 0.01)
+            << "node " << y;
+    }
+}
+
+
+TEST_F(FineFaceState2D, theCoarseFineOverhangTakesTheTableState)
+{
+    // the own band holds 2 n, the table n: the overhang rows (below 8, above 15) are the coarse
+    // level's plasma
+    auto const state = uniformLevel0State(maxwellianGhost(n, V, vth));
+    FinePatch P{cells, state, ppc, {}};
+    loadBand(P, [&](int) { return 2. * n; }, 8, 15);
+
+    P.apply(ParticleBoundaryStage::Moments, 0., 0.);
+
+    auto const ghostDensityOf = [&](int const row) {
+        return row >= cells.lower[1] and row <= cells.upper[1] ? 2. * n : n;
+    };
+    expectGhostLayer(P, ghostDensityOf, cells.lower[1] - FinePatch::w + 1,
+                     cells.upper[1] + FinePatch::w);
+}
+
+
+TEST_F(FineFaceState2D, aThinPatchFitsTheLayersItHolds)
+{
+    // layers x = 0, 1, 2 at 1, 2, 4 n: a patch 1 cell thick sees n, 2 cells thick 1.5 n (the
+    // third layer is beyond it, even with particles left in its array there)
+    auto const state = uniformLevel0State(maxwellianGhost(n, V, vth));
+    for (auto const& [thickness, expected] : {std::pair{1, 1.}, std::pair{2, 1.5}})
+    {
+        SCOPED_TRACE("thickness " + std::to_string(thickness));
+        Box<int, 2> const thin{{0, 8}, {thickness - 1, 15}};
+        FinePatch P{thin, state, ppc, {}};
+        for (int layer = 0; layer < faceSumBandDepth; ++layer)
+            loadMaxwellianInBox(P.domain, Box<int, 2>{{layer, 8}, {layer, 15}},
+                                std::array{1., 2., 4.}[static_cast<std::size_t>(layer)] * n, V, vth,
+                                ppc, 30 + layer, fnv1a64("protons"), FinePatch::level);
+
+        P.apply(ParticleBoundaryStage::Moments, 0., 0.);
+
+        expectGhostLayer(
+            P, [&](int const row) { return row >= 8 and row <= 15 ? expected * n : n; }, 9, 15);
+    }
+}
+
+
+TEST_F(FineFaceState2D, aFaceCellWithAnEmptyBandTakesTheTableState)
+{
+    // rows 8 to 11 have no particle: their ghost is the table's n rather than nothing
+    auto const state = uniformLevel0State(maxwellianGhost(n, V, vth));
+    FinePatch P{cells, state, ppc, {}};
+    loadBand(P, [&](int) { return 2. * n; }, 12, 15);
+
+    P.apply(ParticleBoundaryStage::Moments, 0., 0.);
+
+    expectGhostLayer(P, [&](int const row) { return row >= 12 and row <= 15 ? 2. * n : n; }, 9, 15);
+}
+
+
+TEST_F(FineFaceState2D, theStepDrawsFromThePlasmaAsItStartedTheStep)
+{
+    // the fit is taken at StepStart, before the push: what the domain holds at Moments (here 3 n,
+    // as if the push had compressed it) does not change the ghost layer of the step
+    auto const state = uniformLevel0State(maxwellianGhost(n, V, vth));
+    FinePatch P{cells, state, ppc, {}};
+    loadBand(P, [&](int) { return n; }, 8, 15);
+    double const time = 0.5, dt = 0.01;
+    P.apply(ParticleBoundaryStage::StepStart, time, dt);
+
+    P.domain.clear();
+    loadBand(P, [&](int) { return 3. * n; }, 8, 15);
+    P.apply(ParticleBoundaryStage::Moments, time + dt, dt); // no Refill: no entrant to deposit
+
+    expectGhostLayer(P, [&](int) { return n; }, 9, 15);
 }
 
 

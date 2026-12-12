@@ -60,10 +60,8 @@ FaceCellInput referenceInput(std::vector<PopulationFit> const& populations, Side
 OpenFaceOptions options(double const stiffness, double const totalPressureRef = 3.6,
                         double const maxAmplitude = 0.2)
 {
-    return {.stiffness        = stiffness,
-            .totalPressureRef = totalPressureRef,
-            .maxAmplitude     = maxAmplitude,
-            .fitMemory        = 0.};
+    return {
+        .stiffness = stiffness, .totalPressureRef = totalPressureRef, .maxAmplitude = maxAmplitude};
 }
 } // namespace
 
@@ -673,13 +671,6 @@ FaceExtent<2> alongY(int const lower, int const upper, bool const periodic)
 
 std::vector<double> const oneMass{1.};
 
-OpenFaceOptions withMemory(double const fitMemory)
-{
-    auto withIt      = options(0.);
-    withIt.fitMemory = fitMemory;
-    return withIt;
-}
-
 void expectSameTable(OpenFaceState<2> const& table, OpenFaceState<2> const& other, int const from,
                      int const to)
 {
@@ -716,11 +707,10 @@ std::vector<BandCellRecord<2>> gatheredFromThreePatches(auto densityOf)
 TEST(OpenFaceTable, TheTableDoesNotDependOnTheOrderNorOnTheSplitOfTheRecords)
 {
     // cells 0 to 7, a density that varies (so does a, then smoothed along the face); a second
-    // rebuild runs the time filter
-    auto const densityOf   = [](int const j) { return 1. + 0.1 * j + 0.01 * j * j; };
-    auto const denserOf    = [&](int const j) { return 1.2 * densityOf(j); };
-    auto tableOptions      = withMemory(0.5);
-    tableOptions.stiffness = 1.;
+    // rebuild follows the first
+    auto const densityOf    = [](int const j) { return 1. + 0.1 * j + 0.01 * j * j; };
+    auto const denserOf     = [&](int const j) { return 1.2 * densityOf(j); };
+    auto const tableOptions = options(1.);
 
     // one patch, its records in order
     OpenFaceState<2> fromOne{tableOptions, BoundaryLocation::XLower};
@@ -987,54 +977,16 @@ TEST(OpenFaceTable, WithoutElectronPressureThereIsNoWave)
 }
 
 
-// ------------------------------------------------------------------------- the time filter
+// ------------------------------------------------------------------------- no memory of the fit
 
-namespace
+TEST(OpenFaceTable, TheFittedStateFollowsTheInsideAtOnce)
 {
-// the density of a uniform periodic table after a first fit at @p first and @p steps fits at
-// @p then, @p dt apart
-double filteredDensity(OpenFaceOptions const& options, double const first, double const then,
-                       int const steps, double const dt)
-{
-    OpenFaceState<2> table{options, BoundaryLocation::XLower};
-    table.rebuild(recordsFor(0, 3, [&](int) { return first; }), oneMass, alongY(0, 3, true), 0.);
-    for (int step = 0; step < steps; ++step)
-        table.rebuild(recordsFor(0, 3, [&](int) { return then; }), oneMass, alongY(0, 3, true), dt);
-    return table.cellGhost(0, {0, 1}, 0).n;
-}
-} // namespace
-
-
-TEST(OpenFaceTable, AConstantInputStaysThroughTheTimeFilter)
-{
-    EXPECT_NEAR(1.5, filteredDensity(withMemory(1.), 1.5, 1.5, 5, 0.2), tolerance);
-}
-
-
-TEST(OpenFaceTable, AStepInputIsApproachedAsOneMinusExpOfMinusTOverTau)
-{
-    // from 1 to 2 at t = 0, tau = 1: n(t) = 2 - exp(-t), whatever the step
-    double const tau = 1.;
-    for (double const t : {0.5, 1.})
-    {
-        double const expected = 2. - std::exp(-t / tau);
-        EXPECT_NEAR(expected,
-                    filteredDensity(withMemory(tau), 1., 2., static_cast<int>(t / 0.1 + 0.5), 0.1),
-                    tolerance)
-            << "t " << t;
-        EXPECT_NEAR(
-            expected,
-            filteredDensity(withMemory(tau), 1., 2., static_cast<int>(t / 0.25 + 0.5), 0.25),
-            tolerance)
-            << "t " << t;
-    }
-}
-
-
-TEST(OpenFaceTable, NoMemoryOrNoTimeStepMeansNoFilter)
-{
-    EXPECT_NEAR(2., filteredDensity(withMemory(0.), 1., 2., 1, 0.1), tolerance);
-    EXPECT_NEAR(2., filteredDensity(withMemory(1.), 1., 2., 1, 0.), tolerance);
+    // no time filter: a reservoir that lags the inside is unstable when B crosses the face, the
+    // slow part is carried by W
+    OpenFaceState<2> table{options(0.), BoundaryLocation::XLower};
+    table.rebuild(recordsFor(0, 3, [](int) { return 1.; }), oneMass, alongY(0, 3, true), 0.);
+    table.rebuild(recordsFor(0, 3, [](int) { return 2.; }), oneMass, alongY(0, 3, true), 0.1);
+    EXPECT_NEAR(2., table.cellGhost(0, {0, 1}, 0).n, tolerance);
 }
 
 
@@ -1157,9 +1109,8 @@ TEST(OpenFaceTable, TheWaveReferenceDoesNotDependOnTheOrderNorOnTheSplitOfTheRec
     // cells 0 to 7, a density that varies along the face and in time: W differs per cell
     auto const densityOf   = [](int const j) { return 1. + 0.1 * j + 0.01 * j * j; };
     auto const denserOf    = [&](int const j) { return 1.2 * densityOf(j); };
-    auto tableOptions      = withWaveMemory(1., 0.3);
-    tableOptions.fitMemory = 0.5;
-    auto const face        = alongY(0, 7, false);
+    auto const tableOptions = withWaveMemory(1., 0.3);
+    auto const face         = alongY(0, 7, false);
 
     OpenFaceState<2> fromOne{tableOptions, BoundaryLocation::XLower};
     fromOne.rebuild(recordsFor(0, 7, densityOf), oneMass, face, 0.);

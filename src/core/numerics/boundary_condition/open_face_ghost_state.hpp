@@ -41,8 +41,10 @@ struct OpenFaceOptions
     double stiffness;        //!< r: how fast the box is pulled to the reference, 0 = mirror
     double totalPressureRef; //!< P_tot,ref; the normal stress reference is P_tot,ref - Bn^2 / 2
     double maxAmplitude = 0.2;
-    double fitMemory    = 0.; //!< tau of the time filter, 0 = none
-    double waveMemory   = 0.; //!< time over which W forgets the incoming wave, 0 = W is W_target
+    //! time over which W forgets the incoming wave, 0 = W is W_target. The fitted plasma itself
+    //! has no memory: a reservoir that does not follow the inside is unstable when B crosses the
+    //! face; the slow part is carried by W
+    double waveMemory = 0.;
 
     //! is the box pulled toward P_tot,ref? Without it, and without a reference W, the ghost is
     //! the mirror
@@ -414,13 +416,13 @@ namespace open_face_detail
 
     //! the population's state with one wave of amplitude a added: n, P scaled, U shifted toward
     //! the box
-    inline daughton::Moments withWave(daughton::Moments state, double const a, double const cf,
-                                      FaceCellInput const& input)
+    inline daughton::Moments withWave(daughton::Moments state, FaceCellWave const& wave,
+                                      Side const side, std::size_t const normal)
     {
-        state.n *= 1. + a;
+        state.n *= 1. + wave.a;
         for (auto& pressureComponent : state.P)
-            pressureComponent *= 1. + a;
-        state.U[input.normal] -= outwardSign(input.side) * cf * a;
+            pressureComponent *= 1. + wave.a;
+        state.U[normal] -= outwardSign(side) * wave.cf * wave.a;
         return state;
     }
 } // namespace open_face_detail
@@ -485,10 +487,29 @@ inline FaceCellGhost ghostStateWith(FaceCellInput const& input, FaceCellWave con
     ghost.populations.reserve(populations.size());
     std::ranges::transform(
         populations, std::back_inserter(ghost.populations), [&](PopulationState const& population) {
-            return population.drawable ? withWave(*population.drawable, wave.a, wave.cf, input)
-                                       : daughton::Moments{};
+            return population.drawable
+                       ? withWave(*population.drawable, wave, input.side, input.normal)
+                       : daughton::Moments{};
         });
     return ghost;
+}
+
+
+/**
+ * @brief One population's ghost state: its drawableState of @p fitted with @p wave added, as
+ * ghostStateWith does for every population of a face cell; nothing if the population has no
+ * state there. A refined level's particle condition uses it for its own population, with its own
+ * fit and the wave of the level-0 table.
+ */
+inline std::optional<daughton::Moments> populationGhostWith(daughton::Moments const& fitted,
+                                                            FaceCellWave const& wave,
+                                                            Side const side,
+                                                            std::size_t const normal)
+{
+    auto const drawable = drawableState(fitted);
+    if (!drawable)
+        return std::nullopt;
+    return open_face_detail::withWave(*drawable, wave, side, normal);
 }
 
 

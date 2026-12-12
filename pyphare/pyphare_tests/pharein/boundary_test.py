@@ -882,8 +882,8 @@ class TestOpenFaceGhostState(unittest.TestCase):
     stiffness       >= 0, default 0 (the fit alone, no wave)
     total_pressure  > 0, required when stiffness > 0
     max_amplitude   0 < a_max < 1, default 0.2
-    fit_memory      >= 0, default 0
     wave_memory     >= 0, default 0
+    (fit_memory is gone: the fitted plasma has no time filter)
     """
 
     @staticmethod
@@ -902,7 +902,6 @@ class TestOpenFaceGhostState(unittest.TestCase):
         self.assertEqual(0.0, bc.stiffness)
         self.assertIsNone(bc.total_pressure)
         self.assertEqual(0.2, bc.max_amplitude)
-        self.assertEqual(0.0, bc.fit_memory)
         self.assertEqual(0.0, bc.wave_memory)
 
     def test_given_values_are_kept_as_floats(self):
@@ -910,16 +909,14 @@ class TestOpenFaceGhostState(unittest.TestCase):
             stiffness=1,
             total_pressure=2,
             max_amplitude=0.1,
-            fit_memory=3,
             wave_memory=4,
         )
         self.assertEqual(
-            (1.0, 2.0, 0.1, 3.0, 4.0),
+            (1.0, 2.0, 0.1, 4.0),
             (
                 bc.stiffness,
                 bc.total_pressure,
                 bc.max_amplitude,
-                bc.fit_memory,
                 bc.wave_memory,
             ),
         )
@@ -939,8 +936,6 @@ class TestOpenFaceGhostState(unittest.TestCase):
             ("max_amplitude", 1.5),
             ("max_amplitude", -0.1),
             ("max_amplitude", nan),
-            ("fit_memory", -1.0),
-            ("fit_memory", nan),
             ("wave_memory", -1.0),
             ("wave_memory", nan),
             ("wave_memory", inf),
@@ -955,6 +950,10 @@ class TestOpenFaceGhostState(unittest.TestCase):
             ):
                 self._resolve(**{key: val})
 
+    def test_fit_memory_is_an_unknown_key(self):
+        with self.assertRaisesRegex(ValueError, "does not take"):
+            self._resolve(fit_memory=1.0)
+
     def test_a_stiff_face_needs_a_total_pressure(self):
         with self.assertRaisesRegex(ValueError, "total_pressure"):
             self._resolve(stiffness=0.5)
@@ -968,7 +967,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
     def test_populate_dict_writes_what_cpp_reads(self):
         dp = _Recorder()
         self._resolve(
-            stiffness=0.5, total_pressure=1.5, fit_memory=2.0, wave_memory=8.0
+            stiffness=0.5, total_pressure=1.5, wave_memory=8.0
         ).populate_dict(dp, "bc", 2)
         self.assertEqual(
             {
@@ -976,7 +975,6 @@ class TestOpenFaceGhostState(unittest.TestCase):
                 "bc/stiffness": 0.5,
                 "bc/total_pressure": 1.5,
                 "bc/max_amplitude": 0.2,
-                "bc/fit_memory": 2.0,
                 "bc/wave_memory": 8.0,
             },
             dp.values,
@@ -1006,7 +1004,6 @@ class TestOpenFaceGhostState(unittest.TestCase):
         for keys in (
             {"stiffness": 0.5, "total_pressure": 1.5},
             {"max_amplitude": 0.1},
-            {"fit_memory": 1.0},
             {"wave_memory": 1.0},
             {"total_pressure": 1.5},
         ):

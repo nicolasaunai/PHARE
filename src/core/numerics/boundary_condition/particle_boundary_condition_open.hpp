@@ -5,6 +5,7 @@
 #include "core/data/ions/particle_initializers/maxwellian_particle_initializer.hpp"
 #include "core/numerics/boundary_condition/ballistic_advance.hpp"
 #include "core/numerics/boundary_condition/daughton_injection.hpp"
+#include "core/numerics/boundary_condition/open_face_fit.hpp"
 #include "core/numerics/boundary_condition/open_face_ghost_state.hpp"
 #include "core/numerics/boundary_condition/open_face_state.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
@@ -21,7 +22,9 @@
 #include <cstdint>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -41,8 +44,9 @@ namespace PHARE::core
  * E, no B) by the condition itself. levelGhostParticles is never used, and the updater never sees
  * the reservoir.
  *
- *     StepStart         draw the reservoir: ppc particles per ghost cell, uniform in the cell,
- *                       weight n_g / ppc, velocity from the cell's ghost state
+ *     StepStart         refined level: fit the own band. Draw the reservoir: ppc particles per
+ *                       ghost cell, uniform in the cell, weight n_g / ppc, velocity from the
+ *                       cell's ghost state
  *     PredictedMoments  deposit a copy of the reservoir advanced by dt, the part of it now inside
  *                       the domain (own cells or a neighbour's), then the ghost layer. The
  *                       particle arrays are not changed
@@ -54,6 +58,14 @@ namespace PHARE::core
  *                       the ghost layer only
  *     Leavers           hand the strays to the neighbour (patchGhostParticles: the particle
  *                       exchange gives them to its domain), then forget the step
+ *
+ * Where the ghost state comes from: on the root level, the face table for every ghost cell. On a
+ * refined level, a front cell is drawn from the fit of the own face cell it is in front of, taken
+ * at StepStart from the patch's own domain particles in its band (heldBandMean, before the push,
+ * as the level-0 table is fitted at the start of its step), with the wave {a, cf} of the table's
+ * level-0 cell: a sheet resolved by the fine level only keeps its fine profile. The coarse-fine
+ * overhang (the coarser level's plasma: no own particle there), and a face cell whose own band has
+ * too few particles, take the table's level-0 state.
  *
  * The ghost layer is a fresh draw of the same recipe (another key), never pushed and never kept:
  * it fills the ghost cells so that the face nodes of rho and F are complete. Both deposits of a
@@ -181,9 +193,13 @@ public:
         Face const face = faceOn_(location, ghostBox, gridLayout, data.sameLevelNeighbours);
         switch (stage)
         {
-            case ParticleBoundaryStage::StepStart:
-                drawReservoir_(reservoirOf_(face), face, time, dt);
+            case ParticleBoundaryStage::StepStart: {
+                auto& reservoir = reservoirOf_(face);
+                // the plasma as the step starts, before any push
+                reservoir.ownBandFit = ownBandFitOf_(data.domainParticles, face);
+                drawReservoir_(reservoir, face, time, dt);
                 break;
+            }
             case ParticleBoundaryStage::PredictedMoments:
                 if (auto const* reservoir = findReservoir_(face))
                     depositPredictedEntrants_(*reservoir, data, face, gridLayout, dt);
@@ -256,6 +272,19 @@ private:
         //! refined level: the part of the overhang where this patch draws the ghost layer
         std::vector<Box_t> ghostLayerOverhangCells;
         std::vector<Box_t> neighbourCells; //!< where a stray can land
+        //! refined level: the band the patch fits its own face cells from (it touches the face)
+        std::optional<OpenFaceBandOnPatch<dimension>> ownBand;
+
+        Side side() const { return isLower ? Side::Lower : Side::Upper; }
+
+        //! the own face cell @p ghostCell is in front of; at a physical corner, the end cell
+        Point ownFaceCellOf(Point ghostCell) const
+        {
+            for (std::size_t direction = 0; direction < dimension; ++direction)
+                ghostCell[direction] = std::clamp(ghostCell[direction], ownCells.lower[direction],
+                                                  ownCells.upper[direction]);
+            return ghostCell;
+        }
 
         bool isBeyond(Point const& cell) const
         {
@@ -303,7 +332,8 @@ private:
                   .frontCells              = frontOfOwnCells(ghostBox, own),
                   .overhangCells           = {},
                   .ghostLayerOverhangCells = {},
-                  .neighbourCells          = {}};
+                  .neighbourCells          = {},
+                  .ownBand                 = std::nullopt};
 
         if (!face.knowsCoarseFineCells)
         {
@@ -311,6 +341,8 @@ private:
             face.neighbourCells = strayBoxes(ghostBox, own);
             return face;
         }
+        // the patch touches the face: its own cells give the face layer, as the domain's would
+        face.ownBand                = OpenFaceBandOnPatch<dimension>{location, own, own};
         auto const neighbours       = inLexicographicOrder_(*sameLevelNeighbours);
         auto const patchesAtTheFace = otherPatchesTouching_(face, neighbours);
         face.overhangCells          = coarseFineOverhang_(face, patchesAtTheFace);
@@ -431,6 +463,10 @@ private:
     }
 
 
+    //! refined level: per own face cell (normal index: the face layer), the fit of its own band
+    using OwnBandFit = std::map<Point, daughton::Moments>;
+
+
     /** @brief One reservoir per ghost box: one condition serves every patch of its face on this
      * rank, and the stages of a step visit the patches one after the other. */
     struct Reservoir
@@ -443,6 +479,7 @@ private:
         Particles overhangParticles;
         Particles entrants;  //!< came into the own cells at Refill
         Particles strays;    //!< came into a neighbour's cells at Refill
+        OwnBandFit ownBandFit; //!< refined level: taken at StepStart, read by the step's draws
 
         bool isFor(Face const& face) const
         {
@@ -481,20 +518,26 @@ private:
         reservoir.overhangParticles.clear();
         reservoir.entrants.clear();
         reservoir.strays.clear();
-        drawReservoirIn_(reservoir.particles, face.frontCells, face, time, dt);
+        auto const frontGhost = [&](Point const& ghostCell) {
+            return frontGhost_(face, reservoir.ownBandFit, ghostCell);
+        };
+        auto const tableGhost
+            = [&](Point const& ghostCell) { return tableGhost_(face, ghostCell); };
+        drawReservoirIn_(reservoir.particles, face.frontCells, frontGhost, face, time, dt);
         for (auto const& cells : face.overhangCells)
-            drawReservoirIn_(reservoir.overhangParticles, cells, face, time, dt);
+            drawReservoirIn_(reservoir.overhangParticles, cells, tableGhost, face, time, dt);
     }
 
-    void drawReservoirIn_(Particles& into, Box_t const& cells, Face const& face, double const time,
-                          double const dt)
+    template<typename GhostOf>
+    void drawReservoirIn_(Particles& into, Box_t const& cells, GhostOf const& ghostOf,
+                          Face const& face, double const time, double const dt)
     {
         auto const drawOne = [&](Point const& ghostCell, daughton::Moments const& ghost) {
             drawCell_(into, ghostCell, ghost, face,
                       generator_(ghostCell, time, reservoirTag_, face.level));
             warnOnceIfEntrantsAreMissed_(ghost, face, dt);
         };
-        forEachDrawableCell_(face, cells, drawOne);
+        forEachDrawableCell_(cells, ghostOf, drawOne);
     }
 
 
@@ -572,30 +615,89 @@ private:
                             double const time)
     {
         ghostLayer_.clear();
+        auto const ownBandFit     = ownBandFitOfTheStep_(data, face);
         auto const drawGhostLayer = [&](Point const& ghostCell, daughton::Moments const& ghost) {
             drawCell_(ghostLayer_, ghostCell, ghost, face,
                       generator_(ghostCell, time, ghostLayerTag_, face.level));
         };
-        forEachDrawableCell_(face, face.frontCells, drawGhostLayer);
+        auto const frontGhost
+            = [&](Point const& ghostCell) { return frontGhost_(face, ownBandFit, ghostCell); };
+        auto const tableGhost
+            = [&](Point const& ghostCell) { return tableGhost_(face, ghostCell); };
+        forEachDrawableCell_(face.frontCells, frontGhost, drawGhostLayer);
         for (auto const& cells : face.ghostLayerOverhangCells)
-            forEachDrawableCell_(face, cells, drawGhostLayer);
+            forEachDrawableCell_(cells, tableGhost, drawGhostLayer);
         interpolator_(ghostLayer_, data.density, data.flux, layout);
     }
 
 
     // ---------------------------------------------------------------- the draws
 
-    //! calls @p fn(ghostCell, ghostState) for each ghost cell this patch draws where the
-    //! population is present (drawableState: a thin one is not drawn, a cold one is, as a beam)
-    template<typename Fn>
-    void forEachDrawableCell_(Face const& face, Box_t const& cells, Fn&& fn) const
+    //! calls @p fn(ghostCell, ghostState) for each cell of @p cells where the population is
+    //! present in @p ghostOf(ghostCell) (drawableState: a thin one is not drawn, a cold one is,
+    //! as a beam)
+    template<typename GhostOf, typename Fn>
+    void forEachDrawableCell_(Box_t const& cells, GhostOf const& ghostOf, Fn&& fn) const
     {
         for_each_point(cells, [&](auto const& point) {
             Point const ghostCell = point.toArray();
-            if (auto const ghost
-                = drawableState(state_->cellGhost(face.level, ghostCell, populationIndex_)))
+            if (auto const ghost = drawableState(ghostOf(ghostCell)))
                 fn(ghostCell, *ghost);
         });
+    }
+
+
+    // ---------------------------------------------------------------- the ghost states
+
+    //! the table's level-0 state: the root level, the coarse-fine overhang (the coarser level's
+    //! plasma: no own particle there), and a face cell whose own band is too thin
+    daughton::Moments tableGhost_(Face const& face, Point const& ghostCell) const
+    {
+        return state_->cellGhost(face.level, ghostCell, populationIndex_);
+    }
+
+    /**
+     * @brief The state a front cell is drawn from: on a refined level the own fit of the face
+     * cell it is in front of, with the table's wave; otherwise the table's. A face cell whose own
+     * band has too few particles for a state takes the table's: drawing nothing there would
+     * drain it.
+     */
+    daughton::Moments frontGhost_(Face const& face, OwnBandFit const& ownBandFit,
+                                  Point const& ghostCell) const
+    {
+        auto const ownFit = ownBandFit.find(face.ownFaceCellOf(ghostCell));
+        if (ownFit == ownBandFit.end())
+            return tableGhost_(face, ghostCell);
+        auto const wave  = state_->waveOfCell(face.level, ghostCell);
+        auto const ghost = populationGhostWith(ownFit->second, wave, face.side(), face.normal);
+        return ghost ? *ghost : tableGhost_(face, ghostCell);
+    }
+
+    /**
+     * @brief Refined level: the fit of each own face cell from the patch's own band
+     * (heldBandMean), from its domain particles as they are now. Empty on the root level, where
+     * the table holds the state.
+     */
+    OwnBandFit ownBandFitOf_(ParticleArrayT const& domainParticles, Face const& face) const
+    {
+        OwnBandFit fit;
+        auto const faceCells = face.ownBand ? face.ownBand->heldFaceCells() : std::nullopt;
+        if (!faceCells)
+            return fit;
+        for_each_point(*faceCells, [&](auto const& point) {
+            auto const faceCell = point.toArray();
+            fit.emplace(faceCell, daughton::toMoments(
+                                      heldBandMean(domainParticles, *face.ownBand, faceCell)));
+        });
+        return fit;
+    }
+
+    //! the fit taken at StepStart; at level creation (no step, no reservoir), one taken now
+    OwnBandFit ownBandFitOfTheStep_(data_type const& data, Face const& face)
+    {
+        if (auto const* reservoir = findReservoir_(face))
+            return reservoir->ownBandFit;
+        return ownBandFitOf_(data.domainParticles, face);
     }
 
 
@@ -678,7 +780,7 @@ private:
     {
         if (auto* reservoir = findReservoir_(face))
             return *reservoir;
-        return reservoirs_.emplace_back(Reservoir{face.level, face.ghostBox, {}, {}, {}, {}});
+        return reservoirs_.emplace_back(Reservoir{face.level, face.ghostBox, {}, {}, {}, {}, {}});
     }
 
     //! the step is over for this box: nothing is kept until the next StepStart

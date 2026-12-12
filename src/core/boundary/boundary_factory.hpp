@@ -269,8 +269,7 @@ private:
      *
      *  Options, from the dict (defaults in brackets): "stiffness" [0, the mirror],
      *  "total_pressure" [0, required > 0 when stiffness > 0], "max_amplitude" [0.2],
-     *  "fit_memory" [0, no time filter], "wave_memory" [0, the face holds its total pressure at
-     *  once].
+     *  "wave_memory" [0, the face holds its total pressure at once].
      */
     static void register_hybrid_open_face_(boundary_ptr_type& boundary,
                                            initializer::PHAREDict const& data,
@@ -323,7 +322,6 @@ private:
             .stiffness        = cppdict::get_value(data, "stiffness", 0.),
             .totalPressureRef = cppdict::get_value(data, "total_pressure", 0.),
             .maxAmplitude     = cppdict::get_value(data, "max_amplitude", 0.2),
-            .fitMemory        = cppdict::get_value(data, "fit_memory", 0.),
             .waveMemory       = cppdict::get_value(data, "wave_memory", 0.)};
         refuse_meaningless_open_face_options_(options);
         return options;
@@ -350,8 +348,6 @@ private:
             refuse("'total_pressure' must be finite", options.totalPressureRef);
         if (!isStrictlyBetweenZeroAndOne(options.maxAmplitude))
             refuse("'max_amplitude' must be > 0 and < 1", options.maxAmplitude);
-        if (!isFiniteAndNotNegative(options.fitMemory))
-            refuse("'fit_memory' must be a finite number >= 0", options.fitMemory);
         if (!isFiniteAndNotNegative(options.waveMemory))
             refuse("'wave_memory' must be a finite number >= 0", options.waveMemory);
 

@@ -561,7 +561,7 @@ TEST(DaughtonOpenFactory, refusesAFaceWithoutPopulations)
 //                 mirror), E -> OpenFaceE
 //     particles   every population -> Open with the state
 //     options     stiffness (default 0), total_pressure (required > 0 when stiffness > 0),
-//                 max_amplitude (default 0.2, in (0, 1)), fit_memory (default 0, >= 0),
+//                 max_amplitude (default 0.2, in (0, 1)),
 //                 wave_memory (default 0, >= 0)
 
 namespace
@@ -594,7 +594,6 @@ TEST(HybridOpenFaceFactory, theBoundaryHoldsAGhostStateWithTheFaceNormalAndTheDe
     EXPECT_DOUBLE_EQ(0., state->options().stiffness);
     EXPECT_DOUBLE_EQ(0., state->options().totalPressureRef);
     EXPECT_DOUBLE_EQ(0.2, state->options().maxAmplitude);
-    EXPECT_DOUBLE_EQ(0., state->options().fitMemory);
     EXPECT_DOUBLE_EQ(0., state->options().waveMemory);
 }
 
@@ -605,14 +604,12 @@ TEST(HybridOpenFaceFactory, theOptionsOfTheDictReachTheState)
     dict["stiffness"]      = 0.5;
     dict["total_pressure"] = 1.7;
     dict["max_amplitude"]  = 0.1;
-    dict["fit_memory"]     = 3.0;
     dict["wave_memory"]    = 8.0;
     auto const state       = create(dict)->openFaceState();
     ASSERT_NE(state, nullptr);
     EXPECT_DOUBLE_EQ(0.5, state->options().stiffness);
     EXPECT_DOUBLE_EQ(1.7, state->options().totalPressureRef);
     EXPECT_DOUBLE_EQ(0.1, state->options().maxAmplitude);
-    EXPECT_DOUBLE_EQ(3.0, state->options().fitMemory);
     EXPECT_DOUBLE_EQ(8.0, state->options().waveMemory);
 }
 
@@ -692,8 +689,7 @@ TEST(HybridOpenFaceFactory, refusesMeaninglessOptions)
     for (auto const& bad :
          {Bad{"stiffness", -0.1}, Bad{"stiffness", nan}, Bad{"max_amplitude", 1.0},
           Bad{"max_amplitude", 1.5}, Bad{"max_amplitude", 0.0}, Bad{"max_amplitude", nan},
-          Bad{"fit_memory", -1.0}, Bad{"fit_memory", nan}, Bad{"wave_memory", -1.0},
-          Bad{"wave_memory", nan}, Bad{"total_pressure", nan}})
+          Bad{"wave_memory", -1.0}, Bad{"wave_memory", nan}, Bad{"total_pressure", nan}})
     {
         EXPECT_THROW(create(openDictWith(bad.key, bad.value)), std::runtime_error)
             << bad.key << " = " << bad.value;
