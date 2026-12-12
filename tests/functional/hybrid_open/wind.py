@@ -85,7 +85,6 @@ def parse(argv=None):
     parser.add_argument("--lower", default="inflow", choices=("inflow",) + FACE_KINDS)
     parser.add_argument("--stiffness", type=float, default=0.0, help="r of the open face (0 = no wave, neutral face)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
-    parser.add_argument("--fit-memory", type=float, default=None, help="open face key fit_memory")
     add_wave_memory_argument(parser)
     parser.add_argument("--pref-factor", type=float, default=1.0,
                         help="open face: total_pressure = factor x the wind's total pressure")
@@ -171,7 +170,7 @@ def face(kind, args, wind):
     entry = {"type": "open", "stiffness": args.stiffness}  # kind == "open"
     if args.stiffness > 0:
         entry["total_pressure"] = args.pref_factor * wind.total_pressure
-    for key in ("max_amplitude", "fit_memory"):
+    for key in ("max_amplitude",):
         if getattr(args, key) is not None:
             entry[key] = getattr(args, key)
     if args.wave_memory > 0:

@@ -84,7 +84,6 @@ def parse():
     parser.add_argument("--warm", action="store_true", help="the plasma of the wind matrix: vth 0.3, T_e 0.1")
     parser.add_argument("--stiffness", type=float, default=0.5, help="r of the open faces (0 drifts: not for sub-fast)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
-    parser.add_argument("--fit-memory", type=float, default=None, help="open face key fit_memory")
     add_wave_memory_argument(parser)
     parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open faces)")
     parser.add_argument("--seed", type=int, default=12334)
@@ -154,7 +153,7 @@ def face(args, pulse):
     entry = {"type": "open", "stiffness": args.stiffness}
     if args.stiffness > 0:
         entry["total_pressure"] = pulse.total_pressure  # the background's; the C++ takes B_n^2 / 2 off
-    for key in ("max_amplitude", "fit_memory"):
+    for key in ("max_amplitude",):
         if getattr(args, key) is not None:
             entry[key] = getattr(args, key)
     if args.wave_memory > 0:

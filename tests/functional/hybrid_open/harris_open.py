@@ -22,7 +22,9 @@ THE FIRST CASE (defaults), and why
             0.005 in PHARE's spatial mode (harris_2d takes 0.002 at dx 0.4: the same grid-scale damping at dx 0.5
             is 0.005; spatial as harris_3d: ~4 nu in the lobes and where the X point empties, nu in the sheet).
             No damping layer: one where the sheet crosses the face diffuses the sheet (run 2).
-    Open    stiffness 0, wave_memory 15: no anchor, the face follows the slow driven evolution.
+    Open    stiffness 0, wave_memory 0 (a = 0: the ghost is a copy of the inside). A wave memory vents the driven
+            compression: W lags w by tau dPi/dt, a ~ -0.05 in the sheet for tau = 15, and the sheet drains out of
+            both faces (runs cf, cf_L1 detached at t = 68, 57; with 0 past t = 84).
     Time    T = 150: the fast wave of the drive reaches the sheet at t ~ 8-10; driven lobe plasma moves
             16 / 0.2 = 80 to cross the half box. About 4e5 particles, 6e4 steps: ~30 min on 8 ranks (measured, run 3).
 
@@ -52,14 +54,14 @@ DIAGNOSTICS (report.txt and timeseries.npz)
 
 Needs T13 (ramp_time on the prescribed face) for --ramp > 0; --ramp 0 runs without it (E_z steps at t = 0).
 
-Usage:
-    mpirun --bind-to none -n 8 python3 harris_open.py                        # r 0, wave_memory 15, L = 2 cells
-    mpirun --bind-to none -n 8 python3 harris_open.py --sheet 2              # L = 4 cells, same cost
-    mpirun --bind-to none -n 8 python3 harris_open.py --dx 0.25 --dt 0.00125 --largest-patch 32   # L = 4 cells, box 32 x 16, 2x cost
-    mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --sheet 2 --largest-patch 32 48 --tag _big   # ~45 min
-    mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --sheet 2 --largest-patch 32 48 \\
-        --refine-box 160 191 36 59 --tag _big_amr                                 # level 1 on the x-upper face
-    python3 harris_open.py --analyse-only
+Usage (8 patches of 32 x 32 at the defaults: one per rank on 8 ranks):
+    mpirun --bind-to none -n 8 python3 harris_open.py --tag _cf                  # unrefined, a = 0, ~30 min
+    mpirun --bind-to none -n 8 python3 harris_open.py --refine sheet --tag _cf --compare <unrefined run dir>
+    mpirun --bind-to none -n 8 python3 harris_open.py --refine tagging --tag _cf --compare <unrefined run dir>
+    mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 --tag _big   # ~45 min
+    mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 \\
+        --refine box --refine-box 160 191 36 59 --tag _big                        # level 1 on the x-upper face
+    python3 harris_open.py --analyse-only [same options]
 """
 
 import argparse
@@ -74,7 +76,8 @@ from open_common import add_wave_memory_argument, level0_nodes, wave_memory_of, 
 
 WORKTREE = Path(__file__).resolve().parents[3]
 B0 = 1.0
-HARRIS_WAVE_MEMORY = 15.0
+HARRIS_WAVE_MEMORY = 0.0  # see "Open" above
+FREE_END_DEPTH = 8  # the free-end indicator compares the face node with the node this many cells inside
 FACE_INSIDE_CELLS = 6  # the face numbers compare the face node with the node this many cells inside
 PEAK_DENSITY = 1.0  # sheet density above the lobes
 
@@ -87,8 +90,7 @@ def parse():
                         help="r of the open x faces; 0 (default): no anchor, the face follows the slow evolution of "
                              "the driven sheet (a fixed total_pressure is wrong once the drive raises B_up)")
     add_wave_memory_argument(parser)
-    # the sheet is driven: the slab beyond the face evolves on ~10, so W must follow it (run mb: 256 held the
-    # initial profile and the face pumped plasma in); 15 damps only what changes faster than that
+    # the sheet is driven and evolves uniformly in x: any wave memory vents it (W lags w by tau dPi/dt), so a = 0
     parser.set_defaults(wave_memory=HARRIS_WAVE_MEMORY)
     parser.add_argument("--layer-nu", type=float, default=0.0,
                         help="nu_max of 10-cell damping layers at the x faces (default none: see layer_line)")
@@ -103,9 +105,18 @@ def parse():
                         help="largest patch, in cells per direction: 32 cuts 128 x 64 into 8 equal patches, one per rank "
                              "on 8 ranks (one particle count per cell, weights carry n: the patches cost the same); "
                              "two values: along x and y")
+    parser.add_argument("--refine", default="none", choices=("none", "sheet", "box", "tagging"),
+                        help="level 1: sheet = a static box around the sheet, the whole length in x (it touches BOTH "
+                             "open faces), |y - y_c| < --refine-half-width; box = --refine-box; tagging = PHARE's "
+                             "tagging (2 levels, threshold 0.5 as harris_3d)")
+    parser.add_argument("--refine-half-width", type=int, default=8,
+                        help="--refine sheet: half width of the box in coarse cells (8 = 4 = 2 L at the defaults)")
     parser.add_argument("--refine-box", type=int, nargs=4, default=None, metavar=("X0", "X1", "Y0", "Y1"),
-                        help="a static level-1 box, coarse cells [X0, X1] x [Y0, Y1] (X1 = cells_x - 1: it touches "
-                             "the x-upper open face)")
+                        help="--refine box: a static level-1 box, coarse cells [X0, X1] x [Y0, Y1] (X1 = cells_x - 1: it "
+                             "touches the x-upper open face)")
+    parser.add_argument("--compare", default=None,
+                        help="run directory of the same case without refinement: the report compares the rate history "
+                             "and the face table with it")
     parser.add_argument("--dx", type=float, default=0.5)
     parser.add_argument("--dt", type=float, default=0.0025, help="dump times must be multiples of it")
     parser.add_argument("--nu", type=float, default=0.005,
@@ -175,8 +186,9 @@ def out_dir(args):
     if args.out:
         return Path(args.out)
     sheet = f"_L{args.sheet:g}" if args.sheet != 1.0 else ""
+    refined = "" if args.refine == "none" else f"_amr{args.refine}"
     name = (f"vin{args.vin:g}_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}_nb{args.background:g}{sheet}"
-            f"_c{args.cells[0]}x{args.cells[1]}{args.tag}")
+            f"_c{args.cells[0]}x{args.cells[1]}{refined}{args.tag}")
     return WORKTREE / "build" / "runs" / "harris" / name
 
 
@@ -217,20 +229,68 @@ def timestamps_of(args):
     return np.round(args.dump_dt * np.arange(nbr), 10)
 
 
+def static_box_of(args):
+    """The static level-1 box [x0, x1, y0, y1] in coarse cells: --refine sheet or --refine box; None otherwise."""
+    if args.refine == "sheet":
+        nx, ny = args.cells
+        half = args.refine_half_width
+        return [0, nx - 1, ny // 2 - half, ny // 2 + half - 1]
+    if args.refine == "box":
+        if args.refine_box is None:
+            raise ValueError("--refine box needs --refine-box X0 X1 Y0 Y1")
+        return list(args.refine_box)
+    return None
+
+
 def refinement_of(args):
-    """The static level-1 box of --refine-box, as ph.Simulation takes it."""
-    if args.refine_box is None:
+    """What ph.Simulation takes for the level-1 choice of --refine."""
+    if args.refine == "tagging":
+        return {"refinement": "tagging", "max_nbr_levels": 2, "tagging_threshold": 0.5}
+    box = static_box_of(args)
+    if box is None:
         return {}
-    x0, x1, y0, y1 = args.refine_box
+    x0, x1, y0, y1 = box
     return {"refinement_boxes": {"L0": {"B0": [(x0, y0), (x1, y1)]}}}
 
 
-def refined_box_extent(args):
-    """(x0, y0, x1, y1) of the static level-1 box in physical units, for the movie; none without one."""
-    if args.refine_box is None:
-        return []
-    x0, x1, y0, y1 = args.refine_box
-    return [(x0 * args.dx, y0 * args.dx, (x1 + 1) * args.dx, (y1 + 1) * args.dx)]
+def refinement_line(args):
+    box = static_box_of(args)
+    if box is not None:
+        return f"level 1: static box, coarse cells x [{box[0]}, {box[1]}], y [{box[2]}, {box[3]}]"
+    return "level 1: PHARE tagging, threshold 0.5" if args.refine == "tagging" else "level 0 only"
+
+
+def level1_boxes(hier, args, max_boxes=32):
+    """(x0, y0, x1, y1) of each level-1 patch in physical units, padded with NaN rows to max_boxes (the movie)."""
+    boxes = []
+    if 1 in hier.levels():
+        dx_fine = 0.5 * args.dx
+        boxes = [(p.box.lower[0] * dx_fine, p.box.lower[1] * dx_fine, (p.box.upper[0] + 1) * dx_fine,
+                  (p.box.upper[1] + 1) * dx_fine) for p in hier.level(1).patches]
+    return np.array(boxes + [(np.nan,) * 4] * (max_boxes - len(boxes)))[:max_boxes]
+
+
+def fine_face_sheet_density(hier, args):
+    """{face: mean level-1 face-node density in the sheet band |y - y_c| <= L}, NaN where no level-1 patch
+    touches that face. Fine index along x: the x-lower face is node 0, the x-upper face node 2 cells_x."""
+    out = {"xlower": np.nan, "xupper": np.nan}
+    if 1 not in hier.levels():
+        return out
+    dx_fine = 0.5 * args.dx
+    centre = 0.5 * args.cells[1] * args.dx
+    for name, touches, column in (("xlower", lambda p: p.box.lower[0] == 0, 0),
+                                  ("xupper", lambda p: p.box.upper[0] + 1 == 2 * args.cells[0], -1)):
+        values = []
+        for patch in hier.level(1).patches:
+            if not touches(patch):
+                continue
+            pd = patch.patch_datas["value"] if "value" in patch.patch_datas else list(patch.patch_datas.values())[0]
+            face = np.asarray(pd[patch.box])[column, :]  # domain nodes along y, both ends
+            y = (patch.box.lower[1] + np.arange(face.size)) * dx_fine
+            values.extend(face[np.abs(y - centre) <= args.sheet])
+        if values:
+            out[name] = float(np.mean(values))
+    return out
 
 
 def layer_line(args):
@@ -328,12 +388,14 @@ def one_dump(run, t, args, sheet, maps=None):
     """The numbers of one dump; if `maps` is a dict of lists, the 2D maps of the movie are appended to it."""
     cells, dl = tuple(args.cells), args.dx
     nx, ny = cells
-    n = level0_nodes(run.GetNi(t), "value", cells)
+    ion_density = run.GetNi(t)
+    n = level0_nodes(ion_density, "value", cells)
     velocity = run.GetVi(t)
     Vx, Vy = level0_nodes(velocity, "x", cells), level0_nodes(velocity, "y", cells)
     Ez = level0_nodes(run.GetE(t, all_primal=False), "Ez", cells)  # primal in x and y: no recentring
     B = run.GetB(t)  # recentred on the nodes: fine inside, the face values average a ghost
     Bx, By = level0_nodes(B, "x", cells), level0_nodes(B, "y", cells)
+    Bz = level0_nodes(B, "z", cells)
 
     iy = ny // 2
     ix = x_point(By[:, iy], nx // 2, nx // 4)
@@ -364,12 +426,18 @@ def one_dump(run, t, args, sheet, maps=None):
         maps["Vx"].append(Vx)
         maps["Ez"].append(Ez)
         maps["A"].append(flux_function(Bx, By, dl, dl))
+        maps["boxes"].append(level1_boxes(ion_density, args))
     # along each x face, per dump: the face node and the node FACE_INSIDE_CELLS inside (the band the fit reads
     # is 1-2 nodes inside: a face-made deficit shows as face < inside), outward u_x, E_z
     Pxx = level0_nodes(run.GetPressure(t, "protons"), "Pxx", cells)
     for name, face_index, inside_index, sign in (("xlower", 0, FACE_INSIDE_CELLS, -1.0),
                                                  ("xupper", -1, -1 - FACE_INSIDE_CELLS, 1.0)):
         numbers[f"face_Pxx_{name}"] = Pxx[face_index, :].copy()
+        # free-end indicator: normal stress Pi = P_xx + n T_e + B_t^2 / 2 and outward u_x, at the face node and
+        # FREE_END_DEPTH cells inside (B recentred: the face value averages the mirror ghost, i.e. the inside)
+        for where, index in (("face", face_index), ("deep", FREE_END_DEPTH if face_index == 0 else -1 - FREE_END_DEPTH)):
+            numbers[f"{where}_Pi_{name}"] = Pxx[index, :] + args.te * n[index, :] + 0.5 * (By[index, :] ** 2 + Bz[index, :] ** 2)
+            numbers[f"{where}_uout_{name}"] = sign * Vx[index, :]
         # the exhaust at the face: |B_x| < B0 / 2, read one node inside (the recentred face node averages a ghost)
         next_inside = 1 if face_index == 0 else -2
         numbers[f"face_exhaust_{name}"] = np.abs(Bx[next_inside, :]) < 0.5 * B0
@@ -381,6 +449,11 @@ def one_dump(run, t, args, sheet, maps=None):
     numbers["Ez_int_ylower"], numbers["Ez_int_yupper"] = along(Ez[:, 0], dl), along(Ez[:, -1], dl)
     # B_y flux across the mid-plane on each side of the X point, signed (B_y > 0 beyond X, < 0 before it):
     # the reconnected flux still in the box, plus any field line bent at the faces (a gap with Phi_rec)
+    # refined runs: level-1 against level-0 face-node density in the sheet, per x face
+    in_sheet = np.abs(np.arange(ny + 1) * dl - 0.5 * ny * dl) <= args.sheet
+    for name, value in fine_face_sheet_density(ion_density, args).items():
+        numbers[f"fine_sheet_n_{name}"] = value
+        numbers[f"coarse_sheet_n_{name}"] = n[0 if name == "xlower" else -1, in_sheet].mean()
     numbers["Phi_mid"] = 0.5 * (along(By[ix:, iy], dl) - along(By[: ix + 1, iy], dl))
     inside = 10
     for name, field in (("n", n), ("By", By), ("Vx", Vx)):
@@ -479,9 +552,86 @@ def resolution_line(args):
             + ("" if cells_per_sheet >= 4 else " (under 4 cells: the sheet is under-resolved)"))
 
 
+def free_end_lines(series, args):
+    """Per dump, per x face, in the exhaust (|B_x| < B0/2 at the face): outward u_x at the face over u_x FREE_END_DEPTH
+    cells in, and (Pi_face - Pi_in) / Pi_in. A transparent face: ~1 and ~0. A free end (the face holds the
+    pressure, the velocity doubles): the ratio goes toward 2 and Pi_face falls below Pi_in as the exhaust front
+    arrives. A wall: the ratio toward 0, Pi_face above."""
+    lines = ["", f"Free-end indicator in the exhaust (|B_x| < B0/2): u_out face / u_out {FREE_END_DEPTH} cells in, "
+             f"(Pi face - Pi in) / Pi in; transparent ~1 and ~0, free end -> 2 and < 0, wall -> 0 and > 0 "
+             "(nodes: exhaust width at the face)",
+             "     t |  x-lo: u ratio  dPi/Pi  nodes |  x-up: u ratio  dPi/Pi  nodes"]
+    for k, t in enumerate(series["t"]):
+        columns = []
+        for name in ("xlower", "xupper"):
+            exhaust = series[f"face_exhaust_{name}"][k].astype(bool)
+            if not exhaust.any():
+                columns.append("     -       -      0")
+                continue
+            u_face, u_deep = series[f"face_uout_{name}"][k][exhaust].mean(), series[f"deep_uout_{name}"][k][exhaust].mean()
+            pi_face, pi_deep = series[f"face_Pi_{name}"][k][exhaust].mean(), series[f"deep_Pi_{name}"][k][exhaust].mean()
+            ratio = u_face / u_deep if abs(u_deep) > 1e-3 else np.nan
+            columns.append(f"{ratio:7.2f}  {(pi_face - pi_deep) / pi_deep:+6.3f}  {int(exhaust.sum()):5d}")
+        lines.append(f"{t:6.1f} |        " + " |        ".join(columns))
+    return lines
+
+
+def refined_face_lines(series, args):
+    """Per dump, per x face: level-1 and level-0 face-node density in the sheet (|y - y_c| <= L), and their ratio.
+    A refined patch on the face must not change what the face holds: ratio ~ 1."""
+    lines = ["", "Refined level at the x faces: face-node density in the sheet, level 1 | level 0 | ratio "
+             "(nan: no level-1 patch on that face)",
+             "     t |  x-lo: fine  coarse  ratio |  x-up: fine  coarse  ratio"]
+    for k, t in enumerate(series["t"]):
+        columns = []
+        for name in ("xlower", "xupper"):
+            fine, coarse = series[f"fine_sheet_n_{name}"][k], series[f"coarse_sheet_n_{name}"][k]
+            columns.append(f"{fine:5.3f}  {coarse:6.3f}  {fine / coarse if coarse > 0 else np.nan:5.3f}")
+        lines.append(f"{t:6.1f} |        " + " |        ".join(columns))
+    return lines
+
+
+def comparison_lines(series, args, sheet):
+    """The same case without refinement (--compare): rate history, B_up, reconnected flux, and the face table
+    (sheet face/inside density ratio, outward u_x in the sheet) side by side, at the dumps both runs have."""
+    other = dict(np.load(Path(args.compare) / "timeseries.npz"))
+    common = np.intersect1d(np.round(series["t"], 6), np.round(other["t"], 6))
+    pick = lambda data: np.searchsorted(np.round(data["t"], 6), common)
+    mine, theirs = pick(series), pick(other)
+    y = np.arange(args.cells[1] + 1) * args.dx
+    in_sheet = np.abs(y - 0.5 * args.cells[1] * args.dx) <= args.sheet
+
+    def rate(data, k):
+        return data["Ez_X"][k] / sheet.drive
+
+    def face_ratio(data, k, name):
+        return data[f"face_n_{name}"][k][in_sheet].mean() / max(data[f"face_n_inside_{name}"][k][in_sheet].mean(), 1e-12)
+
+    def reconnected(data):
+        r = np.abs(data["Ez_X"])
+        return np.concatenate([[0.0], np.cumsum(0.5 * (r[1:] + r[:-1]) * np.diff(data["t"]))])
+
+    phi_mine, phi_theirs = reconnected(series), reconnected(other)
+    lines = ["", f"Against the unrefined run {Path(args.compare).name} (refined | unrefined): rate E_z(X)/E_drive, B_up, "
+             "Phi_rec, sheet face/inside density per x face, outward u_x in the sheet per x face",
+             "     t |     rate     |     B_up    |   Phi_rec   |  x-lo n_f/n_in |  x-up n_f/n_in |  x-lo u_out  |  x-up u_out"]
+    for a, b in list(zip(mine, theirs))[:: max(1, len(common) // 30)]:
+        cells = [f"{rate(series, a):+5.2f} {rate(other, b):+5.2f}",
+                 f"{series['B_up'][a]:5.2f} {other['B_up'][b]:5.2f}",
+                 f"{phi_mine[a]:5.2f} {phi_theirs[b]:5.2f}"]
+        cells += [f"{face_ratio(series, a, name):6.3f} {face_ratio(other, b, name):6.3f}" for name in ("xlower", "xupper")]
+        cells += [f"{series[f'face_uout_{name}'][a][in_sheet].mean():+5.2f} {other[f'face_uout_{name}'][b][in_sheet].mean():+5.2f}"
+                  for name in ("xlower", "xupper")]
+        lines.append(f"{series['t'][a]:6.1f} | " + " | ".join(cells))
+    difference = np.abs(rate(series, mine) - rate(other, theirs))
+    lines.append(f"largest |rate difference| {difference.max():.2f} at t = {common[difference.argmax()]:g}; "
+                 f"reconnected flux at the end {phi_mine[mine[-1]]:.2f} | {phi_theirs[theirs[-1]]:.2f}")
+    return lines
+
+
 def analyse(args, sheet, out):
     path = out / "timeseries.npz"
-    has_face_numbers = path.exists() and "Phi_mid" in np.load(path).files
+    has_face_numbers = path.exists() and "deep_Pi_xupper" in np.load(path).files
     if args.analyse_only and path.exists() and has_face_numbers:
         series = dict(np.load(path))
         run = None
@@ -489,7 +639,7 @@ def analyse(args, sheet, out):
         from pyphare.pharesee.run import Run
 
         run, times = Run(str(out)), timestamps_of(args)
-        maps = {name: [] for name in ("Jz", "n", "Vx", "Ez", "A")}
+        maps = {name: [] for name in ("Jz", "n", "Vx", "Ez", "A", "boxes")}
         dumps = [one_dump(run, t, args, sheet, maps) for t in times]
         series = {key: np.array([dump[key] for dump in dumps]) for key in dumps[0]}
         series["t"] = times
@@ -510,8 +660,7 @@ def analyse(args, sheet, out):
         f"influx expected once ramped: {2 * args.background * args.vin * sheet.length[0]:.2f} per unit time",
         resolution_line(args) + f"; wave_memory {args.wave_memory:g}",
         layer_line(args),
-        ("level 1: static box, coarse cells x " + f"[{args.refine_box[0]}, {args.refine_box[1]}], y [{args.refine_box[2]}, "
-         f"{args.refine_box[3]}]" if args.refine_box else "level 0 only"),
+        refinement_line(args),
         "",
         "     t | E_z(X)/E_drv  x_X  B_up  V_A,up | E_z mean on faces: x-lo  x-up  y-lo  y-up | V_x out: x-lo  x-up  max"
         " | mass  budget | flux budgets: Phi_y  Phi_x | stuck x-up: n  B_y  V_x",
@@ -527,6 +676,11 @@ def analyse(args, sheet, out):
         )
     lines += face_lines(series, args, sheet)
     lines += reconnection_lines(series, args, sheet)
+    if args.refine != "none":
+        lines += refined_face_lines(series, args)
+    lines += free_end_lines(series, args)
+    if args.compare:
+        lines += comparison_lines(series, args, sheet)
     if run is not None:
         n, ux, Ez, ratio = face_profiles(run, t[-1], args)
         lines += ["", f"x-upper face at t = {t[-1]:g}, along y (every 4th node): n, u_x, E_z, inward/outward particle flux"]
@@ -589,7 +743,8 @@ def movie(args, sheet, out, series):
         map_frame(fig, {"J_z (lines: field lines)": maps["Jz"][k], "n": maps["n"][k], "V_x": maps["Vx"][k],
                         "E_z": maps["Ez"][k]}, extent, faces,
                   f"{out.name}   t = {t[k]:.1f}   (orange: open faces, blue: driven faces)",
-                  boxes=refined_box_extent(args), contours=maps["A"][k], side_plot=[rate_plot, injection_plot])
+                  boxes=[tuple(b) for b in maps["boxes"][k] if np.all(np.isfinite(b))] if "boxes" in maps else [],
+                  contours=maps["A"][k], side_plot=[rate_plot, injection_plot])
 
     frames = render_frames(out / "frames", t.size, draw, figsize=(13, 12))
     assemble(frames, out / "harris.mp4")
