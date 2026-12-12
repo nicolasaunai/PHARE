@@ -125,3 +125,12 @@ add_executable(${target} test_open_face_domain.cpp)
 target_include_directories(${target} PRIVATE ${GTEST_INCLUDE_DIRS} ${PHARE_PROJECT_DIR})
 target_link_libraries(${target} PRIVATE phare_core cppdict ${GTEST_LIBS})
 add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})
+
+
+
+
+set(target test-open-face-alfven)
+add_executable(${target} test_open_face_alfven.cpp)
+target_include_directories(${target} PRIVATE ${GTEST_INCLUDE_DIRS} ${PHARE_PROJECT_DIR})
+target_link_libraries(${target} PRIVATE phare_core cppdict ${GTEST_LIBS})
+add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})

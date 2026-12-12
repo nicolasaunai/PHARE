@@ -4,6 +4,7 @@
 #include "core/boundary/boundary_defs.hpp"
 #include "core/def.hpp"
 #include "core/numerics/boundary_condition/daughton_injection.hpp"
+#include "core/numerics/boundary_condition/open_face_alfven.hpp"
 #include "core/numerics/boundary_condition/open_face_ghost_state.hpp"
 
 #include <algorithm>
@@ -36,14 +37,37 @@ template<std::size_t dim>
 struct BandCellRecord
 {
     static constexpr double notMeasuredHere = std::numeric_limits<double>::quiet_NaN();
+    static constexpr std::array<double, 3> BNotMeasuredHere{notMeasuredHere, notMeasuredHere,
+                                                            notMeasuredHere};
 
     std::array<int, dim> cell;        //!< AMR index of the level-0 cell
     std::vector<daughton::Sums> sums; //!< per population, in the ions' order: the plain sums of
                                       //!< its domain particles in the cell
-    double Bt2 = notMeasuredHere;     //!< B_t^2 of a face cell; NaN for a deeper cell
-    double Bn2 = notMeasuredHere;     //!< B_n^2 of a face cell; NaN for a deeper cell
-    double Pe  = notMeasuredHere;     //!< P_e of a face cell; NaN deeper, or not computed yet
+    //! B of a face cell; NaN for a deeper cell
+    std::array<double, 3> B = BNotMeasuredHere;
+    double Pe = notMeasuredHere; //!< P_e of a face cell; NaN deeper, or not computed yet
 };
+
+
+//! the squares of B at a face cell, along the face (tangents) and along the normal
+struct FaceMagneticSquares
+{
+    double Bt2 = 0.;
+    double Bn2 = 0.;
+};
+
+//! B^2 of @p B split along the face and along the normal
+inline FaceMagneticSquares magneticSquaresOf(std::array<double, 3> const& B,
+                                             std::size_t const normal)
+{
+    FaceMagneticSquares squares;
+    for (std::size_t component = 0; component < 3; ++component)
+    {
+        auto& square = component == normal ? squares.Bn2 : squares.Bt2;
+        square += B[component] * B[component];
+    }
+    return squares;
+}
 
 
 /** @brief The extent of an open face on level 0, in cells. */
@@ -65,11 +89,14 @@ namespace open_face_table_detail
     inline constexpr std::size_t valuesPerSums = 10;
     static_assert(sizeof(daughton::Sums) == valuesPerSums * sizeof(double));
 
-    //! cell, the sums of each population, Bt2, Bn2, Pe
+    inline constexpr std::size_t valuesPerB  = 3;
+    inline constexpr std::size_t valuesPerPe = 1;
+
+    //! cell, the sums of each population, B, Pe
     template<std::size_t dim>
     constexpr std::size_t packedRecordSize(std::size_t const nbrPopulations)
     {
-        return dim + valuesPerSums * nbrPopulations + 3;
+        return dim + valuesPerSums * nbrPopulations + valuesPerB + valuesPerPe;
     }
 
     inline void appendSums(std::vector<double>& flat, daughton::Sums const& sums)
@@ -95,8 +122,7 @@ namespace open_face_table_detail
             flat.push_back(static_cast<double>(index)); // exact: |index| < 2^53
         for (auto const& sums : record.sums)
             appendSums(flat, sums);
-        flat.push_back(record.Bt2);
-        flat.push_back(record.Bn2);
+        flat.insert(flat.end(), record.B.begin(), record.B.end());
         flat.push_back(record.Pe);
     }
 
@@ -113,9 +139,8 @@ namespace open_face_table_detail
             record.sums.push_back(
                 sumsFrom(sumsValues.subspan(population * valuesPerSums, valuesPerSums)));
         auto const fields = values.subspan(dim + valuesPerSums * nbrPopulations);
-        record.Bt2        = fields[0];
-        record.Bn2        = fields[1];
-        record.Pe         = fields[2];
+        std::ranges::copy(fields.first(valuesPerB), record.B.begin());
+        record.Pe = fields[valuesPerB];
         return record;
     }
 
@@ -243,6 +268,9 @@ public:
      *   waveMemory), from the slab (waveReferenceTarget); W_target itself for a cell met
      *   for the first time, waveMemory = 0, or dt <= 0; W kept where W_target is not known (P_e
      *   not known, a value not finite);
+     * - the references of the incoming Alfvén wave (open_face_alfven.hpp), the bulk velocity of
+     *   the fit and B, relaxed by the same law as W; none at all without wave memory, kept
+     *   where B or the bulk velocity is not known;
      * - the amplitude a of each cell from its own fitted state (faceCellWave, against W where
      *   waveMemory > 0), a = 0 where P_e is not known (NaN);
      * - a smoothed along each tangent in turn, (1/4, 1/2, 1/4) over the cells, wrapping along a
@@ -285,17 +313,19 @@ public:
 
 
     /**
-     * @brief Tests only: the ghost state of a level-0 face cell, set directly (no fit, no wave
-     * reference). The table then spans the cells set, not periodic.
+     * @brief Tests only: the ghost state of a level-0 face cell, set directly (no fit, no W),
+     * and its Alfvén reference if given. The table then spans the cells set, not periodic.
      */
-    void set(int const level, Point const& faceCell, FaceCellGhost ghost)
+    void set(int const level, Point const& faceCell, FaceCellGhost ghost,
+             std::optional<AlfvenReference> const alfvenReference = std::nullopt)
     {
         if (level != 0)
             throw std::runtime_error("OpenFaceState::set: the face table is on level 0, not "
                                      + std::to_string(level));
         auto const cell = projected_(faceCell);
         widenExtentTo_(cell);
-        table_.insert_or_assign(cell, FaceCellState{std::nullopt, std::move(ghost)});
+        table_.insert_or_assign(cell,
+                                FaceCellState{std::nullopt, alfvenReference, std::move(ghost)});
     }
 
 
@@ -345,11 +375,46 @@ public:
     }
 
 
+    /**
+     * @brief The references of the incoming Alfvén wave of the level-0 face cell that contains
+     * the level-@p level cell @p faceCell (open_face_alfven.hpp); none without wave memory, or
+     * before the cell had B and a bulk velocity.
+     *
+     * @throws std::runtime_error if the table is empty, as cellGhost.
+     */
+    NO_DISCARD std::optional<AlfvenReference> alfvenReferenceOfCell(int const level,
+                                                                    Point const& faceCell) const
+    {
+        return stateOfFaceCell_(level, faceCell).alfvenReference;
+    }
+
+
+    /**
+     * @brief Does the level-@p level face node @p faceNode also lie on another non-periodic face
+     * of the domain (an edge or a corner of the box)? From the extent of the table: along a
+     * non-periodic tangent, the nodes at both ends of the face (refinement ratio 2 per level). A
+     * table built by set() spans the cells set.
+     */
+    NO_DISCARD bool liesOnAnotherPhysicalFace(int const level, Point const& faceNode) const
+    {
+        int const nodesPerLevel0Cell = 1 << level;
+        return std::ranges::any_of(tangents_(), [&](std::size_t const tangent) {
+            if (extent_.periodic[tangent])
+                return false;
+            int const firstNode = extent_.lowerCell[tangent] * nodesPerLevel0Cell;
+            int const lastNode  = (extent_.upperCell[tangent] + 1) * nodesPerLevel0Cell;
+            return faceNode[tangent] == firstNode or faceNode[tangent] == lastNode;
+        });
+    }
+
+
 private:
-    //! one level-0 face cell: the slow reference W of its incoming wave, and its ghost state
+    //! one level-0 face cell: the slow references of its incoming waves, and its ghost state
     struct FaceCellState
     {
         std::optional<double> W; //!< none for a cell set directly, or never known
+        //! none without wave memory, for a cell set directly, or never known
+        std::optional<AlfvenReference> alfvenReference;
         FaceCellGhost ghost;
     };
     using Table = std::map<Point, FaceCellState>; //!< keyed by the face cell, normal entry 0
@@ -358,9 +423,8 @@ private:
     struct MeasuredCell
     {
         std::vector<daughton::Sums> meanSumsPerBandCell; //!< per population
-        double Bt2 = BandCellRecord<dim>::notMeasuredHere;
-        double Bn2 = BandCellRecord<dim>::notMeasuredHere;
-        double Pe  = BandCellRecord<dim>::notMeasuredHere;
+        std::array<double, 3> B = BandCellRecord<dim>::BNotMeasuredHere;
+        double Pe               = BandCellRecord<dim>::notMeasuredHere;
         std::array<bool, faceSumBandDepth> layersHeld{}; //!< by depth: a record was added
 
         /**
@@ -378,9 +442,8 @@ private:
             bool const isFirstFaceRecord = layer == 0 and !layersHeld[0];
             if (isFirstFaceRecord)
             {
-                Bt2 = record.Bt2;
-                Bn2 = record.Bn2;
-                Pe  = record.Pe;
+                B  = record.B;
+                Pe = record.Pe;
             }
             layersHeld[layer] = true;
         }
@@ -402,6 +465,7 @@ private:
     {
         std::vector<PopulationFit> fits; //!< the cell's input views them
         std::optional<double> W;
+        std::optional<AlfvenReference> alfvenReference;
         FaceCellWave wave; //!< from the cell's own state, before a is smoothed
     };
     using FittedCells = std::map<Point, FittedCell>;
@@ -574,19 +638,21 @@ private:
                                          + std::to_string(faceSumBandDepth) + " cells");
     }
 
-    //! each cell from its own sums: fits, W, and a before the smoothing
+    //! each cell from its own sums: fits, the wave references, and a before the smoothing
     FittedCells fittedCells_(Measured const& measured, std::vector<double> const& populationMasses,
                              double const dt) const
     {
         FittedCells fitted;
         for (auto const& [faceCell, band] : measured)
         {
-            auto fits        = fitsOf_(band.meanSumsPerBandCell, populationMasses);
-            auto const input = inputOf_(fits, band);
-            auto const W     = waveReference_(previousStateOf_(faceCell),
-                                              waveReferenceTargetOf_(input, band), dt);
-            auto const wave  = waveOf_(input, band, W);
-            fitted.emplace(faceCell, FittedCell{std::move(fits), W, wave});
+            auto fits            = fitsOf_(band.meanSumsPerBandCell, populationMasses);
+            auto const input     = inputOf_(fits, band);
+            auto const* previous = previousStateOf_(faceCell);
+            auto const W = waveReference_(previous, waveReferenceTargetOf_(input, band), dt);
+            auto const alfvenReference
+                = alfvenReference_(previous, alfvenReferenceTargetOf_(fits, band), dt);
+            auto const wave = waveOf_(input, band, W);
+            fitted.emplace(faceCell, FittedCell{std::move(fits), W, alfvenReference, wave});
         }
         return fitted;
     }
@@ -606,11 +672,48 @@ private:
         if (!Wtarget) // W is not moved by a value that is not known
             return hasLastW ? previous->W : std::nullopt;
 
-        bool const relaxesNow = hasLastW and options_.waveMemory > 0. and dt > 0.;
+        bool const relaxesNow = hasLastW and options_.remembersTheWaves() and dt > 0.;
         if (!relaxesNow)
             return Wtarget;
         double const fraction = daughton::relaxFraction(dt, options_.waveMemory);
         return daughton::relax(*previous->W, *Wtarget, fraction);
+    }
+
+    /**
+     * @brief The current values the Alfvén references relax to: the bulk velocity of the fit and
+     * B. None without wave memory (no reference at all, as no W), nor where B or the bulk
+     * velocity is not known (they keep their last value: a value not finite would stay for good).
+     */
+    std::optional<AlfvenReference> alfvenReferenceTargetOf_(std::vector<PopulationFit> const& fits,
+                                                            MeasuredCell const& band) const
+    {
+        if (!options_.remembersTheWaves() or !magneticFieldKnown_(band))
+            return std::nullopt;
+        auto const bulk
+            = open_face_detail::bulkOf(open_face_detail::populationStatesOf(fits), normal_);
+        bool const bulkVelocityKnown
+            = bulk.rho > 0. and std::ranges::all_of(bulk.u, [](double const component) {
+                  return std::isfinite(component);
+              });
+        if (!bulkVelocityKnown)
+            return std::nullopt;
+        return AlfvenReference{.U = bulk.u, .B = band.B};
+    }
+
+    //! the Alfvén references (wave_memory), from the cell's of the last rebuild: the law of W
+    std::optional<AlfvenReference> alfvenReference_(FaceCellState const* previous,
+                                                    std::optional<AlfvenReference> const& target,
+                                                    double const dt) const
+    {
+        bool const hasLastReference = previous != nullptr and previous->alfvenReference;
+        if (!target) // not moved by a value that is not known
+            return hasLastReference ? previous->alfvenReference : std::nullopt;
+
+        bool const relaxesNow = hasLastReference and options_.remembersTheWaves() and dt > 0.;
+        if (!relaxesNow)
+            return target;
+        double const fraction = daughton::relaxFraction(dt, options_.waveMemory);
+        return relax(*previous->alfvenReference, *target, fraction);
     }
 
     static std::vector<PopulationFit> fitsOf_(std::vector<daughton::Sums> const& sums,
@@ -626,12 +729,19 @@ private:
 
     static bool electronPressureKnown_(MeasuredCell const& band) { return std::isfinite(band.Pe); }
 
+    static bool magneticFieldKnown_(MeasuredCell const& band)
+    {
+        return std::ranges::all_of(band.B,
+                                   [](double const component) { return std::isfinite(component); });
+    }
+
     //! @p fits must outlive the input, which only views them
     FaceCellInput inputOf_(std::vector<PopulationFit> const& fits, MeasuredCell const& band) const
     {
+        auto const squares = magneticSquaresOf(band.B, normal_);
         return {.populations = fits,
-                .Bt2         = band.Bt2,
-                .Bn2         = band.Bn2,
+                .Bt2         = squares.Bt2,
+                .Bn2         = squares.Bn2,
                 .Pe          = electronPressureKnown_(band) ? band.Pe : 0.,
                 .side        = *side_,
                 .normal      = normal_};
@@ -652,7 +762,7 @@ private:
         if (!electronPressureKnown_(band))
             return faceCellWave(input, open_face_detail::withoutWave(options_));
         // without memory, or with W not known yet, W is W_target: the overload without W
-        bool const remembersTheWave = options_.waveMemory > 0. and W.has_value();
+        bool const remembersTheWave = options_.remembersTheWaves() and W.has_value();
         return remembersTheWave ? faceCellWave(input, options_, *W) : faceCellWave(input, options_);
     }
 
@@ -705,7 +815,8 @@ private:
         {
             auto const input = inputOf_(fit.fits, measured.at(faceCell));
             FaceCellWave const wave{.a = smoothed.at(faceCell).value_or(0.), .cf = fit.wave.cf};
-            table.emplace(faceCell, FaceCellState{fit.W, ghostStateWith(input, wave)});
+            table.emplace(faceCell,
+                          FaceCellState{fit.W, fit.alfvenReference, ghostStateWith(input, wave)});
         }
         return table;
     }

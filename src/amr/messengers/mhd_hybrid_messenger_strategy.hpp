@@ -137,6 +137,10 @@ namespace amr
         {
         }
 
+        void holdIncomingAlfvenWaves(IonsT& /*ions*/, VecFieldT& /*B*/, level_t& /*level*/) override
+        {
+        }
+
 
 
         void firstStep(IPhysicalModel& /*model*/, level_t& /*level*/, double const /*currentTime*/,

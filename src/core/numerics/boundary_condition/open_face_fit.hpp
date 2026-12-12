@@ -30,7 +30,8 @@
  * patch holds: each population's plain sums over its domain particles in that cell, each particle
  * counted once with its weight (w, w v, w v v: daughton::Sums, no shape function, no field).
  * For a face cell (the first layer, held by the patch that touches the face) also B and P_e
- * there, which only feed the wave amplitude.
+ * there, which only feed the waves: the amplitude of the fast one, and the reference B of the
+ * Alfvén one (open_face_alfven.hpp).
  *
  *              face
  *     outside   |  cell 0 |  cell 1 |  cell 2 |   inside ...       (lower face; mirrored on
@@ -147,14 +148,6 @@ struct OpenFaceBandOnPatch
 
 private:
     static constexpr int noOverhang = 0; // only domain particles are summed
-};
-
-
-//! the squares of B at a face cell, along the face (tangents) and along the normal
-struct FaceMagneticSquares
-{
-    double Bt2 = 0.;
-    double Bn2 = 0.;
 };
 
 
@@ -280,26 +273,23 @@ namespace open_face_fit_detail
 
 
 /**
- * @brief B^2 at a face cell, split along the face and along the normal: each component at the
- * face along the normal (faceIndexFor), its mean over the cell along the face (meanOverFaceCell).
+ * @brief B at a face cell: each component at the face along the normal (faceIndexFor), its mean
+ * over the cell along the face (meanOverFaceCell).
  */
 template<std::size_t dim, typename VecFieldT, typename GridLayoutT>
-NO_DISCARD FaceMagneticSquares magneticSquaresOfFaceCell(VecFieldT const& B,
-                                                         GridLayoutT const& layout,
-                                                         OpenFaceBandOnPatch<dim> const& band,
-                                                         std::array<int, dim> const& faceCell)
+NO_DISCARD std::array<double, 3>
+magneticFieldOfFaceCell(VecFieldT const& B, GridLayoutT const& layout,
+                        OpenFaceBandOnPatch<dim> const& band, std::array<int, dim> const& faceCell)
 {
-    FaceMagneticSquares squares;
+    std::array<double, 3> Bcell;
     for (std::size_t component = 0; component < 3; ++component)
     {
         auto const& Bcomponent = B[component];
         auto const centering   = GridLayoutT::centering(Bcomponent.physicalQuantity());
-        double const value     = open_face_fit_detail::meanOverFaceCell(
+        Bcell[component]       = open_face_fit_detail::meanOverFaceCell(
             Bcomponent, layout, band.normal, faceCell, band.faceIndexFor(centering[band.normal]));
-        auto& square = component == band.normal ? squares.Bn2 : squares.Bt2;
-        square += value * value;
     }
-    return squares;
+    return Bcell;
 }
 
 
@@ -353,10 +343,8 @@ bandCellRecords(OpenFaceBandOnPatch<dim> const& band,
             .cell = cell, .sums = open_face_fit_detail::sumsOfEachPopulation(populations, cell)};
         if (band.isFaceCell(cell))
         {
-            auto const magneticSquares = magneticSquaresOfFaceCell(B, layout, band, cell);
-            record.Bt2                 = magneticSquares.Bt2;
-            record.Bn2                 = magneticSquares.Bn2;
-            record.Pe                  = electronPressureOfFaceCell(Pe, layout, band, cell)
+            record.B  = magneticFieldOfFaceCell(B, layout, band, cell);
+            record.Pe = electronPressureOfFaceCell(Pe, layout, band, cell)
                             .value_or(BandCellRecord<dim>::notMeasuredHere);
         }
         records.push_back(std::move(record));

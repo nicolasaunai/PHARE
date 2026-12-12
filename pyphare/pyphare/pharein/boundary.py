@@ -153,7 +153,8 @@ class OpenBoundary(Boundary):
                         the usual choice): pulses leave, the box still relaxes to
                         total_pressure over that time. The fitted plasma itself has no memory:
                         a reservoir that does not follow the inside is unstable when B crosses
-                        the face, and the slow part is carried by this reference.
+                        the face, and the slow part is carried by this reference. wave_memory
+                        also holds the incoming Alfvén wave when B crosses the face (0: none).
 
     Optional damping layer (see normalize_damping_layer). The layer and the four keys above
     are taken by hybrid open faces only: a run without a hybrid model refuses them, and in a

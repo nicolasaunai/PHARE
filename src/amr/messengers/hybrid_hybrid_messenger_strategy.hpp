@@ -11,6 +11,7 @@
 #include "core/numerics/boundary_condition/daughton_face_sums.hpp"
 #include "core/numerics/boundary_condition/open_face_domain.hpp"
 #include "core/numerics/boundary_condition/open_face_fit.hpp"
+#include "core/numerics/boundary_condition/open_face_alfven_on_patch.hpp"
 #include "core/numerics/boundary_condition/open_face_state.hpp"
 #include "mpi/mpi_utils.hpp"
 
@@ -91,6 +92,7 @@ namespace amr
         using VectorFieldDataT  = TensorFieldData<1, GridLayoutT, GridT, core::HybridQuantity>;
         using ResourcesManagerT = HybridModel::resources_manager_type;
         using BoundaryManagerT  = HybridModel::boundary_manager_type;
+        using OpenFaceStateT    = BoundaryManagerT::boundary_type::open_face_state_type;
         using IPhysicalModel    = HybridModel::Interface;
 
         static constexpr std::size_t dimension   = GridLayoutT::dimension;
@@ -488,6 +490,39 @@ namespace amr
         {
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::updateOpenFaceStates");
             fitOpenFaceTables_(ions, B, electronPressure, ElectronPressure::computed, level, dt);
+        }
+
+
+        /**
+         * @brief On every patch of @p level and every open face it touches, the ion charge flux
+         * of the face nodes with the incoming Alfvén wave held at the face table's references
+         * (core::holdIncomingAlfvenWaveOnFaceNodes, open_face_alfven.hpp says why). Call it once
+         * the ion moments are complete (border sums done), with @p B the field the ions were moved
+         * with. Local to each patch: a node patches share gets the same value from each.
+         */
+        void holdIncomingAlfvenWaves(IonsT& ions, VecFieldT& B, level_t& level) override
+        {
+            PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::holdIncomingAlfvenWaves");
+            if (!hasOpenFace_())
+                return;
+            std::vector<std::pair<core::BoundaryLocation, std::shared_ptr<OpenFaceStateT>>>
+                openFaces;
+            for (auto const location : openFaceLocations_())
+                openFaces.emplace_back(location, openFaceStateAt_(location));
+            for (auto& patch : level)
+            {
+                auto dataOnPatch  = resourcesManager_->setOnPatch(*patch, ions, B);
+                auto const layout = layoutFromPatch<GridLayoutT>(*patch);
+                core::IonMomentsOnPatch<FieldT, VecFieldT> const ionMoments{
+                    .massDensity   = ions.massDensity(),
+                    .chargeDensity = ions.chargeDensity(),
+                    .bulkVelocity  = ions.velocity(),
+                    .chargeFlux    = ions.chargeFlux()};
+                for (auto const& [location, state] : openFaces)
+                    if (touchesTheFace_(*patch, location))
+                        core::holdIncomingAlfvenWaveOnFaceNodes(*state, location, layout, B,
+                                                                ionMoments);
+            }
         }
 
 
@@ -1180,6 +1215,15 @@ namespace amr
 
         //! true if a face of the domain is open: it has a ghost state to fit
         bool hasOpenFace_() const { return !openFaceLocations_().empty(); }
+
+        //! does @p patch touch the (non-periodic) physical face at @p location?
+        static bool touchesTheFace_(patch_t const& patch, core::BoundaryLocation const location)
+        {
+            constexpr int lowerSide = 0, upperSide = 1;
+            auto const direction = static_cast<int>(core::getDirection(location));
+            int const side = core::getSide(location) == core::Side::Lower ? lowerSide : upperSide;
+            return patch.getPatchGeometry()->getTouchesRegularBoundary(direction, side);
+        }
 
         /**
          * @brief Create one ParticleBoundaryPatchStrategy per ion population.

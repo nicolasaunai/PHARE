@@ -378,6 +378,16 @@ namespace amr
             strat_->updateOpenFaceStates(ions, B, electronPressure, level, time, dt);
         }
 
+
+        /**
+         * @brief Hold the incoming Alfvén wave on the nodes of every open face, once the ion
+         * moments are complete (see HybridHybridMessengerStrategy::holdIncomingAlfvenWaves).
+         */
+        void holdIncomingAlfvenWaves(IonsT& ions, VecFieldT& B, level_t& level)
+        {
+            strat_->holdIncomingAlfvenWaves(ions, B, level);
+        }
+
         /* -------------------------------------------------------------------------
                             End HybridMessenger Interface
            -------------------------------------------------------------------------*/

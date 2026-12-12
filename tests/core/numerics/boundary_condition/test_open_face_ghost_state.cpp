@@ -784,8 +784,7 @@ std::vector<BandCellRecord<2>> bandOf(int const j, double const n, double const 
         band.push_back({.cell = {depth, j},
                         .sums = {daughton::maxwellianSums(n, {0., 0., 0.}, {1., 1., 1.})}});
     auto& faceCell = band.front();
-    faceCell.Bt2   = 2.;
-    faceCell.Bn2   = 0.;
+    faceCell.B     = {0., 1., 1.}; // Bt2 = 2, Bn2 = 0 along x
     faceCell.Pe    = Pe;
     return band;
 }
@@ -1014,8 +1013,7 @@ TEST(OpenFaceTable, InThreeDimensionsTheSmoothingsAlongBothTangentsCompose)
                 if (depth == 0)
                 {
                     bool const loud = y == 0 and z == 0;
-                    record.Bt2      = 2.;
-                    record.Bn2      = 0.;
+                    record.B        = {0., 1., 1.}; // Bt2 = 2, Bn2 = 0
                     record.Pe       = loud ? loudPe : 1.;
                 }
                 records.push_back(record);
@@ -1360,14 +1358,13 @@ TEST(OpenFaceTable, RecordsArePackedAndUnpackedAsTheyWere)
         {.cell = {0, 2},
          .sums = {daughton::maxwellianSums(1.5, {0.1, -0.2, 0.3}, {1., 0.8, 0.6}),
                   daughton::maxwellianSums(0.5, {0., 0., 0.}, {0.3, 0.3, 0.3})},
-         .Bt2  = 1.25,
-         .Bn2  = 0.5,
+         .B    = {0.5, 1., -0.5},
          .Pe   = 0.4},
         {.cell = {2, -3}, // deeper than the face cell: no B, no P_e
          .sums = {daughton::Sums{}, daughton::maxwellianSums(2., {1., 0., 0.}, {1., 1., 1.})}}};
 
     auto const flat = packedBandCellRecords(records);
-    ASSERT_EQ(flat.size(), 2u * (2u + 10u * 2u + 3u));
+    ASSERT_EQ(flat.size(), 2u * (2u + 10u * 2u + 4u));
     auto const unpacked = unpackedBandCellRecords<2>(flat, 2);
 
     ASSERT_EQ(records.size(), unpacked.size());
@@ -1381,11 +1378,11 @@ TEST(OpenFaceTable, RecordsArePackedAndUnpackedAsTheyWere)
             EXPECT_EQ(records[r].sums[population].s2, unpacked[r].sums[population].s2);
         }
     }
-    EXPECT_EQ(records[0].Bt2, unpacked[0].Bt2);
-    EXPECT_EQ(records[0].Bn2, unpacked[0].Bn2);
+    EXPECT_EQ(records[0].B, unpacked[0].B);
     EXPECT_EQ(records[0].Pe, unpacked[0].Pe);
-    EXPECT_TRUE(std::isnan(unpacked[1].Bt2) and std::isnan(unpacked[1].Bn2)
-                and std::isnan(unpacked[1].Pe));
+    EXPECT_TRUE(std::ranges::all_of(unpacked[1].B,
+                                    [](double const component) { return std::isnan(component); }));
+    EXPECT_TRUE(std::isnan(unpacked[1].Pe));
 
     EXPECT_THROW((void)unpackedBandCellRecords<2>(std::span{flat}.first(flat.size() - 1), 2),
                  std::runtime_error);

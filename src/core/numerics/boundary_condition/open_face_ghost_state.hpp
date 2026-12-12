@@ -55,6 +55,9 @@ struct OpenFaceOptions
     //! is the box pulled toward P_tot,ref? Without it, and without a reference W, the ghost is
     //! the mirror
     bool pullsTowardsAReference() const { return stiffness > 0.; }
+
+    //! does the face keep slow references of its incoming waves (W, and the Alfvén one)?
+    bool remembersTheWaves() const { return waveMemory > 0.; }
 };
 
 

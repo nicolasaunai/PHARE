@@ -232,7 +232,7 @@ TEST_F(OpenFaceFit2D, aPatchRecordsTheBandCellsItHoldsAndOnlyAtTheFaceBAndPe)
     for (auto const& record : atTheFace)
     {
         bool const isFaceCell = record.cell[0] == 0;
-        EXPECT_EQ(isFaceCell, std::isfinite(record.Bt2)) << "cell " << record.cell[0];
+        EXPECT_EQ(isFaceCell, std::isfinite(record.B[1])) << "cell " << record.cell[0];
         EXPECT_EQ(isFaceCell, std::isfinite(record.Pe)) << "cell " << record.cell[0];
         EXPECT_EQ(cellSums(plasma, record.cell).s0, record.sums[0].s0);
     }
@@ -240,7 +240,9 @@ TEST_F(OpenFaceFit2D, aPatchRecordsTheBandCellsItHoldsAndOnlyAtTheFaceBAndPe)
     for (auto const& record : behind)
     {
         EXPECT_EQ(2, record.cell[0]);
-        EXPECT_TRUE(std::isnan(record.Bt2) and std::isnan(record.Bn2) and std::isnan(record.Pe));
+        bool const BNotMeasured = std::ranges::all_of(
+            record.B, [](double const component) { return std::isnan(component); });
+        EXPECT_TRUE(BNotMeasured and std::isnan(record.Pe));
     }
     EXPECT_TRUE(farther.empty());
 }
@@ -264,15 +266,21 @@ TEST_F(OpenFaceFit2D, BIsTakenAtTheLastInsideValuesAndAveragedOverTheCellAlongTh
     for (int j = 0; j < nY; ++j)
     {
         double const Bz        = j;
-        auto const atLower     = magneticSquaresOfFaceCell(patch.B, patch.layout, lower, {0, j});
+        auto const atLower     = magneticFieldOfFaceCell(patch.B, patch.layout, lower, {0, j});
         double const ByAtLower = 1. + 10. * j + 5.; // cell 0, nodes j and j + 1
-        EXPECT_DOUBLE_EQ((100. + j) * (100. + j), atLower.Bn2) << "row " << j;
-        EXPECT_DOUBLE_EQ(ByAtLower * ByAtLower + Bz * Bz, atLower.Bt2) << "row " << j;
+        EXPECT_DOUBLE_EQ(100. + j, atLower[0]) << "row " << j;
+        EXPECT_DOUBLE_EQ(ByAtLower, atLower[1]) << "row " << j;
+        EXPECT_DOUBLE_EQ(Bz, atLower[2]) << "row " << j;
 
-        auto const atUpper = magneticSquaresOfFaceCell(patch.B, patch.layout, upper, {nX - 1, j});
+        auto const atUpper     = magneticFieldOfFaceCell(patch.B, patch.layout, upper, {nX - 1, j});
         double const ByAtUpper = 1. + (nX - 1) + 10. * j + 5.; // cell nX - 1
-        EXPECT_DOUBLE_EQ((100. + nX + j) * (100. + nX + j), atUpper.Bn2) << "row " << j;
-        EXPECT_DOUBLE_EQ(ByAtUpper * ByAtUpper + Bz * Bz, atUpper.Bt2) << "row " << j;
+        EXPECT_DOUBLE_EQ(100. + nX + j, atUpper[0]) << "row " << j;
+        EXPECT_DOUBLE_EQ(ByAtUpper, atUpper[1]) << "row " << j;
+        EXPECT_DOUBLE_EQ(Bz, atUpper[2]) << "row " << j;
+
+        auto const squares = magneticSquaresOf(atLower, 0); // what the fast wave reads
+        EXPECT_DOUBLE_EQ((100. + j) * (100. + j), squares.Bn2) << "row " << j;
+        EXPECT_DOUBLE_EQ(ByAtLower * ByAtLower + Bz * Bz, squares.Bt2) << "row " << j;
     }
 }
 

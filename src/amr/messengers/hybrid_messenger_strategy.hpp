@@ -134,6 +134,10 @@ namespace amr
                                           level_t& level, double const time, double const dt)
             = 0;
 
+        // hold the incoming Alfvén wave on the nodes of the open faces, once the ion moments are
+        // complete, with B the field the ions were moved with (every level)
+        virtual void holdIncomingAlfvenWaves(IonsT& ions, VecFieldT& B, level_t& level) = 0;
+
 
         std::string name() const { return stratname_; }
 

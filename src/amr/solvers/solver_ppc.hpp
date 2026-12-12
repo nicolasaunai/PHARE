@@ -714,6 +714,13 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     for (auto& patch : rm.enumerate(level, ions))
         ionUpdater_.updateIons(ions);
 
+    {
+        // the moments are complete: the open faces hold their incoming Alfvén wave on the nodes
+        // where Ohm's law reads the ion charge flux, with the B the ions were moved with
+        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::openFaceAlfvenWaves");
+        fromCoarser.holdIncomingAlfvenWaves(ions, electromagAvg_.B, level);
+    }
+
     // no need to update time, since it has been done before
 }
 
