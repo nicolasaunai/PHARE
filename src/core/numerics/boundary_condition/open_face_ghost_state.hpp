@@ -445,12 +445,12 @@ namespace open_face_detail
     inline daughton::Moments withoutStreamTowardsTheBox(daughton::Moments state, Side const side,
                                                         std::size_t const normal)
     {
-        double const outward = outwardSign(side);
         double const inwardSpeedLimit
             = openFaceInwardStreamTolerance * normalThermalSpeedOf(state, normal);
-        bool const streamsTowardsTheBox = outward * state.U[normal] < -inwardSpeedLimit;
+        double const inwardSpeed        = -outwardSign(side) * state.U[normal];
+        bool const streamsTowardsTheBox = inwardSpeed > inwardSpeedLimit;
         if (streamsTowardsTheBox)
-            state.U[normal] = -outward * inwardSpeedLimit;
+            state.U[normal] = -outwardSign(side) * inwardSpeedLimit;
         return state;
     }
 
@@ -517,7 +517,9 @@ inline FaceCellWave faceCellWave(FaceCellInput const& input, OpenFaceOptions con
 /**
  * @brief One population's ghost state: its drawableState of @p fitted, without a stream toward
  * the box, with @p wave added (n_g = (1 + a) n, U_g = U - outward cf a e_n, P_g = (1 + a) P);
- * nothing if the population has no state there. The one construction of a ghost: ghostStateWith
+ * nothing if the population has no state there, before or after the wave (a wave with a < 0
+ * can take a population just above the density floor below it; the table stores it empty, a
+ * refined level draws the table's state instead). The one construction of a ghost: ghostStateWith
  * for every population of a face cell, a refined level's particle condition for its own
  * population (its own fit, the wave of the level-0 table).
  */
@@ -531,7 +533,12 @@ inline std::optional<daughton::Moments> populationGhostWith(daughton::Moments co
     if (!drawable)
         return std::nullopt;
     // the wave may still push inward: the pressure response, not clipped
-    return withWave(withoutStreamTowardsTheBox(*drawable, side, normal), wave, side, normal);
+    auto const ghost
+        = withWave(withoutStreamTowardsTheBox(*drawable, side, normal), wave, side, normal);
+    bool const drawableAfterTheWave = drawableState(ghost).has_value();
+    if (!drawableAfterTheWave)
+        return std::nullopt;
+    return ghost;
 }
 
 

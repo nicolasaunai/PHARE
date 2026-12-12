@@ -324,16 +324,16 @@ private:
     static Face faceOn_(BoundaryLocation const location, Box_t const& ghostBox,
                         GridLayoutT const& layout, std::vector<Box_t> const* sameLevelNeighbours)
     {
-        auto const normal  = static_cast<std::size_t>(getDirection(location));
-        bool const isLower = getSide(location) == Side::Lower;
-        auto const own     = layout.AMRBox();
+        auto const normal = static_cast<std::size_t>(getDirection(location));
+        auto const side   = getSide(location);
+        auto const own    = layout.AMRBox();
         Face face{.normal                  = normal,
-                  .side                    = getSide(location),
+                  .side                    = side,
                   .level                   = layout.levelNumber(),
                   .ghostBox                = ghostBox,
                   .ownCells                = own,
                   .meshSize                = layout.meshSize(),
-                  .reachInside             = reachInside_(own, normal, isLower),
+                  .reachInside             = reachInside_(own, normal, side),
                   .knowsCoarseFineCells    = sameLevelNeighbours != nullptr,
                   .frontCells              = frontOfOwnCells(ghostBox, own),
                   .overhangCells           = {},
@@ -360,10 +360,10 @@ private:
     }
 
 
-    static Box_t reachInside_(Box_t const& own, std::size_t const normal, bool const isLower)
+    static Box_t reachInside_(Box_t const& own, std::size_t const normal, Side const side)
     {
         auto reach = grow(own, reservoirDepth);
-        if (isLower)
+        if (side == Side::Lower)
             reach.lower[normal] = own.lower[normal];
         else
             reach.upper[normal] = own.upper[normal];
@@ -526,7 +526,7 @@ private:
         reservoir.entrants.clear();
         reservoir.strays.clear();
         drawReservoirIn_(reservoir.particles, face.frontCells,
-                         frontGhostsFrom_(face, reservoir.ownBandFit), face, time, dt);
+                         frontGhostsOf_(face, reservoir.ownBandFit), face, time, dt);
         for (auto const& cells : face.overhangCells)
             drawReservoirIn_(reservoir.overhangParticles, cells, tableGhostsOf_(face), face, time,
                              dt);
@@ -624,7 +624,7 @@ private:
             drawCell_(ghostLayer_, ghostCell, ghost, face,
                       generator_(ghostCell, time, ghostLayerTag_, face.level));
         };
-        forEachDrawableCell_(face.frontCells, frontGhostsFrom_(face, ownBandFit), drawGhostLayer);
+        forEachDrawableCell_(face.frontCells, frontGhostsOf_(face, ownBandFit), drawGhostLayer);
         for (auto const& cells : face.ghostLayerOverhangCells)
             forEachDrawableCell_(cells, tableGhostsOf_(face), drawGhostLayer);
         interpolator_(ghostLayer_, data.density, data.flux, layout);
@@ -659,8 +659,8 @@ private:
     /**
      * @brief The state a front cell is drawn from: on a refined level the own fit of the face
      * cell it is in front of, with the table's wave; otherwise the table's. A face cell whose own
-     * band has too few particles for a state takes the table's: drawing nothing there would
-     * drain it.
+     * band has too few particles for a state, before or after the wave, takes the table's:
+     * drawing nothing there would drain it.
      */
     daughton::Moments frontGhost_(Face const& face, OwnBandFit const& ownBandFit,
                                   Point const& ghostCell) const
@@ -670,10 +670,7 @@ private:
             return tableGhost_(face, ghostCell);
         auto const wave  = state_->waveOfCell(face.level, ghostCell);
         auto const ghost = populationGhostWith(*ownFit, wave, face.side, face.normal);
-        // checked after the wave too: a wave with a < 0 can push a population just above the
-        // density floor below it, and then the table's state is drawn, not nothing
-        bool const drawsSomething = ghost and drawableState(*ghost);
-        return drawsSomething ? *ghost : tableGhost_(face, ghostCell);
+        return ghost ? *ghost : tableGhost_(face, ghostCell);
     }
 
     //! the own fit of @p faceCell; null where there is none (the root level has no own fit)
@@ -683,15 +680,17 @@ private:
         return found == ownBandFit.end() ? nullptr : &found->second;
     }
 
-    //! the ghost states of the front cells (frontGhost_), as a callable of the ghost cell
-    auto frontGhostsFrom_(Face const& face, OwnBandFit const& ownBandFit) const
+    //! the ghost states of the front cells (frontGhost_), as a callable of the ghost cell. It
+    //! holds @p face and @p ownBandFit by reference: use it within the caller's scope
+    auto frontGhostsOf_(Face const& face, OwnBandFit const& ownBandFit) const
     {
         return [this, &face, &ownBandFit](Point const& ghostCell) {
             return frontGhost_(face, ownBandFit, ghostCell);
         };
     }
 
-    //! the table's ghost states (tableGhost_), as a callable of the ghost cell
+    //! the table's ghost states (tableGhost_), as a callable of the ghost cell. It holds @p face
+    //! by reference: use it within the caller's scope
     auto tableGhostsOf_(Face const& face) const
     {
         return [this, &face](Point const& ghostCell) { return tableGhost_(face, ghostCell); };
