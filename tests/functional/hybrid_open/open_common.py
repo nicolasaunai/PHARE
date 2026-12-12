@@ -13,6 +13,7 @@ Helpers shared by the open-boundary functional scripts (wind.py, pulse.py, harri
     add_wave_memory_argument(parser)  --wave-memory, the open face key wave_memory (default 4 L / c_f)
     wave_memory_of(args, length, fast)  its value: the one given, else WAVE_MEMORY_CROSSINGS L / c_f
     face_wave_speed(n, vth, Te, B)  the c_f of the open face, (3 P_i + P_e + B_t^2) / rho
+    alfven_characteristics(profiles)  the transverse Alfven invariants moving toward +x and toward -x
 
 Why no recentring: pharesee's default (all_primal=True) averages B_y, B_z across the face, with a ghost
 value. Here every field is read where the code holds it:
@@ -256,3 +257,33 @@ def wave_memory_of(args, length, fast):
 def wave_memory_suffix(wave_memory):
     """The run-name part of a wave memory: none for 0, so that the runs of before keep their names."""
     return f"_wm{wave_memory:.3g}" if wave_memory > 0 else ""
+
+
+def alfven_characteristics(profiles):
+    """The two Alfven invariants of a profiles dict (collect_profiles), on the primal nodes, (y, z) last:
+
+        toward +x:  W_right = (V_t - s B_t / sqrt(n)) / 2        s = sign of B_x
+        toward -x:  W_left  = (V_t + s B_t / sqrt(n)) / 2
+
+    A wave moving along +x has V_t = -s B_t / sqrt(n), so W_left = 0 and W_right = its V_t (the same
+    for -x). Long-wave MHD: at k d_i ~ 1 the Hall term splits the branch (y turns into z as it travels).
+    B_t is on the dual nodes: averaged onto the primal ones, the face node takes the cell and its ghost.
+
+    Returns {"right": [time, node, 2], "left": [time, node, 2]}."""
+    sign = np.sign(np.mean(profiles["Bx"])) or 1.0
+    root_n = np.sqrt(profiles["n"])
+    V_t = np.stack([profiles["Vy"], profiles["Vz"]], axis=-1)
+    B_t = np.stack([_dual_on_primal(profiles, name) for name in ("By", "Bz")], axis=-1)
+    b_t = sign * B_t / root_n[..., None]
+    return {"right": 0.5 * (V_t - b_t), "left": 0.5 * (V_t + b_t)}
+
+
+def _dual_on_primal(profiles, name):
+    """A dual-along-x profile [time, cells] on the cells + 1 primal nodes: the mean of the two cells
+    around each node; at a face the ghost beyond it when the file has it, else the inside cell."""
+    dual = profiles[name]
+    ghosts = profiles.get(name + "_ghost")
+    if ghosts is None or not np.all(np.isfinite(ghosts)):
+        ghosts = dual[:, [0, -1]]
+    with_ghosts = np.concatenate([ghosts[:, :1], dual, ghosts[:, 1:]], axis=1)
+    return 0.5 * (with_ghosts[:, :-1] + with_ghosts[:, 1:])

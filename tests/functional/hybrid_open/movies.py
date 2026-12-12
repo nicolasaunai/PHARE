@@ -224,9 +224,9 @@ def face_movie(run_dir, wind, title="", cells_shown=30):
 # --------------------------------------------------------------------------------------------
 
 
-def pulse_movie(run_dir, reference_dir, background, title=""):
+def pulse_movie(run_dir, reference_dir, background, title="", shown=None):
     """pulse.mp4: n - n0 and B_z - B0 (or V_x) along x, the short box above, the long periodic box below with
-    the window of the short box marked."""
+    the window of the short box marked. `shown`: other panels, as (name, label, background value)."""
     plt = _pyplot()
     run_dir = Path(run_dir)
     data = _load(run_dir)
@@ -235,15 +235,17 @@ def pulse_movie(run_dir, reference_dir, background, title=""):
         return
     t, dx = data["t"], float(data["dx"])
     nbr = t.size if reference is None else min(t.size, reference["t"].size)
-    shown = [("n", "n - n0", background["n"])]
-    if "Bz" in background:  # fast pulse: B_z is compressed with n
-        shown.append(("Bz", "B_z - B0", background["Bz"]))
-    shown.append(("Vx", "V_x", 0.0))
+    if shown is None:
+        shown = [("n", "n - n0", background["n"])]
+        if "Bz" in background:  # fast pulse: B_z is compressed with n
+            shown.append(("Bz", "B_z - B0", background["Bz"]))
+        shown.append(("Vx", "V_x", 0.0))
     cells = int(data["cells"])
     offset = 0.0
     if reference is not None:
         offset = 0.5 * (int(reference["cells"]) - cells) * dx
-    limits = {name: 1.2 * max(np.abs(data[name][0] - value).max(), 1e-6) for name, _, value in shown}
+    # over the whole run: an alfven pulse starts with V_y = 0
+    limits = {name: 1.2 * max(np.abs(data[name][:nbr] - value).max(), 1e-6) for name, _, value in shown}
 
     def draw(fig, k):
         rows = 2 if reference is not None else 1
