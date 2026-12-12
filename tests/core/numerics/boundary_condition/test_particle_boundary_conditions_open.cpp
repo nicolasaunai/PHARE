@@ -936,12 +936,14 @@ TYPED_TEST(FineFaceOrder2D, everyFaceNodeIsCompleteAtACoarseFineEdgeAndAtANeighb
     // the level ghost particles of the coarse-fine cells beside it (split from level 0, which
     // stops at the face: SAMRAI fills nothing beyond it). At level creation (dt = 0) Moments
     // adds the ghost layer: the face node at y = 8 lacked its outer corner (a quarter) before
+    // the plasma leaves through the face (V_x < 0): its ghost is the fit, the no-stream rule has
+    // its own tests
     using Patch             = typename TestFixture::Patch;
     using Deposit           = Interpolator<2, TestFixture::order>;
     constexpr int w         = Patch::w;
     std::uint32_t const ppc = 2000;
     double const n          = 2.;
-    std::array<double, 3> const V{0.3, 0.1, 0.}, vth{1., 0.8, 0.6};
+    std::array<double, 3> const V{-0.3, 0.1, 0.}, vth{1., 0.8, 0.6};
     auto const state = uniformLevel0State(maxwellianGhost(n, V, vth));
 
     Box<int, 2> const cellsP{{0, 8}, {7, 15}}, cellsQ{{0, 16}, {7, 23}};
@@ -1328,8 +1330,9 @@ TEST_F(FineFaceState2D, aFineRowDenserThanItsCoarseCellKeepsItsOwnDensity)
 TEST_F(FineFaceState2D, theWaveIsTheOneOfTheLevel0CellThatContainsTheFineCell)
 {
     // a = 0.1 in the level-0 cells up to 5 (fine rows up to 11), 0.2 above; cf = 0.5. The ghost
-    // of a fine cell: n_g = (1 + a) n of its own fit, U_x shifted toward the box (lower face) by
-    // cf a
+    // of a fine cell: n_g = (1 + a) n of its own fit; its U_x (0.3, into the box through this
+    // lower face) is cut to t v_x = 0.2 * 0.1 before the wave (no stream in), then cf a toward
+    // the box
     double const cf = 0.5;
     auto const aOf  = [](int const fineRow) { return (fineRow >> 1) <= 5 ? 0.1 : 0.2; };
     auto state      = std::make_shared<OpenFaceState<2>>(
@@ -1350,7 +1353,8 @@ TEST_F(FineFaceState2D, theWaveIsTheOneOfTheLevel0CellThatContainsTheFineCell)
         double const expected = FinePatch::w * (1. + a) * n;
         EXPECT_NEAR(expected, acrossTheFace(P, P.rho, y), relativeTolerance * expected)
             << "node " << y;
-        EXPECT_NEAR(V[0] + cf * a, acrossTheFace(P, P.F[0], y) / acrossTheFace(P, P.rho, y), 0.01)
+        double const cutU = openFaceInwardStreamTolerance * vth[0];
+        EXPECT_NEAR(cutU + cf * a, acrossTheFace(P, P.F[0], y) / acrossTheFace(P, P.rho, y), 0.01)
             << "node " << y;
     }
 }
@@ -1407,6 +1411,25 @@ TEST_F(FineFaceState2D, aFaceCellWithAnEmptyBandTakesTheTableState)
     P.apply(ParticleBoundaryStage::Moments, 0., 0.);
 
     expectGhostLayer(P, [&](int const row) { return row >= 12 and row <= 15 ? 2. * n : n; }, 9, 15);
+}
+
+
+TEST_F(FineFaceState2D, aPopulationTheWaveTakesUnderTheFloorTakesTheTableState)
+{
+    // the own band holds 1.05 openFaceDensityMin: drawable. The wave (a = -0.1) takes it to 0.945
+    // of the floor: the ghost would draw nothing, the table's state is drawn instead
+    double const cf  = 0.5;
+    auto const state = std::make_shared<OpenFaceState<2>>(
+        OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, xNormal);
+    for (int coarseRow = -4; coarseRow <= 12; ++coarseRow)
+        state->set(0, {0, coarseRow},
+                   FaceCellGhost{.a = -0.1, .cf = cf, .populations = {maxwellianGhost(n, V, vth)}});
+    FinePatch P{cells, state, ppc, {}};
+    loadBand(P, [&](int) { return 1.05 * openFaceDensityMin; }, 8, 15);
+
+    P.apply(ParticleBoundaryStage::Moments, 0., 0.);
+
+    expectGhostLayer(P, [&](int) { return n; }, 9, 15);
 }
 
 

@@ -136,7 +136,10 @@ class OpenBoundary(Boundary):
     amplitude a, which pulls the normal stress at the face towards a reference. The particles
     alone carry the wave: the ghost B is a plain mirror (scaling it by 1 + a with B_n != 0 puts
     a current sheet on the face whose Hall field rotates B_t, unstable); the wave's B forms
-    inside, from E. Keys:
+    inside, from E. The outside sends no stream in: where the plasma just inside moves toward the
+    box faster than a fifth of its thermal speed, the entering particles are drawn at that speed,
+    with the same temperature (open_face_ghost_state.hpp, withoutStreamTowardsTheBox, says why).
+    Keys:
 
         stiffness       r >= 0 (default 0): how fast the box is pulled to the reference;
                         0 = no wave, the ghost state is the fit (neutral face)

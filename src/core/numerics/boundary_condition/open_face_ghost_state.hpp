@@ -19,7 +19,9 @@
  * plus one incoming fast wave of amplitude a, the same for every population (PLAN_v4 section 3,
  * IMPL_SPEC_v1 section 1.3). The particles alone carry the wave. B: plain mirror (see
  * FieldBoundaryConditionDivergenceFreeTransverseNeumann); the wave's B forms inside, from
- * E_t = -(Ve x B)_t.
+ * E_t = -(Ve x B)_t. The outside sends no stream in: where the plasma just inside moves toward the
+ * box faster than a fifth of its thermal speed, the entering particles are drawn at that speed,
+ * with the same temperature (withoutStreamTowardsTheBox says why).
  *
  * Convention relied on (daughton_injection.hpp): daughton::Moments holds, per population, the
  * number density n, the bulk velocity U and P, the PRESSURE DIVIDED BY THE MASS (P_ab = sum of
@@ -34,6 +36,10 @@ inline constexpr double openFaceDensityMin = 1e-6;
 //! k, the share of the gap W - w the wave closes: at a free end (W - w = 2 rho cf u_inc) a wave
 //! of amplitude u_inc / cf comes in, the amplitude of the inverted reflection it cancels
 inline constexpr double openFaceWaveGain = 0.5;
+
+//! the share of its normal thermal speed up to which the ghost follows an inward bulk velocity
+//! (withoutStreamTowardsTheBox): twice the noise of the mean velocity of 100 particles
+inline constexpr double openFaceInwardStreamTolerance = 0.2;
 
 
 struct OpenFaceOptions
@@ -414,6 +420,41 @@ namespace open_face_detail
     }
 
 
+    //! sqrt(P_nn / n), the thermal speed along the normal; 0 where there is no plasma
+    inline double normalThermalSpeedOf(daughton::Moments const& state, std::size_t const normal)
+    {
+        bool const hasPlasma = state.n > 0.;
+        if (!hasPlasma)
+            return 0.;
+        double const normalPressure = state.P[daughton::pairIndex(normal, normal)];
+        return std::sqrt(std::max(normalPressure, 0.) / state.n);
+    }
+
+
+    /**
+     * @brief @p state with its inward bulk velocity along the normal limited to
+     * openFaceInwardStreamTolerance times its normal thermal speed; a slower one, an outward one,
+     * P (about U, so the temperature) and the tangential velocity are kept.
+     *
+     * Why no stream: the one thing known of the outside of an open (outflow) face is that it
+     * sends no stream in, particles enter by their thermal motion. A copy of an inward bulk
+     * velocity feeds a stream into the box, as if a reconnection site sat just outside it.
+     * Why a tolerance: a cut at 0 is a one-way valve, the fluctuations of a plasma at rest pass
+     * outward and not inward, and the box leaks (both measured on a Harris sheet).
+     */
+    inline daughton::Moments withoutStreamTowardsTheBox(daughton::Moments state, Side const side,
+                                                        std::size_t const normal)
+    {
+        double const outward = outwardSign(side);
+        double const inwardSpeedLimit
+            = openFaceInwardStreamTolerance * normalThermalSpeedOf(state, normal);
+        bool const streamsTowardsTheBox = outward * state.U[normal] < -inwardSpeedLimit;
+        if (streamsTowardsTheBox)
+            state.U[normal] = -outward * inwardSpeedLimit;
+        return state;
+    }
+
+
     //! the population's state with one wave of amplitude a added: n, P scaled, U shifted toward
     //! the box
     inline daughton::Moments withWave(daughton::Moments state, FaceCellWave const& wave,
@@ -474,42 +515,41 @@ inline FaceCellWave faceCellWave(FaceCellInput const& input, OpenFaceOptions con
 
 
 /**
- * @brief The second step of ghostState: each population's drawableState with @p wave added
- * (n_g = (1 + a) n, U_g = U - outward cf a e_n, P_g = (1 + a) P); empty (n = 0) for a population
- * with no state. @p wave need not be the cell's own: OpenFaceState gives it a smoothed a.
- */
-inline FaceCellGhost ghostStateWith(FaceCellInput const& input, FaceCellWave const& wave)
-{
-    using namespace open_face_detail;
-
-    auto const populations = populationStatesOf(input.populations);
-    FaceCellGhost ghost{.a = wave.a, .cf = wave.cf, .populations = {}};
-    ghost.populations.reserve(populations.size());
-    std::ranges::transform(
-        populations, std::back_inserter(ghost.populations), [&](PopulationState const& population) {
-            return population.drawable
-                       ? withWave(*population.drawable, wave, input.side, input.normal)
-                       : daughton::Moments{};
-        });
-    return ghost;
-}
-
-
-/**
- * @brief One population's ghost state: its drawableState of @p fitted with @p wave added, as
- * ghostStateWith does for every population of a face cell; nothing if the population has no
- * state there. A refined level's particle condition uses it for its own population, with its own
- * fit and the wave of the level-0 table.
+ * @brief One population's ghost state: its drawableState of @p fitted, without a stream toward
+ * the box, with @p wave added (n_g = (1 + a) n, U_g = U - outward cf a e_n, P_g = (1 + a) P);
+ * nothing if the population has no state there. The one construction of a ghost: ghostStateWith
+ * for every population of a face cell, a refined level's particle condition for its own
+ * population (its own fit, the wave of the level-0 table).
  */
 inline std::optional<daughton::Moments> populationGhostWith(daughton::Moments const& fitted,
                                                             FaceCellWave const& wave,
                                                             Side const side,
                                                             std::size_t const normal)
 {
+    using namespace open_face_detail;
     auto const drawable = drawableState(fitted);
     if (!drawable)
         return std::nullopt;
-    return open_face_detail::withWave(*drawable, wave, side, normal);
+    // the wave may still push inward: the pressure response, not clipped
+    return withWave(withoutStreamTowardsTheBox(*drawable, side, normal), wave, side, normal);
+}
+
+
+/**
+ * @brief The second step of ghostState: each population's populationGhostWith; empty (n = 0) for
+ * a population with no state. @p wave need not be the cell's own: OpenFaceState gives it a
+ * smoothed a.
+ */
+inline FaceCellGhost ghostStateWith(FaceCellInput const& input, FaceCellWave const& wave)
+{
+    FaceCellGhost ghost{.a = wave.a, .cf = wave.cf, .populations = {}};
+    ghost.populations.reserve(input.populations.size());
+    std::ranges::transform(
+        input.populations, std::back_inserter(ghost.populations), [&](PopulationFit const& fit) {
+            return populationGhostWith(fit.moments, wave, input.side, input.normal)
+                .value_or(daughton::Moments{});
+        });
+    return ghost;
 }
 
 
@@ -526,6 +566,7 @@ inline std::optional<daughton::Moments> populationGhostWith(daughton::Moments co
  *     a        = k (W - w) / (rho cf^2)                   W: the slow reference, W_target if none
  *     a       *= max(0, 1 - Mn^2),  Mn = max(0, un / cf)   only a fast outflow keeps it out
  *     a        = clamp(a, -a_max, +a_max)
+ *     U_n outward -> max(U_n outward, -t sqrt(P_nn / n))   no stream in; t: tolerance (0.2)
  *     n_g = (1 + a) n ;  U_g = U - outward cf a e_n ;  P_g = (1 + a) P     (P / n unchanged)
  *
  * With W = W_target, k cancels: a = r (P_tot,ref - Bn^2 / 2 - Pi) / (rho cf^2), the box is held
@@ -537,9 +578,10 @@ inline std::optional<daughton::Moments> populationGhostWith(daughton::Moments co
  * W_target over wave_memory, so the box still reaches its reference.
  *
  * The same a for every population. Without a W, r = 0 gives a = 0, whatever the other inputs,
- * and a ghost equal to the fit; with W given, a w that is not finite gives a = 0. Each population
- * enters as its drawableState: a cold or thin one keeps its n and U (only its covariance is
- * regularised); one with no state (too dilute, or a value not finite) injects nothing: its ghost
+ * and a ghost equal to the fit (but for a fast inward U_n, limited); with W given, a w that is not
+ * finite gives a = 0. w and a are computed from the fitted state, inward U_n included. Each
+ * population enters as its drawableState: a cold or thin one keeps its n and U (only its covariance
+ * is regularised); one with no state (too dilute, or a value not finite) injects nothing: its ghost
  * is empty (n = 0), and it does not enter rho, u, Pinn. If no population has a state, or cf^2 is
  * not positive, a = 0.
  *

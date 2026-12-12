@@ -255,7 +255,7 @@ private:
     struct Face
     {
         std::size_t normal; //!< 0, 1, 2: x, y, z
-        bool isLower;       //!< a lower face: the inside is toward larger indices
+        Side side;          //!< Lower: the inside is toward larger indices
         int level;
         Box_t ghostBox;
         Box_t ownCells;
@@ -275,7 +275,13 @@ private:
         //! refined level: the band the patch fits its own face cells from (it touches the face)
         std::optional<OpenFaceBandOnPatch<dimension>> ownBand;
 
-        Side side() const { return isLower ? Side::Lower : Side::Upper; }
+        bool isLower() const { return side == Side::Lower; }
+
+        //! the face cells this patch fits itself (refined level); none on the root level
+        std::optional<Box_t> ownFittedFaceCells() const
+        {
+            return ownBand ? ownBand->heldFaceCells() : std::nullopt;
+        }
 
         //! the own face cell @p ghostCell is in front of; at a physical corner, the end cell
         Point ownFaceCellOf(Point ghostCell) const
@@ -288,21 +294,21 @@ private:
 
         bool isBeyond(Point const& cell) const
         {
-            return isLower ? cell[normal] < ownCells.lower[normal]
-                           : cell[normal] > ownCells.upper[normal];
+            return isLower() ? cell[normal] < ownCells.lower[normal]
+                             : cell[normal] > ownCells.upper[normal];
         }
 
         //! deeper than the patch along the normal: through it
         bool isPastThePatch(Point const& cell) const
         {
-            return isLower ? cell[normal] > ownCells.upper[normal]
-                           : cell[normal] < ownCells.lower[normal];
+            return isLower() ? cell[normal] > ownCells.upper[normal]
+                             : cell[normal] < ownCells.lower[normal];
         }
 
         bool isTouchedBy(Box_t const& patch) const
         {
-            return isLower ? patch.lower[normal] == ownCells.lower[normal]
-                           : patch.upper[normal] == ownCells.upper[normal];
+            return isLower() ? patch.lower[normal] == ownCells.lower[normal]
+                             : patch.upper[normal] == ownCells.upper[normal];
         }
 
         //! the ghost cells beyond the face in front of @p patch's cells
@@ -322,7 +328,7 @@ private:
         bool const isLower = getSide(location) == Side::Lower;
         auto const own     = layout.AMRBox();
         Face face{.normal                  = normal,
-                  .isLower                 = isLower,
+                  .side                    = getSide(location),
                   .level                   = layout.levelNumber(),
                   .ghostBox                = ghostBox,
                   .ownCells                = own,
@@ -341,8 +347,9 @@ private:
             face.neighbourCells = strayBoxes(ghostBox, own);
             return face;
         }
-        // the patch touches the face: its own cells give the face layer, as the domain's would
-        face.ownBand                = OpenFaceBandOnPatch<dimension>{location, own, own};
+        // the patch touches the face: along the normal its face layer is the domain's
+        auto const& ownCellsAsTheDomain = own;
+        face.ownBand = OpenFaceBandOnPatch<dimension>{location, ownCellsAsTheDomain, own};
         auto const neighbours       = inLexicographicOrder_(*sameLevelNeighbours);
         auto const patchesAtTheFace = otherPatchesTouching_(face, neighbours);
         face.overhangCells          = coarseFineOverhang_(face, patchesAtTheFace);
@@ -473,13 +480,13 @@ private:
     {
         int level;
         Box<int, dimension> ghostBox;
-        Particles particles; //!< drawn at StepStart, beyond the face, in front of the own cells
+        Particles particles{}; //!< drawn at StepStart, beyond the face, in front of the own cells
         //! drawn at StepStart in the coarse-fine overhang (refined level): only the entrants that
         //! land in the own cells are this patch's, another patch drew the same particles
-        Particles overhangParticles;
-        Particles entrants;  //!< came into the own cells at Refill
-        Particles strays;    //!< came into a neighbour's cells at Refill
-        OwnBandFit ownBandFit; //!< refined level: taken at StepStart, read by the step's draws
+        Particles overhangParticles{};
+        Particles entrants{};    //!< came into the own cells at Refill
+        Particles strays{};      //!< came into a neighbour's cells at Refill
+        OwnBandFit ownBandFit{}; //!< refined level: taken at StepStart, read by the step's draws
 
         bool isFor(Face const& face) const
         {
@@ -518,14 +525,11 @@ private:
         reservoir.overhangParticles.clear();
         reservoir.entrants.clear();
         reservoir.strays.clear();
-        auto const frontGhost = [&](Point const& ghostCell) {
-            return frontGhost_(face, reservoir.ownBandFit, ghostCell);
-        };
-        auto const tableGhost
-            = [&](Point const& ghostCell) { return tableGhost_(face, ghostCell); };
-        drawReservoirIn_(reservoir.particles, face.frontCells, frontGhost, face, time, dt);
+        drawReservoirIn_(reservoir.particles, face.frontCells,
+                         frontGhostsFrom_(face, reservoir.ownBandFit), face, time, dt);
         for (auto const& cells : face.overhangCells)
-            drawReservoirIn_(reservoir.overhangParticles, cells, tableGhost, face, time, dt);
+            drawReservoirIn_(reservoir.overhangParticles, cells, tableGhostsOf_(face), face, time,
+                             dt);
     }
 
     template<typename GhostOf>
@@ -620,13 +624,9 @@ private:
             drawCell_(ghostLayer_, ghostCell, ghost, face,
                       generator_(ghostCell, time, ghostLayerTag_, face.level));
         };
-        auto const frontGhost
-            = [&](Point const& ghostCell) { return frontGhost_(face, ownBandFit, ghostCell); };
-        auto const tableGhost
-            = [&](Point const& ghostCell) { return tableGhost_(face, ghostCell); };
-        forEachDrawableCell_(face.frontCells, frontGhost, drawGhostLayer);
+        forEachDrawableCell_(face.frontCells, frontGhostsFrom_(face, ownBandFit), drawGhostLayer);
         for (auto const& cells : face.ghostLayerOverhangCells)
-            forEachDrawableCell_(cells, tableGhost, drawGhostLayer);
+            forEachDrawableCell_(cells, tableGhostsOf_(face), drawGhostLayer);
         interpolator_(ghostLayer_, data.density, data.flux, layout);
     }
 
@@ -665,12 +665,36 @@ private:
     daughton::Moments frontGhost_(Face const& face, OwnBandFit const& ownBandFit,
                                   Point const& ghostCell) const
     {
-        auto const ownFit = ownBandFit.find(face.ownFaceCellOf(ghostCell));
-        if (ownFit == ownBandFit.end())
+        auto const* ownFit = ownFitOf_(ownBandFit, face.ownFaceCellOf(ghostCell));
+        if (ownFit == nullptr)
             return tableGhost_(face, ghostCell);
         auto const wave  = state_->waveOfCell(face.level, ghostCell);
-        auto const ghost = populationGhostWith(ownFit->second, wave, face.side(), face.normal);
-        return ghost ? *ghost : tableGhost_(face, ghostCell);
+        auto const ghost = populationGhostWith(*ownFit, wave, face.side, face.normal);
+        // checked after the wave too: a wave with a < 0 can push a population just above the
+        // density floor below it, and then the table's state is drawn, not nothing
+        bool const drawsSomething = ghost and drawableState(*ghost);
+        return drawsSomething ? *ghost : tableGhost_(face, ghostCell);
+    }
+
+    //! the own fit of @p faceCell; null where there is none (the root level has no own fit)
+    static daughton::Moments const* ownFitOf_(OwnBandFit const& ownBandFit, Point const& faceCell)
+    {
+        auto const found = ownBandFit.find(faceCell);
+        return found == ownBandFit.end() ? nullptr : &found->second;
+    }
+
+    //! the ghost states of the front cells (frontGhost_), as a callable of the ghost cell
+    auto frontGhostsFrom_(Face const& face, OwnBandFit const& ownBandFit) const
+    {
+        return [this, &face, &ownBandFit](Point const& ghostCell) {
+            return frontGhost_(face, ownBandFit, ghostCell);
+        };
+    }
+
+    //! the table's ghost states (tableGhost_), as a callable of the ghost cell
+    auto tableGhostsOf_(Face const& face) const
+    {
+        return [this, &face](Point const& ghostCell) { return tableGhost_(face, ghostCell); };
     }
 
     /**
@@ -681,7 +705,7 @@ private:
     OwnBandFit ownBandFitOf_(ParticleArrayT const& domainParticles, Face const& face) const
     {
         OwnBandFit fit;
-        auto const faceCells = face.ownBand ? face.ownBand->heldFaceCells() : std::nullopt;
+        auto const faceCells = face.ownFittedFaceCells();
         if (!faceCells)
             return fit;
         for_each_point(*faceCells, [&](auto const& point) {
@@ -780,7 +804,7 @@ private:
     {
         if (auto* reservoir = findReservoir_(face))
             return *reservoir;
-        return reservoirs_.emplace_back(Reservoir{face.level, face.ghostBox, {}, {}, {}, {}, {}});
+        return reservoirs_.emplace_back(Reservoir{.level = face.level, .ghostBox = face.ghostBox});
     }
 
     //! the step is over for this box: nothing is kept until the next StepStart

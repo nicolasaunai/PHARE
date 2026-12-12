@@ -211,11 +211,12 @@ NO_DISCARD daughton::Sums heldBandMean(ParticleArrayT const& particles,
                                        OpenFaceBandOnPatch<dim> const& band,
                                        std::array<int, dim> const& faceCell)
 {
-    int const layers = band.layersHeld();
+    int const layersHeld = band.layersHeld();
     daughton::Sums total;
-    for (int depth = 0; depth < layers; ++depth)
+    for (int depth = 0; depth < layersHeld; ++depth)
         total += cellSums(particles, band.bandCellAt(faceCell, depth));
-    return (1. / static_cast<double>(layers)) * total;
+    total *= 1. / static_cast<double>(layersHeld);
+    return total;
 }
 
 

@@ -301,19 +301,24 @@ TEST_F(OpenFaceFit2D, electronPressureIsReadAtNode1OverTheCellAndOnlyWhereItWasC
 TEST_F(OpenFaceFit2D, aUniformDriftingPlasmaGivesItsMomentsAtEveryFaceCell)
 {
     // stiffness 0: the ghost state is the fit. Every cell holds ppc particles of weight n / ppc:
-    // the density is exact; U and P are statistical (3 ppc particles per face cell)
+    // the density is exact; U and P are statistical (3 ppc particles per face cell). The drift
+    // along x (0.3) leaves through the upper face and enters through the lower one, faster than
+    // the tolerance t v_x = 0.2 there: the ghost's U_x is cut to it
     for (auto const location : {BoundaryLocation::XLower, BoundaryLocation::XUpper})
     {
         SCOPED_TRACE(location == BoundaryLocation::XLower ? "lower face" : "upper face");
         OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, location};
         fit(state, location);
 
-        int const faceCell = faceCellOf(location);
+        int const faceCell      = faceCellOf(location);
+        bool const driftsInward = location == BoundaryLocation::XLower;
+        double const ghostNormalU
+            = driftsInward ? openFaceInwardStreamTolerance * vth[0] : velocity[0];
         for (int j = 0; j < nY; ++j)
         {
             auto const ghost = state.cellGhost(0, {faceCell, j}, 0);
             EXPECT_NEAR(density, ghost.n, 1e-12 * density) << "row " << j;
-            EXPECT_NEAR(velocity[0], ghost.U[0], 0.05) << "row " << j;
+            EXPECT_NEAR(ghostNormalU, ghost.U[0], 0.05) << "row " << j;
             EXPECT_NEAR(velocity[1], ghost.U[1], 0.05) << "row " << j;
             EXPECT_NEAR(vth[0] * vth[0], ghost.P[daughton::pairIndex(0, 0)] / ghost.n,
                         0.08 * vth[0] * vth[0])
