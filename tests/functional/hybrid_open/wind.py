@@ -463,18 +463,33 @@ def report_profiles(report, data, wind, late, reference, args):
         )
 
 
-def report_flux(report, data, late):
-    flux = (data["n"] * data["Vx"])[late]
-    inflow, _ = mean_and_sigma(flux[:, 0])
-    outflow, _ = mean_and_sigma(flux[:, -1])
-    difference = flux[:, -1] - flux[:, 0]
-    mean = difference.mean()
-    sigma = difference.std() / np.sqrt(effective_samples(difference))
+def report_flux(report, data, late, reference, args):
+    """Particle flux n V_x through the box, out - in, late mean: a measured bias (number, sigma, % of the influx).
+    The box is still filling in the late window: the wind slows as it crosses the grid (see aged_reference) and the
+    box mass rises with the s1 face too (f2: -0.4 % for B_z, -2.9 % for B_y, 4.6 sigma), so out - in alone is not
+    the face's doing. The gate is out - in minus the same-box reference's (--ref-mode direct); without one the bias
+    is stated, not gated (the box mass trend gate still catches a face that loses or gains mass)."""
+    flux = data["n"] * data["Vx"]
+    out_minus_in = flux[:, -1] - flux[:, 0]
+    inflow, outflow = flux[late][:, 0].mean(), flux[late][:, -1].mean()
+    mean, sigma = mean_and_sigma(out_minus_in[late])
     relative = 100 * mean / abs(inflow) if inflow != 0 else np.nan
+    measured = (f"in {inflow:+.4f}, out {outflow:+.4f}, out - in {mean:+.4f} = "
+                f"{mean / sigma if sigma > 0 else np.nan:+.1f} sigma ({relative:+.2f} %)")
     report.say("Particle flux n V_x, late mean")
-    report.gate("flux out = in", bool(abs(mean) <= 3 * sigma),
-                f"in {inflow:+.4f}, out {outflow:+.4f}, out - in {mean:+.4f} = {mean / sigma if sigma > 0 else np.nan:+.1f} sigma"
-                f" ({relative:+.2f} %)")
+    if reference is None or args.ref_mode != "direct":
+        report.say(f"  [bias] flux out - in: {measured}   (measured; no same-box reference to gate it against)")
+        return
+    reference_flux = reference["n"] * reference["Vx"]
+    theirs = reference_flux[:, -1] - reference_flux[:, 0]
+    nbr = min(out_minus_in.size, theirs.size)
+    common_late = late[:nbr]
+    # same seed: the two runs share their noise until the face's influence arrives (as reference_target)
+    difference = out_minus_in[:nbr][common_late] - theirs[:nbr][common_late]
+    excess, excess_sigma = mean_and_sigma(difference)
+    report.gate("flux out - in, minus the reference's", bool(abs(excess) <= 3 * excess_sigma),
+                f"{measured}; reference {theirs[:nbr][common_late].mean():+.4f}; difference {excess:+.4f} = "
+                f"{excess / excess_sigma if excess_sigma > 0 else np.nan:+.1f} sigma")
 
 
 def box_series(data, wind, args):
@@ -645,7 +660,7 @@ def analyse(args, wind, out):
     if reference is not None and args.ref_mode != "direct":
         report_reference_drift(report, reference, data, wind, args, late)
     report_profiles(report, data, wind, late, reference, args)
-    report_flux(report, data, late)
+    report_flux(report, data, late, reference, args)
     report_trends(report, data, wind, args, reference)
     report_face_E(report, data, wind, late, reference, args)
     report_frozen_in(report, data, wind, late)

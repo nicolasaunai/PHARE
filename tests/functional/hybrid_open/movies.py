@@ -279,10 +279,21 @@ def pulse_movie(run_dir, reference_dir, background, title=""):
 # --------------------------------------------------------------------------------------------
 
 
-def map_frame(fig, maps, extent, faces, title, boxes=(), contours=None, side_plot=None):
+def _frame_scale(image):
+    """(vmin, vmax) of one frame: +-99.5th percentile of |image| if it changes sign, else its range."""
+    limit = max(float(np.nanpercentile(np.abs(image), 99.5)), 1e-9)
+    if np.nanmin(image) < 0 < np.nanmax(image):
+        return -limit, limit
+    return float(np.nanmin(image)), float(np.nanmax(image))
+
+
+def map_frame(fig, maps, extent, faces, title, boxes=(), contours=None, side_plot=None, scales=None,
+              contour_levels=None):
     """One frame: one panel per map (name -> 2D array [x, y] on nodes), the domain faces drawn in colour
     (faces: {'xlower': kind, ...}, kind in FACE_COLOURS), optional rectangles (patch boxes, in x, y units),
-    optional contour lines (a flux function, same shape) and optional side plots: fn(ax) or a list of them."""
+    optional contour lines (a flux function, same shape; contour_levels, else 24 levels of this frame), optional
+    side plots: fn(ax) or a list of them. scales: {name: (vmin, vmax)} fixed by the caller (else per frame); a
+    scale that changes sign is drawn red-blue."""
     from matplotlib.patches import Rectangle
 
     side_plots = [] if side_plot is None else (list(side_plot) if isinstance(side_plot, (list, tuple)) else [side_plot])
@@ -292,16 +303,15 @@ def map_frame(fig, maps, extent, faces, title, boxes=(), contours=None, side_plo
     axes = fig.subplots(rows, columns, squeeze=False).ravel()
     x0, x1, y0, y1 = extent
     for panel, (ax, (label, image)) in enumerate(zip(axes, maps.items())):
-        limit = max(np.nanpercentile(np.abs(image), 99.5), 1e-9)
-        symmetric = np.nanmin(image) < 0 < np.nanmax(image)
+        vmin, vmax = (scales or {}).get(label) or _frame_scale(image)
         mesh = ax.imshow(image.T, origin="lower", extent=extent, aspect="auto",
-                         cmap="RdBu_r" if symmetric else "viridis",
-                         vmin=-limit if symmetric else np.nanmin(image), vmax=limit if symmetric else np.nanmax(image))
+                         cmap="RdBu_r" if vmin < 0 < vmax else "viridis", vmin=vmin, vmax=vmax)
         fig.colorbar(mesh, ax=ax)
         if contours is not None and panel == 0:  # the field lines on the first map only
             xs = np.linspace(x0, x1, contours.shape[0])
             ys = np.linspace(y0, y1, contours.shape[1])
-            ax.contour(xs, ys, contours.T, levels=24, colors="k", linewidths=0.4)
+            ax.contour(xs, ys, contours.T, levels=24 if contour_levels is None else contour_levels, colors="k",
+                       linewidths=0.4)
         for location, kind in faces.items():
             colour = FACE_COLOURS.get(kind, "k")
             if location.startswith("x"):

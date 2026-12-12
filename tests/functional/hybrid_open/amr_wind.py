@@ -13,7 +13,7 @@ touching x-upper (pyphare accepts it since A10). Nothing should happen, on eithe
 F1 (needs --ref <the --refine none run of the same face>):
     level 0 of the refined run against the unrefined run, every node (late means, in sigma)
     level 1 against the unrefined run interpolated to the fine nodes, up to the fine face node
-    fine face flux n V_x (level-1 face node) against the coarse influx (level-0 x-lower node)
+    fine and coarse face flux n V_x against the coarse influx: a measured bias, gated against the unrefined run's
     2 dx at the fine face (last 6 fine values) and the fine face node along y (the coarse-fine corners, A6)
 F2 (needs --same <the same run on another number of ranks>): level 0 and level 1 identical, or the last time
     they agree to 1e-9.
@@ -310,15 +310,36 @@ def check_level1(checks, fine, coarse, late, dx):
                     f"{np.max(np.abs(z[:-5])):.1f} | " + " ".join(f"{v:+.1f}" for v in z[-5:]))
 
 
-def check_fluxes(checks, fine, level0, late):
-    fine_out = (fine["n"] * fine["Vx"])[late][:, -1]
+def check_fluxes(checks, fine, level0, late, unrefined):
+    """Particle flux n V_x of the refined run, fine face out and coarse face out against the coarse influx: measured
+    biases (number, sigma, % of the influx). The box is still filling in the late window (dM/dt > 0) in the unrefined
+    run as well: open_r0.5_wm137_none{lf,mb} lose 0.7 % between the faces, where their refined twins lose 1.0 and
+    0.9 %. So the gate is the refined run's bias minus the unrefined run's: what the refinement adds."""
     coarse_in = (level0["n"] * level0["Vx"])[late][:, 0]
-    coarse_out = (level0["n"] * level0["Vx"])[late][:, -1]
-    for label, series in (("fine face out - coarse in", fine_out - coarse_in),
-                          ("coarse face out - coarse in", coarse_out - coarse_in)):
+    biases = {"fine face out - coarse in": (fine["n"] * fine["Vx"])[late][:, -1] - coarse_in,
+              "coarse face out - coarse in": (level0["n"] * level0["Vx"])[late][:, -1] - coarse_in}
+    unrefined_bias = unrefined_sigma = None
+    if unrefined is not None:
+        unrefined_flux = (unrefined["n"] * unrefined["Vx"])[late_window(unrefined, late, level0)]
+        unrefined_bias, unrefined_sigma = late_mean_sigma(unrefined_flux[:, -1] - unrefined_flux[:, 0])
+    for label, series in biases.items():
         mean, sigma = late_mean_sigma(series)
-        checks.gate(label, bool(abs(mean) <= 3 * sigma),
-                    f"{mean:+.4f} = {mean / sigma if sigma > 0 else np.nan:+.1f} sigma ({100 * mean / coarse_in.mean():+.2f} %)")
+        measured = (f"{mean:+.4f} = {mean / sigma if sigma > 0 else np.nan:+.1f} sigma "
+                    f"({100 * mean / coarse_in.mean():+.2f} %)")
+        if unrefined is None:
+            checks.say(f"  [bias] {label}: {measured}   (measured; no unrefined run to gate it against)")
+            continue
+        # independent noise assumed: the refined run shares the seed but not the particle history
+        excess, excess_sigma = mean - unrefined_bias, np.hypot(sigma, unrefined_sigma)
+        checks.gate(f"{label}, minus the unrefined run's", bool(abs(excess) <= 3 * excess_sigma),
+                    f"{measured}; unrefined {unrefined_bias:+.4f} ({100 * unrefined_bias / coarse_in.mean():+.2f} %); "
+                    f"difference {excess:+.4f} = {excess / excess_sigma:+.1f} sigma")
+
+
+def late_window(other, late, mine):
+    """The dumps of `other` in the late window of `mine` (the runs may not end at the same time)."""
+    start = mine["t"][late][0]
+    return other["t"] >= start - 1e-9
 
 
 def check_fine_face(checks, fine, late):
@@ -370,7 +391,7 @@ def analyse(args, wind, out):
         if level1 is not None:
             check_level1(checks, level1, reference, late, args.dx)
     if level1 is not None:
-        check_fluxes(checks, level1, level0, late)
+        check_fluxes(checks, level1, level0, late, reference)
         check_fine_face(checks, level1, late)
     if args.same:
         check_same(checks, data, args.same)

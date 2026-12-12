@@ -10,23 +10,31 @@ Open boundary, driven reconnection: one Harris sheet, inflow driven through the 
           │  ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑        V_y = +V_in, B_x = -B0
           └────────────────────────────────── x     y-lower: same face type
 
-THE FIRST CASE (defaults), and why
+THE DEMO (defaults), and why
     Units: PHARE's (B0 = 1, n0 = 1, so V_A0 = 1, d_i0 = 1, Omega_ci0 = 1).
     Lobes   n_b = 0.25: lobe V_A,b = B0 / sqrt(n_b) = 2, lobe d_i = 2. Lobe beta 0.2:
             n_b (T_i + T_e) = 0.1, so the total pressure is K = 0.1 + B0^2 / 2 = 0.6, uniform at t = 0.
-    Sheet   n = n_b + 1 / cosh^2(y / L), L = 2 (4 cells at dx 0.5), T_i from K (T_e = 0.1 everywhere, isothermal).
+    Sheet   n = n_b + 1 / cosh^2(y / L), L = 1 (2 cells at dx 0.5), T_i from K (T_e = 0.1 everywhere, isothermal).
+            The open face fits its ghost plasma cell by cell, so a thin sheet no longer drains at the face.
+    Seed    psi = p sigma exp(-r^2 / sigma^2), p = 0.2, sigma = 2 = 2 L: psi_0 = 0.4 B0 L, twice the GEM seed of
+            PHARE's harris_2d (dB 0.1, sigma 1 on L = 0.5: 0.2 B0 L). The centre X point wins before the drive piles
+            flux up: run demoB_vin02_nu reconnects at the centre from t ~ 30.
     Drive   V_in = 0.2 = 0.1 V_A,b: E_drive = -V_in B0 = -0.2 on both y faces (sign: E_z = V_y B_x),
-            i.e. 0.1 B0 V_A,b, the usual fast-reconnection rate in lobe units. Ramp 10 (T13).
-    Box     128 x 64 cells, dx 0.5: L_x = 64 = 32 lobe d_i, L_y = 32; dt 0.0025 (dump times must be multiples of
-            it); ppc 50 (lobe cells hold 50 particles of weight n_b / 50); resistivity 0.001 and hyper-resistivity
-            0.005 in PHARE's spatial mode (harris_2d takes 0.002 at dx 0.4: the same grid-scale damping at dx 0.5
-            is 0.005; spatial as harris_3d: ~4 nu in the lobes and where the X point empties, nu in the sheet).
+            i.e. 0.1 B0 V_A,b, the usual fast-reconnection rate in lobe units. Ramp 20, sin^2 (T13, ramp.hpp).
+    Box     96 x 64 cells, dx 0.5: L_x = 48 = 24 lobe d_i, L_y = 32: the exhaust travels 24 to each open face.
+            dt 0.0025 (dump times must be multiples of it); ppc 100 as harris_2d (lobe cells hold 100 particles of
+            weight n_b / 100); resistivity 0.001; hyper-resistivity 0.01 in PHARE's spatial mode (harris_3d: ~4 nu in
+            the lobes and where the X point empties, nu in the sheet). harris_2d's 0.002 at dx 0.4 is 0.005 at dx 0.5,
+            and with 0.005 the demo died at t = 84 when the big plasmoid reached the x-lower face (grid-scale E_z and
+            J_z in the last 3 cells, n ~ 0.1-0.4): 0.01 runs to t = 120.
             No damping layer: one where the sheet crosses the face diffuses the sheet (run 2).
-    Open    stiffness 0, wave_memory 0 (a = 0: the ghost is a copy of the inside). A wave memory vents the driven
-            compression: W lags w by tau dPi/dt, a ~ -0.05 in the sheet for tau = 15, and the sheet drains out of
-            both faces (runs cf, cf_L1 detached at t = 68, 57; with 0 past t = 84).
-    Time    T = 150: the fast wave of the drive reaches the sheet at t ~ 8-10; driven lobe plasma moves
-            16 / 0.2 = 80 to cross the half box. About 4e5 particles, 6e4 steps: ~30 min on 8 ranks (measured, run 3).
+    Open    stiffness 0, wave_memory 0 (a = 0: the ghost is a copy of the inside, with no inward stream from the
+            outside, c9773b804). A wave memory vents the driven compression: W lags w by tau dPi/dt, a ~ -0.05 in the
+            sheet for tau = 15, and the sheet drains out of both faces (runs cf, cf_L1 detached at t = 68, 57).
+    Time    T = 120. About 6.1e5 particles, 4.8e4 steps: 32 min on 8 ranks (measured, run demoB_vin02_nu).
+    Result  (run demoB_vin02_nu) X point at the centre from t ~ 30; rate E_z(X) / E_drive 1.05-1.4, B_up 0.93-1.05,
+            outflow 1.1-2.2 at both open faces; a big plasmoid (n 2.4) leaves THROUGH the x-lower face at t ~ 88, a
+            small one through x-upper, and the X point keeps reconnecting to t = 120.
 
 WHAT WE EXPECT (code units)
     rate      in a steady state curl E = 0 in 2D, so E_z is the same everywhere: E_z at the X point -> E_drive
@@ -35,7 +43,7 @@ WHAT WE EXPECT (code units)
               flux piles up upstream (B_up > B0) until it can: watch B_up.
     outflow   ~ V_A,up = B_up / sqrt(n_up) ~ 2 (0.7 to 1 times it in hybrid runs), NOT imposed: it is what the
               open x face lets out. At the face, V_x(exhaust) B_y(exhaust) = 0.2 in a steady state.
-    mass      influx through the two y faces = 2 n_b V_in L_x = 6.4 per unit time; the x faces must let as
+    mass      influx through the two y faces = 2 n_b V_in L_x = 4.8 per unit time once ramped; the x faces must let as
               much out once steady, and d(mass)/dt + outflux - influx = 0 at every time (the faces count).
     inward particles at the open faces: in the lobes the plasma barely moves along x (u_x ~ 0, v_th,i ~ 0.55):
               half the particles there come IN through the open face; in the exhaust core u_x > v_th, almost none.
@@ -54,19 +62,27 @@ DIAGNOSTICS (report.txt and timeseries.npz)
 
 Needs T13 (ramp_time on the prescribed face) for --ramp > 0; --ramp 0 runs without it (E_z steps at t = 0).
 
-Usage (8 patches of 32 x 32 at the defaults: one per rank on 8 ranks):
-    mpirun --bind-to none -n 8 python3 harris_open.py --tag _cf                  # unrefined, a = 0, ~30 min
-    mpirun --bind-to none -n 8 python3 harris_open.py --refine sheet --tag _cf --compare <unrefined run dir>
-    mpirun --bind-to none -n 8 python3 harris_open.py --refine tagging --tag _cf --compare <unrefined run dir>
-    mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 --tag _big   # ~45 min
+OUTPUT (in the run directory)
+    report.txt        the tables below
+    timeseries.npz    the numbers of every dump;  maps.npz: J_z, n, V_x, E_z, flux function A, level-1 boxes per dump
+    timeseries.png    rate / E_drive, rate in upstream units, B_up, outflow at each x face / V_A,up, mass against
+                      the drive's influx
+    harris.mp4        (frames in harris_frames/) J_z with field lines, n, V_x, colour scales fixed over the run, and
+                      the gross inward and outward particle fluxes along each open face with the v_th > u_out band
+    harris_zoom.mp4   (frames in harris_zoom_frames/) the same on --zoom T0 T1 X0 X1 (default: the plasmoid leaving
+                      through x-lower, t 75-100, x < 20)
+
+Usage (8 patches of 24 x 32 at the defaults: one per rank on 8 ranks):
+    mpirun --bind-to none -n 8 python3 harris_open.py                 # the demo, 32 min: build/runs/harris/vin0.2_r0_nb0.25_c96x64
+    mpirun --bind-to none -n 8 python3 harris_open.py --refine sheet --tag _amr --compare <unrefined run dir>
+    mpirun --bind-to none -n 8 python3 harris_open.py --refine tagging --tag _amr --compare <unrefined run dir>
+    mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 --tag _big
     mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 \\
-        --refine box --refine-box 160 191 36 59 --tag _big                        # level 1 on the x-upper face
-    # the demo: the centre X point wins early (GEM-normalised seed psi = 0.2 / 0.4 B0 L, slower drive), ~36 min each
-    mpirun --bind-to none -n 8 python3 harris_open.py --sheet 1 --perturbation 0.1 --perturbation-width 2 --cells 96 64 \\
-        --largest-patch 24 32 --vin 0.1 --ramp 20 --ppc 100 --final-time 120 --tag _demoA
-    mpirun --bind-to none -n 8 python3 harris_open.py --sheet 1 --perturbation 0.2 --perturbation-width 2 --cells 96 64 \\
-        --largest-patch 24 32 --vin 0.1 --ramp 20 --ppc 100 --final-time 120 --tag _demoB
-    python3 harris_open.py --analyse-only [same options]
+        --refine box --refine-box 160 191 36 59 --tag _big                       # level 1 on the x-upper face
+    # the first case (the causal chain of openbc_discussion/ARTIFACT_OUTLINE.md): thick sheet, GEM-size seed
+    mpirun --bind-to none -n 8 python3 harris_open.py --sheet 2 --perturbation 0.1 --perturbation-width 1 \\
+        --cells 128 64 --largest-patch 32 --ramp 10 --ppc 50 --nu 0.005 --final-time 150 --tag _first
+    python3 harris_open.py --analyse-only [same options]                # report, figure and movies from the dumps
 """
 
 import argparse
@@ -90,7 +106,7 @@ PEAK_DENSITY = 1.0  # sheet density above the lobes
 def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--vin", type=float, default=0.2, help="driven inflow speed (code units)")
-    parser.add_argument("--ramp", type=float, default=10.0, help="ramp time of the drive (T13); 0 = a step")
+    parser.add_argument("--ramp", type=float, default=20.0, help="ramp time of the drive (T13); 0 = a step")
     parser.add_argument("--stiffness", type=float, default=0.0,
                         help="r of the open x faces; 0 (default): no anchor, the face follows the slow evolution of "
                              "the driven sheet (a fixed total_pressure is wrong once the drive raises B_up)")
@@ -101,16 +117,16 @@ def parse():
                         help="nu_max of 10-cell damping layers at the x faces (default none: see layer_line)")
     parser.add_argument("--background", type=float, default=0.25, help="lobe density n_b")
     parser.add_argument("--lobe-beta", type=float, default=0.2)
-    parser.add_argument("--sheet", type=float, default=2.0,
-                        help="half thickness L of the sheet (default 2: 4 cells at dx 0.5, see resolution_line)")
-    parser.add_argument("--perturbation", type=float, default=0.1)
-    parser.add_argument("--perturbation-width", type=float, default=1.0,
+    parser.add_argument("--sheet", type=float, default=1.0,
+                        help="half thickness L of the sheet (default 1: 2 cells at dx 0.5, see resolution_line)")
+    parser.add_argument("--perturbation", type=float, default=0.2)
+    parser.add_argument("--perturbation-width", type=float, default=2.0,
                         help="width sigma of the X-point seed: psi = p sigma exp(-r^2 / sigma^2), so B_seed ~ p and the "
                              "seed flux is p sigma (GEM / PHARE harris_2d: p 0.1, sigma 1 on L = 0.5, i.e. psi = 0.2 B0 L)")
     parser.add_argument("--te", type=float, default=0.1)
-    parser.add_argument("--cells", type=int, nargs=2, default=(128, 64))
-    parser.add_argument("--largest-patch", type=int, nargs="+", default=[32],
-                        help="largest patch, in cells per direction: 32 cuts 128 x 64 into 8 equal patches, one per rank "
+    parser.add_argument("--cells", type=int, nargs=2, default=(96, 64))
+    parser.add_argument("--largest-patch", type=int, nargs="+", default=[24, 32],
+                        help="largest patch, in cells per direction: 24 32 cuts 96 x 64 into 8 equal patches, one per rank "
                              "on 8 ranks (one particle count per cell, weights carry n: the patches cost the same); "
                              "two values: along x and y")
     parser.add_argument("--refine", default="none", choices=("none", "sheet", "box", "tagging"),
@@ -118,7 +134,7 @@ def parse():
                              "open faces), |y - y_c| < --refine-half-width; box = --refine-box; tagging = PHARE's "
                              "tagging (2 levels, threshold 0.5 as harris_3d)")
     parser.add_argument("--refine-half-width", type=int, default=8,
-                        help="--refine sheet: half width of the box in coarse cells (8 = 4 = 2 L at the defaults)")
+                        help="--refine sheet: half width of the box in coarse cells (8 = 4 = 4 L at the defaults)")
     parser.add_argument("--refine-box", type=int, nargs=4, default=None, metavar=("X0", "X1", "Y0", "Y1"),
                         help="--refine box: a static level-1 box, coarse cells [X0, X1] x [Y0, Y1] (X1 = cells_x - 1: it "
                              "touches the x-upper open face)")
@@ -127,19 +143,24 @@ def parse():
                              "and the face table with it")
     parser.add_argument("--dx", type=float, default=0.5)
     parser.add_argument("--dt", type=float, default=0.0025, help="dump times must be multiples of it")
-    parser.add_argument("--nu", type=float, default=0.005,
+    parser.add_argument("--nu", type=float, default=0.01,
                         help="hyper-resistivity: PHARE's harris_2d takes 0.002 at dx 0.4 (tests/functional/harris/"
-                             "harris_2d.py:35); the same damping of the grid scale at dx 0.5 is 0.002 (0.5 / 0.4)^4 = 0.005")
+                             "harris_2d.py:35), the same damping of the grid scale at dx 0.5 is 0.002 (0.5 / 0.4)^4 = 0.005; "
+                             "the demo needs twice that (with 0.005 run demoB_vin02 died at t = 84, grid-scale E_z and J_z "
+                             "in the last 3 cells when the plasmoid reached the x-lower face)")
     parser.add_argument("--hyper-mode", default="spatial", choices=("constant", "spatial"),
                         help="spatial (as harris_3d.py:35): nu (|B| / (n + 0.1) + 1) / 4^level, i.e. ~4 nu in the lobes "
                              "and where the X point empties, nu in the dense sheet")
     parser.add_argument("--eta", type=float, default=0.001, help="resistivity")
-    parser.add_argument("--ppc", type=int, default=50)
+    parser.add_argument("--ppc", type=int, default=100)
     parser.add_argument("--seed", type=int, default=12334)
-    parser.add_argument("--final-time", type=float, default=150.0)
+    parser.add_argument("--final-time", type=float, default=120.0)
     parser.add_argument("--dump-dt", type=float, default=1.0)
     parser.add_argument("--analyse-only", action="store_true")
-    parser.add_argument("--no-movie", action="store_true", help="skip harris.mp4")
+    parser.add_argument("--no-movie", action="store_true", help="skip harris.mp4 and harris_zoom.mp4")
+    parser.add_argument("--zoom", type=float, nargs=4, default=(75.0, 100.0, 0.0, 20.0), metavar=("T0", "T1", "X0", "X1"),
+                        help="harris_zoom.mp4: dumps T0 <= t <= T1, x in [X0, X1], y within (X1 - X0) / 4 of the sheet "
+                             "(default: the big plasmoid of the demo leaving through x-lower, t ~ 88)")
     parser.add_argument("--out", default=None)
     parser.add_argument("--tag", default="")
     args = parser.parse_args()
@@ -509,7 +530,7 @@ def reconnection_lines(series, args, sheet):
     the share of the face where v_th > u_out (there the open side must inject)."""
     t = series["t"]
     rate = np.abs(series["Ez_X"])
-    reconnected = np.concatenate([[0.0], np.cumsum(0.5 * (rate[1:] + rate[:-1]) * np.diff(t))])
+    reconnected = running_integral(rate, t)
     up_rate = rate / np.maximum(series["B_up"] * series["VA_up"], 1e-12)
     lines = ["", "Reconnection and injection per dump: Phi_rec = int |E_z(X)| dt (the reconnected flux); Phi_mid = "
              "signed B_y flux across the mid-plane from the X point (reconnected flux in the box + field lines bent at "
@@ -562,12 +583,10 @@ def face_lines(series, args, sheet):
 
 
 def resolution_line(args):
-    """Cells per sheet half-thickness. The open face no longer smooths its fitted state along the face (it
-    took (dy / L)^2 / 2 off the sheet peak at every exchange: 12.5 % at L = 2 cells, run 3); a thin sheet still
-    wants >= 4 cells for its own physics."""
-    cells_per_sheet = args.sheet / args.dx
-    return (f"sheet half-thickness L = {args.sheet:g} = {cells_per_sheet:g} cells"
-            + ("" if cells_per_sheet >= 4 else " (under 4 cells: the sheet is under-resolved)"))
+    """Cells per sheet half-thickness, next to PHARE's own Harris test. The open face no longer smooths its fitted
+    state along the face (it took (dy / L)^2 / 2 off the sheet peak at every exchange: 12.5 % at L = 2 cells, run 3)."""
+    return (f"sheet half-thickness L = {args.sheet:g} = {args.sheet / args.dx:g} cells (PHARE's harris_2d: L 0.5 at "
+            "dx 0.4, 1.25 cells)")
 
 
 def free_end_lines(series, args):
@@ -624,8 +643,7 @@ def comparison_lines(series, args, sheet):
         return data[f"face_n_{name}"][k][in_sheet].mean() / max(data[f"face_n_inside_{name}"][k][in_sheet].mean(), 1e-12)
 
     def reconnected(data):
-        r = np.abs(data["Ez_X"])
-        return np.concatenate([[0.0], np.cumsum(0.5 * (r[1:] + r[:-1]) * np.diff(data["t"]))])
+        return running_integral(np.abs(data["Ez_X"]), data["t"])
 
     phi_mine, phi_theirs = reconnected(series), reconnected(other)
     lines = ["", f"Against the unrefined run {Path(args.compare).name} (refined | unrefined): rate E_z(X)/E_drive, B_up, "
@@ -706,65 +724,179 @@ def analyse(args, sheet, out):
     text = "\n".join(lines)
     print("\n" + text)
     (out / "report.txt").write_text(text + "\n")
+    timeseries_figure(args, sheet, out, series)
     if not args.no_movie and (out / "maps.npz").exists():
-        movie(args, sheet, out, series)
+        movie(args, out, series)
 
 
-def movie(args, sheet, out, series):
-    """harris.mp4: J_z with field lines, n, V_x, E_z (faces: orange = open, blue = driven), and the rate."""
+FIELD_LINES = 24  # field lines across the box at t = 0; their flux spacing is kept for the whole movie
+MOVIE_FPS = 8
+ZOOM_FPS = 4  # one dump per unit time: the zoom has ~25 frames
+JZ_LABEL = "J_z, field lines (equal flux between two, one through the X point)"
+FACE_TITLES = {"xlower": "x-lower face (outside on the left)", "xupper": "x-upper face (outside on the right)"}
+
+
+def running_integral(values, t):
+    """int_0^t values dt (trapezoid), at every dump."""
+    return np.concatenate([[0.0], np.cumsum(0.5 * (values[1:] + values[:-1]) * np.diff(t))])
+
+
+def ramp_factor(t, duration):
+    """The drive's rise, as ramp.hpp:28-37: sin^2(pi t / 2 duration) up to duration, then 1."""
+    if duration <= 0:
+        return np.ones_like(t)
+    return np.sin(0.5 * np.pi * np.clip(t / duration, 0.0, 1.0)) ** 2
+
+
+def run_scales(maps):
+    """One colour scale per map for the whole run (a growing structure shows as growing): +-99.9th percentile
+    of |J_z| and |V_x|, 0 to the 99.9th percentile of n."""
+    def symmetric(values):
+        limit = float(np.nanpercentile(np.abs(values), 99.9))
+        return -limit, limit
+
+    return {JZ_LABEL: symmetric(maps["Jz"]), "n": (0.0, float(np.nanpercentile(maps["n"], 99.9))),
+            "V_x": symmetric(maps["Vx"])}
+
+
+def face_fluxes(series):
+    """{x face: (inward, outward, hot)} per dump and face node: the gross particle fluxes of particle_split and
+    hot = v_th > u_out, where the open side must inject."""
+    fluxes = {}
+    for name in ("xlower", "xupper"):
+        u_out = series[f"face_uout_{name}"]
+        inward, outward, vt = particle_split(series[f"face_n_{name}"], u_out, series[f"face_Pxx_{name}"])
+        fluxes[name] = (inward, outward, vt > u_out)
+    return fluxes
+
+
+def field_line_levels(A, A_at_x_point, spacing):
+    """Contour levels of the flux function A every `spacing`, one of them through the X point."""
+    first = A_at_x_point - spacing * np.ceil((A_at_x_point - A.min()) / spacing)
+    return np.arange(first, A.max() + 0.5 * spacing, spacing)
+
+
+def face_flux_plot(fluxes, y, faces, k, top, y_range):
+    """Side panel: along each open face in `faces` (y vertical, as in the maps), the gross outward and inward
+    particle fluxes at dump k, shaded where v_th > u_out."""
+    def plot(ax):
+        fig = ax.figure
+        grid = ax.get_subplotspec().subgridspec(1, len(faces), wspace=0.08)
+        ax.remove()
+        for column, name in enumerate(faces):
+            inward, outward, hot = (values[k] for values in fluxes[name])
+            sub = fig.add_subplot(grid[column])
+            sub.fill_betweenx(y, 0, top, where=hot, color="tab:blue", alpha=0.12, step="mid",
+                              label="v_th > u_out (the open side injects)")
+            sub.plot(outward, y, color="tab:red", lw=1.2, label="outward")
+            sub.plot(inward, y, color="tab:blue", lw=1.2, label="inward")
+            sub.set_xlim((top, 0.0) if name == "xlower" else (0.0, top))
+            sub.set_ylim(*y_range)
+            sub.set_title(FACE_TITLES[name], fontsize=9)
+            sub.set_xlabel("particles per unit time and length", fontsize=8)
+            if column > 0:
+                sub.set_yticklabels([])
+        fig.axes[-len(faces)].legend(fontsize=7, loc="lower left" if faces[0] == "xlower" else "lower right")
+    return plot
+
+
+def render_movie(args, out, series, maps, dumps, x_nodes, y_nodes, name, fps):
+    """name.mp4 (frames in name_frames/) of `dumps` on the node window x_nodes x y_nodes: J_z with field lines,
+    n, V_x on the colour scales of the whole run, and the particle fluxes through the open faces in the window."""
     from movies import assemble, map_frame, render_frames
 
+    nx, ny = args.cells
+    x, y = x_nodes * args.dx, y_nodes * args.dx
+    extent = (x[0], x[-1], y[0], y[-1])
+    open_faces = [face for face, node in (("xlower", 0), ("xupper", nx)) if node in x_nodes]
+    drawn_faces = {face: "open" for face in open_faces}
+    drawn_faces |= {face: "driven" for face, node in (("ylower", 0), ("yupper", ny)) if node in y_nodes}
+    scales = run_scales(maps)
+    fluxes = face_fluxes(series)
+    top = 1.05 * max(float(np.nanpercentile(values, 99.9)) for face in fluxes.values() for values in face[:2])
+    spacing = float(np.ptp(maps["A"][0])) / FIELD_LINES
+    window = np.ix_(x_nodes, y_nodes)
+    y_all = np.arange(ny + 1) * args.dx
+
+    def draw(fig, frame):
+        k = dumps[frame]
+        A = maps["A"][k]
+        A_at_x_point = A[int(round(series["x_point"][k] / args.dx)), ny // 2]
+        boxes = [tuple(b) for b in maps["boxes"][k] if np.all(np.isfinite(b))] if "boxes" in maps else []
+        map_frame(fig, {JZ_LABEL: maps["Jz"][k][window], "n": maps["n"][k][window], "V_x": maps["Vx"][k][window]},
+                  extent, drawn_faces, f"{out.name}   t = {maps['t'][k]:.1f}   (orange: open faces, blue: driven faces)",
+                  boxes=boxes, contours=A[window], contour_levels=field_line_levels(A[window], A_at_x_point, spacing),
+                  scales=scales,
+                  side_plot=face_flux_plot(fluxes, y_all, open_faces, k, top, extent[2:]) if open_faces else None)
+
+    frames = render_frames(out / f"{name}_frames", len(dumps), draw, figsize=(14, 9.5))
+    assemble(frames, out / f"{name}.mp4", fps=fps)
+
+
+def movie(args, out, series):
+    """harris.mp4 on the whole box and every dump; harris_zoom.mp4 on the --zoom window."""
+    if "face_Pxx_xupper" not in series:
+        raise ValueError("timeseries.npz has no face numbers: run --analyse-only once more without the cache")
     maps = dict(np.load(out / "maps.npz"))
     t = maps["t"]
-    extent = (0.0, args.cells[0] * args.dx, 0.0, args.cells[1] * args.dx)
-    faces = {"xlower": "open", "xupper": "open", "ylower": "driven", "yupper": "driven"}
-    rate = series["Ez_X"] / sheet.drive
+    nx, ny = args.cells
+    every_x, every_y = np.arange(nx + 1), np.arange(ny + 1)
+    render_movie(args, out, series, maps, np.arange(t.size), every_x, every_y, "harris", MOVIE_FPS)
+    t0, t1, x0, x1 = args.zoom
+    dumps = np.flatnonzero((t >= t0) & (t <= t1))
+    x_nodes = every_x[(every_x * args.dx >= x0) & (every_x * args.dx <= x1)]
+    y_nodes = every_y[np.abs(every_y * args.dx - 0.5 * ny * args.dx) <= 0.25 * (x1 - x0)]
+    if dumps.size and x_nodes.size > 1:
+        render_movie(args, out, series, maps, dumps, x_nodes, y_nodes, "harris_zoom", ZOOM_FPS)
+
+
+def timeseries_figure(args, sheet, out, series):
+    """timeseries.png: the rate against the drive and in upstream units, B_up, the outflow at each x face over
+    V_A,up, and the box mass against what the drive brings in."""
+    from movies import _pyplot
+
+    plt = _pyplot()
+    t = series["t"]
+    drive = ramp_factor(t, args.ramp)
     up_rate = np.abs(series["Ez_X"]) / np.maximum(series["B_up"] * series["VA_up"], 1e-12)
-    y = np.arange(args.cells[1] + 1) * args.dx
-    has_face_numbers = "face_Pxx_xupper" in series
-    if not has_face_numbers:
-        raise ValueError("timeseries.npz has no face numbers: run --analyse-only once more without the cache")
+    expected_influx = 2 * args.background * args.vin * sheet.length[0] * drive
+    measured_influx = -(series["mass_out_ylower"] + series["mass_out_yupper"])
+    outflux = series["mass_out_xlower"] + series["mass_out_xupper"]
 
-    def draw(fig, k):
-        def rate_plot(ax):
-            ax.plot(t, rate, color="0.7", lw=1)
-            ax.plot(t[: k + 1], rate[: k + 1], color="tab:red", lw=1.5, label="E_z(X) / E_drive")
-            for name, colour in (("xlower", "tab:orange"), ("xupper", "tab:orange")):
-                ax.plot(t[: k + 1], series[f"Ez_mean_{name}"][: k + 1] / sheet.drive, color=colour, lw=0.8)
-            ax.plot(t[: k + 1], up_rate[: k + 1] * 10, color="tab:green", lw=1, label="10 E_z(X) / (B_up V_A,up)")
-            ax.axhline(1.0, color="k", ls=":", lw=0.8)
-            ax.set_xlabel("t")
-            ax.set_ylabel("/ E_drive")
-            ax.set_ylim(-0.2, 1.6)
-            ax.legend(fontsize=7, loc="upper left")
-            ax.set_title("rate at the X point (red), in upstream units x 10 (green), mean E_z on the open faces "
-                         "(orange)", fontsize=8)
-
-        def injection_plot(ax):
-            n, u_out, Pxx = (series[f"face_{key}_xupper"][k] for key in ("n", "uout", "Pxx"))
-            inward, outward, vt = particle_split(n, u_out, Pxx)
-            ax.plot(y, outward, color="tab:red", lw=1.2, label="outward")
-            ax.plot(y, inward, color="tab:blue", lw=1.2, label="inward (injected by the open side)")
-            top = 1.05 * max(np.nanmax(outward), np.nanmax(inward), 1e-6)
-            ax.fill_between(y, 0, top, where=vt > u_out, color="tab:blue", alpha=0.08, step="mid",
-                            label="v_th > u_out")
-            ax.fill_between(y, 0, top, where=series["face_exhaust_xupper"][k].astype(bool), color="tab:red",
-                            alpha=0.08, step="mid", label="exhaust (|B_x| < B0/2)")
-            ax.set_ylim(0, top)
-            ax.set_xlabel("y along the x-upper face")
-            ax.set_ylabel("particle flux")
-            ax.legend(fontsize=7, loc="upper left")
-            ax.set_title("gross particle fluxes through the x-upper face (Maxwellian split of n, u_x, P_xx)",
-                         fontsize=8)
-
-        map_frame(fig, {"J_z (lines: field lines)": maps["Jz"][k], "n": maps["n"][k], "V_x": maps["Vx"][k],
-                        "E_z": maps["Ez"][k]}, extent, faces,
-                  f"{out.name}   t = {t[k]:.1f}   (orange: open faces, blue: driven faces)",
-                  boxes=[tuple(b) for b in maps["boxes"][k] if np.all(np.isfinite(b))] if "boxes" in maps else [],
-                  contours=maps["A"][k], side_plot=[rate_plot, injection_plot])
-
-    frames = render_frames(out / "frames", t.size, draw, figsize=(13, 12))
-    assemble(frames, out / "harris.mp4")
+    fig, axes = plt.subplots(5, 1, figsize=(9, 13), sharex=True, constrained_layout=True)
+    axes[0].plot(t, series["Ez_X"] / sheet.drive, color="tab:red", label="E_z(X point) / E_drive")
+    for name, style in (("xlower", "-"), ("xupper", "--")):
+        axes[0].plot(t, series[f"Ez_mean_{name}"] / sheet.drive, color="tab:orange", ls=style, lw=0.9,
+                     label=f"mean E_z on the x-{name[1:]} face / E_drive")
+    axes[0].plot(t, drive, color="0.5", ls=":", label="the drive (ramp)")
+    axes[0].set_ylabel("/ E_drive")
+    axes[0].set_title(f"{out.name}: reconnection rate against the drive (1: the X point keeps up)", fontsize=10)
+    axes[1].plot(t, up_rate, color="tab:green", label="E_z(X) / (B_up V_A,up)")
+    axes[1].axhline(0.1, color="k", ls=":", lw=0.8)
+    axes[1].set_ylabel("rate, upstream units")
+    axes[1].set_ylim(0, max(0.4, float(np.nanpercentile(up_rate, 99))))
+    axes[2].plot(t, series["B_up"], color="tab:blue", label="B_x, 2 lobe d_i above the X point")
+    axes[2].axhline(B0, color="k", ls=":", lw=0.8)
+    axes[2].set_ylabel("B_up / B0")
+    for name, style in (("xlower", "-"), ("xupper", "--")):
+        axes[3].plot(t, series[f"outflow_{name}"] / np.maximum(series["VA_up"], 1e-12), color="tab:purple", ls=style,
+                     label=f"outward V_x on the mid-plane at the x-{name[1:]} face / V_A,up")
+    axes[3].axhline(1.0, color="k", ls=":", lw=0.8)
+    axes[3].set_ylabel("outflow / V_A,up")
+    axes[4].plot(t, series["mass"] - series["mass"][0], color="k", lw=1.6, label="box mass - mass at t = 0")
+    axes[4].plot(t, running_integral(expected_influx, t), color="tab:blue", ls="--",
+                 label=f"what the drive brings in: 2 n_b V_in L_x = {expected_influx[-1]:.2f} per unit time, ramped")
+    axes[4].plot(t, running_integral(measured_influx, t), color="tab:blue", lw=0.9, label="in through the y faces (measured)")
+    axes[4].plot(t, running_integral(outflux, t), color="tab:orange", lw=0.9, label="out through the open x faces")
+    axes[4].plot(t, running_integral(measured_influx - outflux, t), color="tab:red", ls=":",
+                 label="in - out (on the black line if the faces account for every particle)")
+    axes[4].set_ylabel("mass")
+    axes[4].set_xlabel("t")
+    for ax in axes:
+        ax.legend(fontsize=8, loc="upper left")
+    fig.savefig(out / "timeseries.png", dpi=110)
+    plt.close(fig)
+    print(f"[harris] {out / 'timeseries.png'}")
 
 
 def main():

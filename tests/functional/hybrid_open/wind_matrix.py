@@ -228,7 +228,7 @@ def execute(run, args):
 
 GATE_COLUMNS = (  # (column, gate names starting with)
     ("profiles", ("n  profile", "Vx profile", "Vy profile", "By profile", "Bz profile", "Ey profile", "Ez profile")),
-    ("flux", ("flux out = in",)),
+    ("flux", ("flux out",)),  # "flux out - in, minus the reference's" (before: "flux out = in")
     ("trends", ("box mass", "box flux")),
     ("E_t face", ("Ey x-upper", "Ez x-upper")),
     ("B_t/n", ("By / n", "Bz / n")),
