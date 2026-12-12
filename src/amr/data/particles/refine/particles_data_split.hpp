@@ -3,6 +3,7 @@
 
 
 #include "core/def.hpp"
+#include "core/data/grid/gridlayoutdefs.hpp"
 #include "phare_mpi.hpp" // IWYU pragma: keep
 
 #include "amr/amr_constants.hpp"
@@ -68,15 +69,15 @@ namespace amr
     struct PhysicalFace
     {
         std::size_t direction;
-        bool lower;   //!< the lower face of the direction, else the upper one
-        int faceNode; //!< fine index of the face node (= of the first cell above the face)
+        core::Side side; //!< the lower or the upper face of the direction
+        int faceNode;    //!< fine index of the face node (= of the first cell above the face)
 
         template<typename Particle>
         void bringBack(Particle& child) const
         {
             auto& cell         = child.iCell[direction];
             auto& delta        = child.delta[direction];
-            bool const outside = lower ? cell < faceNode : cell >= faceNode;
+            bool const outside = side == core::Side::Lower ? cell < faceNode : cell >= faceNode;
             if (!outside)
                 return;
             // x' = 2 faceNode - x, with x = cell + delta and delta in [0, 1)
@@ -195,9 +196,13 @@ namespace amr
             for (auto direction = 0u; direction < dim; ++direction)
             {
                 if (geometry.getTouchesRegularBoundary(direction, lowerSide))
-                    faces.push_back({direction, true, box.lower(direction)});
+                    faces.push_back({.direction = direction,
+                                     .side      = core::Side::Lower,
+                                     .faceNode  = box.lower(direction)});
                 if (geometry.getTouchesRegularBoundary(direction, upperSide))
-                    faces.push_back({direction, false, box.upper(direction) + 1});
+                    faces.push_back({.direction = direction,
+                                     .side      = core::Side::Upper,
+                                     .faceNode  = box.upper(direction) + 1});
             }
             return faces;
         }

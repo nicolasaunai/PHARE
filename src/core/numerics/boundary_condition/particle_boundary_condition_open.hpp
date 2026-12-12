@@ -4,7 +4,6 @@
 #include "core/boundary/boundary_defs.hpp"
 #include "core/data/ions/particle_initializers/maxwellian_particle_initializer.hpp"
 #include "core/numerics/boundary_condition/ballistic_advance.hpp"
-#include "core/numerics/boundary_condition/daughton_face_sums.hpp"
 #include "core/numerics/boundary_condition/daughton_injection.hpp"
 #include "core/numerics/boundary_condition/open_face_ghost_state.hpp"
 #include "core/numerics/boundary_condition/open_face_state.hpp"
@@ -51,8 +50,8 @@ namespace PHARE::core
  *                       particles (and are kept), entrants in a neighbour's cells are kept as
  *                       strays, the rest is dropped
  *     Moments           deposit the entrants and the strays (the updater deposited the domain
- *                       before they came in), the strays into the 10 sum fields too, then the
- *                       ghost layer. At level creation (dt = 0): the ghost layer only
+ *                       before they came in), then the ghost layer. At level creation (dt = 0):
+ *                       the ghost layer only
  *     Leavers           hand the strays to the neighbour (patchGhostParticles: the particle
  *                       exchange gives them to its domain), then forget the step
  *
@@ -152,8 +151,6 @@ public:
     //! them; with one, the updater never sees the reservoir and the condition deposits them
     bool handsStraysOver() const override { return !hasGhostState_(); }
 
-    //! the fit of the ghost state reads the border-summed sums of the nodes inside the face
-    bool usesFaceSums() const override { return hasGhostState_(); }
     bool usesLevelGhostStock() const override { return !hasGhostState_(); }
 
     //! true once the depth warning was given (see the class documentation)
@@ -553,16 +550,11 @@ private:
     }
 
 
-    /** @brief The updater deposited the domain before the entrants came in, and never sees the
-     * strays. The entrants are in the domain when the sum fields are filled (just before this
-     * stage): only the strays are added to them. */
+    //! the updater deposited the domain before the entrants came in, and never sees the strays
     void depositEntrants_(Reservoir& reservoir, data_type& data, GridLayoutT const& layout)
     {
         interpolator_(reservoir.entrants, data.density, data.flux, layout);
         interpolator_(reservoir.strays, data.density, data.flux, layout);
-        if (data.sums[0])
-            daughton::depositSums(reservoir.strays, data.sums, layout,
-                                  [](auto const& /*cell*/) { return true; });
     }
 
 

@@ -47,16 +47,16 @@ daughton::Moments maxwellianGhost(double const n, std::array<double, 3> const& U
     return daughton::toMoments(daughton::maxwellianSums(n, U, vth));
 }
 
-//! a face (normal x) whose every node of @p faceNodes holds @p ghost, with no wave (a = 0)
+//! a face (normal x) whose every cell of @p faceCells holds @p ghost, with no wave (a = 0)
 template<std::size_t dim>
 std::shared_ptr<OpenFaceState<dim>> uniformState(daughton::Moments const& ghost,
-                                                 Box<int, dim> const& faceNodes)
+                                                 Box<int, dim> const& faceCells)
 {
     OpenFaceOptions const options{
         .stiffness = 0., .totalPressureRef = 0., .maxAmplitude = 0.2, .fitMemory = 0.};
     auto state = std::make_shared<OpenFaceState<dim>>(options, xNormal);
-    for_each_point(faceNodes, [&](auto const& node) {
-        state->set(0, node.toArray(), FaceNodeGhost{.a = 0., .cf = 0., .populations = {ghost}});
+    for_each_point(faceCells, [&](auto const& cell) {
+        state->set(0, cell.toArray(), FaceCellGhost{.a = 0., .cf = 0., .populations = {ghost}});
     });
     return state;
 }
@@ -169,12 +169,11 @@ struct OpenFace2D : testing::Test
     // x faces, with the cells in front of the neighbours along y (as on a periodic y)
     Box<int, 2> const lowerGhostBox{{-1, -1}, {-1, nY}};
     Box<int, 2> const upperGhostBox{{nX, -1}, {nX, nY}};
-    Box<int, 2> const faceNodes{{0, -2}, {0, nY + 2}};
+    Box<int, 2> const faceCells{{0, -2}, {0, nY + 2}};
 
     OpenT make(daughton::Moments const& ghost) const
     {
-        return OpenT{ParticleBoundaryInfo{"protons", ppc, 7}, uniformState<2>(ghost, faceNodes),
-                     0};
+        return OpenT{ParticleBoundaryInfo{"protons", ppc, 7}, uniformState<2>(ghost, faceCells), 0};
     }
 
     struct Moments
@@ -312,12 +311,12 @@ TEST_F(OpenFace2D, withAGhostStateActsAtTheStagesOfTheReservoir)
     EXPECT_FALSE(open.actsAt(Stage::Init));
     EXPECT_FALSE(open.actsAt(Stage::PredictedRefill));
     EXPECT_FALSE(open.handsStraysOver()); // the updater never sees the reservoir
-    EXPECT_TRUE(open.usesFaceSums());
+    EXPECT_FALSE(open.usesFaceSums());    // the fit sums the domain particles themselves
 }
 
 TEST_F(OpenFace2D, refusesAPopulationWithoutParticlesPerCell)
 {
-    auto const state = uniformState<2>(maxwellianGhost(density, {0., 0., 0.}, vth), faceNodes);
+    auto const state = uniformState<2>(maxwellianGhost(density, {0., 0., 0.}, vth), faceCells);
     EXPECT_THROW((OpenT{ParticleBoundaryInfo{"protons", 0, 1}, state, 0}), std::runtime_error);
     EXPECT_NO_THROW((OpenT{ParticleBoundaryInfo{"protons", 0, 1}, nullptr, 0})); // as the stub
 }
@@ -424,11 +423,10 @@ TEST_F(OpenFace2D, aStrayIsDepositedOnceAndHandedOverOnce)
         EXPECT_TRUE(isIn(stray.iCell, neighbourCells));
     }
 
-    // rho: ghost layer (n per ghost cell) + entrants + strays, each once. The sums: the strays
-    // only (the entrants are in the domain when the patch strategy fills them, the ghost layer
-    // never goes there)
+    // rho: ghost layer (n per ghost cell) + entrants + strays, each once. The sum fields are a
+    // Daughton face's: the open face leaves them alone (its fit sums the domain particles)
     EXPECT_NEAR(density * nY + own.weight + strays.weight, totalOf(moments.rho), 1e-9);
-    EXPECT_NEAR(strays.weight, totalOf(sums.grids[0]), 1e-12);
+    EXPECT_EQ(0., totalOf(sums.grids[0]));
 
     // the step is forgotten: no second hand-over, no second deposit
     apply(open, Stage::Leavers, arrays, moments, time + dt);
@@ -492,7 +490,7 @@ TEST_F(OpenFace2D, onePatchAlongTheFaceGivesWhatTwoPatchesGive)
     // same keys (seed, time, population, level, ghost cell): the same particles come in, whatever
     // the patch that draws them. What one patch takes in its cells, the other two take in their
     // own cells or hand over as strays
-    auto const state = uniformState<2>(maxwellianGhost(density, {0.5, 2., 0.}, vth), faceNodes);
+    auto const state = uniformState<2>(maxwellianGhost(density, {0.5, 2., 0.}, vth), faceCells);
     PatchAlongTheFace whole{Box<int, 2>{{0, 0}, {nX - 1, nY - 1}}, state};
     PatchAlongTheFace lower{Box<int, 2>{{0, 0}, {nX - 1, nY / 2 - 1}}, state};
     PatchAlongTheFace upper{Box<int, 2>{{0, nY / 2}, {nX - 1, nY - 1}}, state};
@@ -553,7 +551,7 @@ TEST_F(OpenFace2D, aGhostStateWithNoPopulationDrawsAndDepositsNothing)
 TEST_F(OpenFace2D, aColdPopulationIsDrawnAsABeamAtItsBulkVelocity)
 {
     // P = 0 (vth = 0): every particle has v = U exactly. The values are exact in binary, so the
-    // cell's mean of its two face nodes is exactly the node state. The beam moves 0.05 cell along
+    // ghost state is exactly the one set. The beam moves 0.05 cell along
     // x per step: about 5 entrants per row
     std::array<double, 3> const U{0.5, -0.25, 0.125};
     auto open = make(maxwellianGhost(density, U, {0., 0., 0.}));
@@ -623,7 +621,7 @@ struct OpenOrder2D : testing::Test
     // the x faces' particle ghost boxes: w cells thick, cells in front of the y ghosts too
     Box<int, 2> const lowerGhostBox{{-w, -w}, {-1, nY - 1 + w}};
     Box<int, 2> const upperGhostBox{{nX, -w}, {nX + w - 1, nY - 1 + w}};
-    Box<int, 2> const faceNodes{{0, -w - 1}, {0, nY + w + 1}};
+    Box<int, 2> const faceCells{{0, -w - 1}, {0, nY + w + 1}};
 
     ParticleArrayT domain{particleBox}, patchGhost{particleBox}, stock{particleBox};
 
@@ -644,9 +642,9 @@ struct OpenOrder2D : testing::Test
 
     // one state per face (a state is keyed along the face only), both the plasma of the domain
     OpenT lowerFace{ParticleBoundaryInfo{"protons", ppc, 7},
-                    uniformState<2>(maxwellianGhost(n, V, vth), faceNodes), 0};
+                    uniformState<2>(maxwellianGhost(n, V, vth), faceCells), 0};
     OpenT upperFace{ParticleBoundaryInfo{"protons", ppc, 7},
-                    uniformState<2>(maxwellianGhost(n, V, vth), faceNodes), 0};
+                    uniformState<2>(maxwellianGhost(n, V, vth), faceCells), 0};
 
     void applyOnBothFaces(Stage const stage, Moments& moments, double const time)
     {

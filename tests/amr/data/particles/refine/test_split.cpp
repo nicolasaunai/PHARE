@@ -280,8 +280,9 @@ std::map<int, double> childWeightPerCell(std::vector<PHARE::amr::PhysicalFace> c
     return weight;
 }
 
-std::vector<PHARE::amr::PhysicalFace> const bothXFaces{{0, true, lowerFaceNode},
-                                                       {0, false, upperFaceNode}};
+std::vector<PHARE::amr::PhysicalFace> const bothXFaces{
+    {.direction = 0, .side = PHARE::core::Side::Lower, .faceNode = lowerFaceNode},
+    {.direction = 0, .side = PHARE::core::Side::Upper, .faceNode = upperFaceNode}};
 
 template<typename Splitter>
 struct SplitNextToAFaceTest : public ::testing::Test
@@ -345,8 +346,10 @@ TEST(PhysicalFace, mirrorsOnlyWhatLandsBeyondItsFaceAlongItsDirection)
         particle.delta  = {deltaX, deltaY};
         return particle;
     };
-    PHARE::amr::PhysicalFace const upperX{0, false, 16};
-    PHARE::amr::PhysicalFace const lowerX{0, true, 0};
+    PHARE::amr::PhysicalFace const upperX{
+        .direction = 0, .side = PHARE::core::Side::Upper, .faceNode = 16};
+    PHARE::amr::PhysicalFace const lowerX{
+        .direction = 0, .side = PHARE::core::Side::Lower, .faceNode = 0};
 
     auto inside = at(5, 0.3, -3, 0.2); // beyond nothing along x; y is not this face's direction
     auto const before = inside;
@@ -366,7 +369,8 @@ TEST(PhysicalFace, mirrorsOnlyWhatLandsBeyondItsFaceAlongItsDirection)
     lowerX.bringBack(beyondLower);
     EXPECT_EQ(at(0, 0.75, 2, 0.4), beyondLower);
 
-    PHARE::amr::PhysicalFace const upperY{1, false, 8};
+    PHARE::amr::PhysicalFace const upperY{
+        .direction = 1, .side = PHARE::core::Side::Upper, .faceNode = 8};
     auto beyondY = at(3, 0.5, 9, 0.5); // y = 9.5 -> 6.5, x untouched
     upperY.bringBack(beyondY);
     EXPECT_EQ(at(3, 0.5, 6, 0.5), beyondY);

@@ -35,7 +35,6 @@
 #include "amr/data/particles/particles_variable_fill_pattern.hpp"
 #include "amr/data/field/time_interpolate/field_linear_time_interpolate.hpp"
 #include "amr/data/particles/particle_boundary_patch_strategy.hpp"
-#include "amr/utilities/boundary/physical_boundary_boxes.hpp"
 #include "amr/utilities/box/amr_box.hpp"
 
 #include <SAMRAI/hier/BlockId.h>
@@ -86,6 +85,7 @@ namespace amr
         using ElectromagT       = HybridModel::electromag_type;
         using VecFieldT         = HybridModel::vecfield_type;
         using TensorFieldT      = IonsT::tensorfield_type;
+        using ParticleArrayT    = IonsT::particle_array_type;
         using GridLayoutT       = HybridModel::gridlayout_type;
         using FieldT            = VecFieldT::field_type;
         using VectorFieldDataT  = TensorFieldData<1, GridLayoutT, GridT, core::HybridQuantity>;
@@ -321,7 +321,7 @@ namespace amr
             {
                 applyParticleBoundaryConditions(hybridModel.state.ions, *level, initDataTime,
                                                 /*dt=*/0., core::ParticleBoundaryStage::Init);
-                initOpenFaceStates_(hybridModel, *level, initDataTime);
+                initOpenFaceStates_(hybridModel, *level);
             }
 
             // levelGhostNew will be refined in next firstStep
@@ -476,20 +476,18 @@ namespace amr
          * that starts at @p time (IMPL_SPEC_AMR_v1 1.2): on level 0 only, the same table on
          * every rank; the finer levels read it during their sub-steps. Nothing on a finer level.
          *
-         * Each rank deposits the sums of the band next to the open faces from its level-0 domain
-         * particles, border-sums them, records the face nodes of its own patches (the
-         * populations' sums at nodes 1 and 2 inside the face, B next to it, P_e at node 1), and
-         * every rank gathers every rank's records; each face's state rebuilds its table from them
-         * (smoothing along the face, time filter over @p dt, ghost state).
+         * Each rank records the band cells of its level-0 patches (each population's sums over
+         * the domain particles of the cell, and B and P_e of a face cell: open_face_fit.hpp), every
+         * rank gathers every rank's records, and each face's state rebuilds its table from them
+         * (band sums per face cell, time filter over @p dt, smoothed wave, ghost state).
          *
          * MPI collective: every rank calls it at the same moments.
          */
         void updateOpenFaceStates(IonsT& ions, VecFieldT& B, FieldT& electronPressure,
-                                  level_t& level, double const time, double const dt) override
+                                  level_t& level, double const /*time*/, double const dt) override
         {
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::updateOpenFaceStates");
-            fitOpenFaceTables_(ions, B, electronPressure, ElectronPressure::computed, level, time,
-                               dt);
+            fitOpenFaceTables_(ions, B, electronPressure, ElectronPressure::computed, level, dt);
         }
 
 
@@ -709,7 +707,7 @@ namespace amr
 
             // the open faces' table, from the particles just loaded: the Moments deposit of the
             // level creation reads it
-            initOpenFaceStates_(hybridModel, level, initDataTime);
+            initOpenFaceStates_(hybridModel, level);
 
             // J ghosts need no filling here: J is computed locally by Ampere on
             // physical+1, exactly the layer the Ohm laplacian reads.
@@ -1005,17 +1003,16 @@ namespace amr
 
         //! at level creation and after a level-0 regrid: a first fit (dt = 0, no time filter),
         //! with a = 0 since P_e is not computed yet. The first step fits again, with P_e
-        void initOpenFaceStates_(HybridModel& model, level_t& level, double const time)
+        void initOpenFaceStates_(HybridModel& model, level_t& level)
         {
             constexpr double firstFit = 0.; // dt <= 0: no time filter
             auto& state               = model.state;
             fitOpenFaceTables_(state.ions, state.electromag.B, state.electrons.pressure(),
-                               ElectronPressure::notComputedYet, level, time, firstFit);
+                               ElectronPressure::notComputedYet, level, firstFit);
         }
 
         void fitOpenFaceTables_(IonsT& ions, VecFieldT& B, FieldT& electronPressure,
-                                ElectronPressure const pressure, level_t& level, double const time,
-                                double const dt)
+                                ElectronPressure const pressure, level_t& level, double const dt)
         {
             // one fit per coarse step, on level 0; every rank takes the same branch (the
             // boundaries are built from the same input on every rank)
@@ -1024,25 +1021,13 @@ namespace amr
                 return;
             throwIfPopulationOrderDiffers_(ions);
 
-            depositFaceBands_(level);
-            borderSumFaceSums_(level, time);
             auto const localRecords
-                = localFaceNodeRecords_(ions, B, electronPressure, pressure, level);
+                = localBandCellRecords_(ions, B, electronPressure, pressure, level);
             auto const masses = populationMasses_(ions);
             for (auto const location : openFaceLocations_())
                 openFaceStateAt_(location)->rebuild(
                     gatheredRecords_(localRecords[indexOf_(location)], ions.size()), masses,
                     faceExtent_(level, location), dt);
-        }
-
-        //! the sums the fit reads, from the domain particles in the band of every open face, on
-        //! every level-0 patch: the patches the band reaches deposit, all zero their fields
-        void depositFaceBands_(level_t& level) const
-        {
-            auto const bands = core::faceSumBandsOf(domainCells_(level), openFaceLocations_());
-            for (auto& patch : level)
-                for (auto const& strategy : partBoundaryStrats_)
-                    strategy->depositDomainSums(*patch, bands);
         }
 
         //! complete the sum fields' nodes that patches share, ghost nodes included (D8)
@@ -1066,25 +1051,28 @@ namespace amr
             return static_cast<std::size_t>(location);
         }
 
-        //! per face (indexOf_), the records of the face nodes of this rank's level-0 patches
-        std::vector<std::vector<core::FaceNodeRecord<dimension>>>
-        localFaceNodeRecords_(IonsT const& ions, VecFieldT& B, FieldT& electronPressure,
+        //! per face (indexOf_), the records of the band cells of this rank's level-0 patches
+        std::vector<std::vector<core::BandCellRecord<dimension>>>
+        localBandCellRecords_(IonsT& ions, VecFieldT& B, FieldT& electronPressure,
                               ElectronPressure const pressure, level_t& level) const
         {
-            std::vector<std::vector<core::FaceNodeRecord<dimension>>> records(2 * dimension);
+            std::vector<std::vector<core::BandCellRecord<dimension>>> records(2 * dimension);
             FieldT const* const Pe
                 = pressure == ElectronPressure::computed ? &electronPressure : nullptr;
+            auto const domainCells = domainCells_(level);
+            auto const openFaces   = openFaceLocations_();
             for (auto& patch : level)
             {
-                auto dataOnPatch       = resourcesManager_->setOnPatch(*patch, B, electronPressure);
+                auto dataOnPatch = resourcesManager_->setOnPatch(*patch, ions, B, electronPressure);
                 auto const layout      = layoutFromPatch<GridLayoutT>(*patch);
-                auto const populations = populationSumFields_(ions, *patch);
-                forEachOpenFace_(
-                    *patch, [&](core::BoundaryLocation const location, auto const& face) {
-                        auto patchRecords = core::faceNodeRecords(face, populations, B, Pe, layout);
-                        std::ranges::move(patchRecords,
-                                          std::back_inserter(records[indexOf_(location)]));
-                    });
+                auto const populations = domainParticlesOnSetPatch_(ions);
+                for (auto const location : openFaces)
+                {
+                    core::OpenFaceBandOnPatch<dimension> const band{location, domainCells,
+                                                                    layout.AMRBox()};
+                    auto bandRecords = core::bandCellRecords(band, populations, B, Pe, layout);
+                    std::ranges::move(bandRecords, std::back_inserter(records[indexOf_(location)]));
+                }
             }
             return records;
         }
@@ -1094,14 +1082,14 @@ namespace amr
          * every rank calls it for every open face, in the same order (openFaceLocations_), also a
          * rank with no patch on that face.
          */
-        std::vector<core::FaceNodeRecord<dimension>>
-        gatheredRecords_(std::vector<core::FaceNodeRecord<dimension>> const& local,
+        std::vector<core::BandCellRecord<dimension>>
+        gatheredRecords_(std::vector<core::BandCellRecord<dimension>> const& local,
                          std::size_t const nbrPopulations) const
         {
-            std::vector<core::FaceNodeRecord<dimension>> all;
-            for (auto const& fromRank : mpi::collectVector(core::packed(local)))
+            std::vector<core::BandCellRecord<dimension>> all;
+            for (auto const& fromRank : mpi::collectVector(core::packedBandCellRecords(local)))
             {
-                auto records = core::unpackedFaceNodeRecords<dimension>(
+                auto records = core::unpackedBandCellRecords<dimension>(
                     std::span<double const>{fromRank}, nbrPopulations);
                 std::ranges::move(records, std::back_inserter(all));
             }
@@ -1115,7 +1103,7 @@ namespace amr
             return phare_box_from<dimension>(domain.getBoundingBox());
         }
 
-        //! the level-0 face nodes of the face at @p location, and the periodic directions
+        //! the level-0 face cells of the face at @p location, and the periodic directions
         core::FaceExtent<dimension> faceExtent_(level_t const& level,
                                                 core::BoundaryLocation const location) const
         {
@@ -1138,22 +1126,21 @@ namespace amr
             return masses;
         }
 
-        //! the sum fields and the mass of each population on @p patch, in the ions' order (the
-        //! strategies were made in that order: throwIfPopulationOrderDiffers_)
-        std::vector<core::PopulationSumFields<FieldT>>
-        populationSumFields_(IonsT const& ions, patch_t const& patch) const
+        //! the domain particles of each population, in the ions' order, on the patch the ions
+        //! are set on (setOnPatch): only valid while that guard lives
+        std::vector<ParticleArrayT const*> domainParticlesOnSetPatch_(IonsT const& ions) const
         {
-            std::vector<core::PopulationSumFields<FieldT>> populations;
+            std::vector<ParticleArrayT const*> populations;
             populations.reserve(ions.size());
-            for (std::size_t i = 0; i < ions.size(); ++i)
-                populations.push_back({partBoundaryStrats_[i]->sumFields(patch), ions[i].mass()});
+            for (auto const& population : ions)
+                populations.push_back(&population.domainParticles());
             return populations;
         }
 
         /**
          * @brief The table of a face stores the populations in the ions' order, and the
-         * particle boundary strategies (their sum fields, their conditions) were made in the
-         * order of the model's messenger info: refuse to go on if the two differ.
+         * particle boundary strategies (their conditions) were made in the order of the model's
+         * messenger info: refuse to go on if the two differ.
          */
         void throwIfPopulationOrderDiffers_(IonsT const& ions) const
         {
@@ -1194,25 +1181,6 @@ namespace amr
         //! true if a face of the domain is open: it has a ghost state to fit
         bool hasOpenFace_() const { return !openFaceLocations_().empty(); }
 
-        //! call @p fn(location, face) for each open face that @p patch touches
-        template<typename Fn>
-        void forEachOpenFace_(patch_t const& patch, Fn&& fn) const
-        {
-            auto const patchCells = phare_box_from<dimension>(patch.getBox());
-            forEachPhysicalBoundaryBox<dimension>(
-                patch, particleGhostWidth_, *boundaryManager_, [&](auto const& boundaryBox) {
-                    bool const isOpen = boundaryBox.boundary.openFaceState() != nullptr;
-                    bool const isFace = boundaryBox.codim == 1; // the face nodes, not a corner
-                    if (!isOpen or !isFace)
-                        return;
-                    fn(boundaryBox.location,
-                       core::OpenFaceOnPatch<dimension>{boundaryBox.location, patchCells,
-                                                        boundaryBox.box});
-                });
-        }
-
-
-
         /**
          * @brief Create one ParticleBoundaryPatchStrategy per ion population.
          *
@@ -1241,7 +1209,6 @@ namespace amr
                 auto strat = std::make_shared<ParticleBoundaryPatchStrategyT>(*boundaryManager_,
                                                                               popNames[i]);
                 strat->registerIDs(particlesId, densityId, fluxId);
-                throwIfDaughtonAndOpenFacesShareSums_(popNames[i]);
                 if (populationUsesFaceSums_(popNames[i]))
                     strat->registerSumIDs(registerDaughtonSums_(popNames[i]));
                 partBoundaryStrats_.push_back(std::move(strat));
@@ -1249,34 +1216,6 @@ namespace amr
         }
 
 
-
-        /**
-         * @brief A Daughton face fits from the sums of the Init and Moments stages, an open face
-         * deposits its own at its fit, in the same sum fields of the population: they cannot
-         * both serve one population.
-         */
-        void throwIfDaughtonAndOpenFacesShareSums_(std::string const& population) const
-        {
-            bool hasDaughtonFace = false;
-            bool hasOpenFace     = false;
-            for (auto const index : std::views::iota(std::size_t{0}, 2 * dimension))
-            {
-                auto const* boundary
-                    = boundaryManager_->getBoundary(static_cast<core::BoundaryLocation>(index));
-                auto const condition
-                    = boundary ? boundary->getParticleCondition(population) : nullptr;
-                if (!condition or !condition->usesFaceSums())
-                    continue;
-                bool const isDaughton
-                    = condition->getType() == core::ParticleBoundaryConditionType::Daughton;
-                hasDaughtonFace = hasDaughtonFace or isDaughton;
-                hasOpenFace     = hasOpenFace or !isDaughton;
-            }
-            if (hasDaughtonFace and hasOpenFace)
-                throw std::runtime_error("population '" + population
-                                         + "': a Daughton face and an open face cannot be used "
-                                           "together, they share the sum fields");
-        }
 
         //! true if a face of the domain reads the Daughton sums of @p population (usesFaceSums)
         bool populationUsesFaceSums_(std::string const& population) const
@@ -1489,11 +1428,6 @@ namespace amr
         //! ResourceManager shared with other objects (like the HybridModel)
         std::shared_ptr<ResourcesManagerT> resourcesManager_;
         std::shared_ptr<BoundaryManagerT> boundaryManager_;
-
-        //! the ghost cells beyond a face that the boundary boxes cover, as for the particles
-        SAMRAI::hier::IntVector const particleGhostWidth_{
-            SAMRAI::tbox::Dimension{static_cast<unsigned short>(dimension)},
-            static_cast<int>(GridLayoutT::options.particle_ghost_width)};
 
 
         int const firstLevel_;

@@ -259,9 +259,8 @@ private:
      *  2.4): ONE ghost state, fitted by the messenger at each step, shared by the particle
      *  conditions of all the populations of the face.
      *
-     *      B            ->  DivergenceFreeTransverseNeumann: plain mirror, no state. A ghost
-     *                       B_t scaled by (1 + a) with B_n != 0 is a current sheet on the face
-     *                       whose Hall field rotates B_t in the last cell (unstable): the wave
+     *      B            ->  DivergenceFreeTransverseNeumann: plain mirror, no state (see
+     *                       FieldBoundaryConditionDivergenceFreeTransverseNeumann): the wave
      *                       comes in with the particles, its B forms inside from E_t
      *      E            ->  OpenFaceE: ghosts take the face value of E_t, E_n is mirrored
      *      each pop     ->  Open with the state: particles leave, a reservoir drawn from the
@@ -301,7 +300,7 @@ private:
 
     /** @brief One Open condition per population, sharing @p state. The index given to each is
      *  its place among the populations, which is the ions' order (HybridModel builds them so):
-     *  the order in which the messenger fits the state (populationSumFields_). */
+     *  the order in which the messenger fits the state (domainParticlesOnSetPatch_). */
     static void register_open_face_particles_(boundary_ptr_type& boundary,
                                               _model_menu_type const& quantities,
                                               std::shared_ptr<open_face_state_type> const& state)
@@ -356,8 +355,7 @@ private:
         if (!isFiniteAndNotNegative(options.waveMemory))
             refuse("'wave_memory' must be a finite number >= 0", options.waveMemory);
 
-        bool const pullsTowardsAReference = options.stiffness > 0.;
-        if (pullsTowardsAReference and !(options.totalPressureRef > 0.))
+        if (options.pullsTowardsAReference() and !(options.totalPressureRef > 0.))
             refuse("'stiffness' > 0 pulls the face towards 'total_pressure', which must then be "
                    "given and > 0",
                    options.totalPressureRef);

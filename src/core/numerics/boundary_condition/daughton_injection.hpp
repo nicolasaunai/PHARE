@@ -235,8 +235,10 @@ inline double relaxFraction(double const dt, double const tau)
 }
 
 
-/** @brief Eq. 5 with a time: state <- R measured + (1 - R) state, R = relaxFraction(dt, tau_R). */
-inline Sums relax(Sums const& state, Sums const& measured, double const R)
+/** @brief Eq. 5 with a time: state <- R measured + (1 - R) state, R = relaxFraction(dt, tau_R).
+ * For the sums, or any value with + and a product by a double (the open face's W). */
+template<typename State>
+State relax(State const& state, State const& measured, double const R)
 {
     return R * measured + (1. - R) * state;
 }

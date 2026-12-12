@@ -14,7 +14,6 @@
 
 #include "core/def.hpp"
 #include "core/numerics/boundary_condition/daughton_face_sums.hpp"
-#include "core/numerics/boundary_condition/open_face_domain.hpp"
 #include "core/numerics/boundary_condition/open_face_fit.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 #include "core/utilities/box/box.hpp"
@@ -144,7 +143,7 @@ public:
     /**
      * @brief True if a face of this population fits its state at StepStart from the sums of the
      * last Init or Moments stage (Daughton): they are then deposited at those stages, on the root
-     * level. The open faces' fit deposits its own sums when it runs (depositDomainSums).
+     * level.
      */
     NO_DISCARD bool fitsFromMomentsSums() const
     {
@@ -160,33 +159,6 @@ public:
         return hasSums()
                and std::ranges::any_of(std::views::iota(std::size_t{0}, 2 * dimension),
                                        fitsFromMomentsSums);
-    }
-
-    /**
-     * @brief Zero the 10 sum fields of @p patch and deposit, with the order-1 hat, its domain
-     * particles whose cell is in one of @p bands (the open faces' fit). It runs where every
-     * particle is in exactly one domain array (the particle exchange is done), so the domain
-     * arrays are all it needs. Nothing if the population has no sum fields.
-     *
-     * Every patch zeroes its fields, also one that the bands miss: they are allocated with NaNs,
-     * and the border sums add a patch's ghost nodes into its neighbours' nodes.
-     */
-    void depositDomainSums(SAMRAI::hier::Patch const& patch,
-                           std::vector<core::Box<int, dimension>> const& bands) const
-    {
-        if (!hasSums())
-            return;
-        auto const fields = sumFields(patch);
-        for (auto* field : fields)
-            field->zero();
-
-        auto const patchCells = phare_box_from<dimension>(patch.getBox());
-        if (!core::intersectsAny(patchCells, bands))
-            return;
-        auto const& layout = field_data_type::getLayout(patch, sumIds_[0]);
-        auto const inBands = [&](auto const& cell) { return core::isIn(core::Point{cell}, bands); };
-        core::daughton::depositSums(getParticlesData_(patch).domainParticles, fields, layout,
-                                    inBands);
     }
 
     /**
@@ -248,7 +220,7 @@ private:
      * Daughton face, along the whole face and the ghost overhang. With the order-1 hat node k
      * gathers the cells k - 1 and k, so the face node (with the ghost layer) and node 1 are
      * complete; the third cell only adds to nodes 2 and 3, which the Daughton fit does not read
-     * (the band is the open faces' one, see depositDomainSums). That is the domain
+     * (core::faceSumBand, shared with the open faces' fit). That is the domain
      * particles, the ones in transit to a neighbour (patchGhostParticles: this patch deposits
      * them, the border sums carry it over) and the strays (in levelGhostParticles, in a
      * neighbour's cells, this patch holds the only copy).

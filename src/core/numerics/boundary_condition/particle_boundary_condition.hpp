@@ -300,9 +300,9 @@ public:
 
     /**
      * @brief True if the condition reads the 10 sums of the Daughton fit from the sum fields
-     * (ParticleBoundaryData::sums): the messenger then allocates them for its population. A
-     * Daughton face has them deposited and border-summed at Init and Moments, an open face at
-     * the fit of its table (updateOpenFaceStates).
+     * (ParticleBoundaryData::sums): the messenger then allocates them for its population, and
+     * they are deposited and border-summed at Init and Moments (Daughton). An open face fits its
+     * table from the domain particles themselves (open_face_fit.hpp): it reads none.
      */
     virtual bool usesFaceSums() const { return false; }
 

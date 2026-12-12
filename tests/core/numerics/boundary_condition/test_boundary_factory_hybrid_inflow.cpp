@@ -559,7 +559,7 @@ TEST(DaughtonOpenFactory, refusesAFaceWithoutPopulations)
 //     one ghost state (OpenFaceState) per face, held by the boundary and shared by the particles
 //     fields      rho -> None, B -> DivergenceFreeTransverseNeumann without the state (plain
 //                 mirror), E -> OpenFaceE
-//     particles   every population -> Open with the state (it reads the face sums to fit it)
+//     particles   every population -> Open with the state
 //     options     stiffness (default 0), total_pressure (required > 0 when stiffness > 0),
 //                 max_amplitude (default 0.2, in (0, 1)), fit_memory (default 0, >= 0),
 //                 wave_memory (default 0, >= 0)
@@ -629,13 +629,13 @@ TEST(HybridOpenFaceFactory, registersTheOpenFaceConditions)
         auto bc = boundary->getParticleCondition(pop.name);
         ASSERT_NE(bc, nullptr) << pop.name;
         EXPECT_EQ(PBC::Open, bc->getType()) << pop.name;
-        EXPECT_TRUE(bc->usesFaceSums()) << pop.name; // true only with a ghost state
+        EXPECT_FALSE(bc->usesFaceSums()) << pop.name; // its fit sums the domain particles
     }
 }
 
 
 // the B condition ignores the wave of the boundary's own state: ghost B_t = mirror, even with
-// a != 0 (a scaled B_t is a current sheet on the face, whose Hall field rotates B_t)
+// a != 0 (B: plain mirror, see FieldBoundaryConditionDivergenceFreeTransverseNeumann)
 TEST(HybridOpenFaceFactory, theBConditionIsThePlainMirrorWhateverTheWaveOfTheState)
 {
     auto boundary    = create(openDict());
@@ -644,9 +644,9 @@ TEST(HybridOpenFaceFactory, theBConditionIsThePlainMirrorWhateverTheWaveOfTheSta
 
     GridLayout1D layout{{0.1}, {nCells}, {0.0}};
     double const a = 0.1;
-    FaceNodeGhost ghost;
+    FaceCellGhost ghost;
     ghost.a = a;
-    state->set(layout.levelNumber(), {0}, ghost); // 1D: the face has a single node
+    state->set(layout.levelNumber(), {0}, ghost); // 1D: the face is a single cell
 
     UsableTensorField<1, 1> B{"B", layout, Vector::B};
     for (std::size_t c = 0; c < 3; ++c)
