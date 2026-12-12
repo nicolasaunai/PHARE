@@ -278,12 +278,19 @@ class Checks:
             self.failed.append(name)
 
 
+def z_score(difference, sigma):
+    """difference / sigma; 0 where both are 0 (a value both runs impose, e.g. E_y on the inflow face node), inf
+    where only sigma is 0."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(sigma > 0, difference / sigma, np.where(difference == 0, 0.0, np.inf))
+
+
 def check_level0(checks, mine, theirs, late):
     checks.say("F1 level 0 against the unrefined run, late means in sigma  [worst inside | last 5 nodes ... face]")
     for name in ("n", "Vx", "Bz", "Ey"):
         a, sa = late_mean_sigma(mine[name][late])
         b, sb = late_mean_sigma(theirs[name][late])
-        z = (a - b) / np.sqrt(sa**2 + sb**2)
+        z = z_score(a - b, np.sqrt(sa**2 + sb**2))
         checks.gate(f"L0 {name}", bool(np.max(np.abs(z[:-5])) <= 4.5 and np.max(np.abs(z[-5:])) <= 3.0),
                     f"{np.max(np.abs(z[:-5])):.1f} | " + " ".join(f"{v:+.1f}" for v in z[-5:]))
 
@@ -298,7 +305,7 @@ def check_level1(checks, fine, coarse, late, dx):
         a, sa = late_mean_sigma(fine[name][late])
         b, sb = late_mean_sigma(coarse[name][late])
         b, sb = np.interp(x_fine, x_coarse, b), np.interp(x_fine, x_coarse, sb)
-        z = (a - b) / np.sqrt(sa**2 + sb**2)
+        z = z_score(a - b, np.sqrt(sa**2 + sb**2))
         checks.gate(f"L1 {name}", bool(np.max(np.abs(z[:-5])) <= 4.5 and np.max(np.abs(z[-5:])) <= 3.0),
                     f"{np.max(np.abs(z[:-5])):.1f} | " + " ".join(f"{v:+.1f}" for v in z[-5:]))
 

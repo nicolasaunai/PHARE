@@ -14,15 +14,17 @@ THE FIRST CASE (defaults), and why
     Units: PHARE's (B0 = 1, n0 = 1, so V_A0 = 1, d_i0 = 1, Omega_ci0 = 1).
     Lobes   n_b = 0.25: lobe V_A,b = B0 / sqrt(n_b) = 2, lobe d_i = 2. Lobe beta 0.2:
             n_b (T_i + T_e) = 0.1, so the total pressure is K = 0.1 + B0^2 / 2 = 0.6, uniform at t = 0.
-    Sheet   n = n_b + 1 / cosh^2(y / L), L = 1 (2 cells at dx 0.5), T_i from K (T_e = 0.1 everywhere, isothermal).
+    Sheet   n = n_b + 1 / cosh^2(y / L), L = 2 (4 cells at dx 0.5), T_i from K (T_e = 0.1 everywhere, isothermal).
     Drive   V_in = 0.2 = 0.1 V_A,b: E_drive = -V_in B0 = -0.2 on both y faces (sign: E_z = V_y B_x),
             i.e. 0.1 B0 V_A,b, the usual fast-reconnection rate in lobe units. Ramp 10 (T13).
-    Box     128 x 64 cells, dx 0.5: L_x = 64 = 32 lobe d_i, L_y = 32; dt 0.003 (whistler at the grid scale:
-            k^2 B / n dt ~ 0.8 with B up to 1.5 after pile-up); ppc 50 (lobe cells hold 50 particles of weight
-            n_b / 50); hyper-resistivity 0.002, resistivity 0.001 (as PHARE's harris_2d); a 10-cell damping
-            layer at each open x face, nu_max 0.05 (stable: nu dt (8 / dx^2)^2 = 0.15 < 2).
+    Box     128 x 64 cells, dx 0.5: L_x = 64 = 32 lobe d_i, L_y = 32; dt 0.0025 (dump times must be multiples of
+            it); ppc 50 (lobe cells hold 50 particles of weight n_b / 50); resistivity 0.001 and hyper-resistivity
+            0.005 in PHARE's spatial mode (harris_2d takes 0.002 at dx 0.4: the same grid-scale damping at dx 0.5
+            is 0.005; spatial as harris_3d: ~4 nu in the lobes and where the X point empties, nu in the sheet).
+            No damping layer: one where the sheet crosses the face diffuses the sheet (run 2).
+    Open    stiffness 0, wave_memory 15: no anchor, the face follows the slow driven evolution.
     Time    T = 150: the fast wave of the drive reaches the sheet at t ~ 8-10; driven lobe plasma moves
-            16 / 0.2 = 80 to cross the half box. About 4e5 particles, 5e4 steps: tens of minutes on 4 ranks.
+            16 / 0.2 = 80 to cross the half box. About 4e5 particles, 6e4 steps: ~30 min on 8 ranks (measured, run 3).
 
 WHAT WE EXPECT (code units)
     rate      in a steady state curl E = 0 in 2D, so E_z is the same everywhere: E_z at the X point -> E_drive
@@ -54,6 +56,9 @@ Usage:
     mpirun --bind-to none -n 8 python3 harris_open.py                        # r 0, wave_memory 15, L = 2 cells
     mpirun --bind-to none -n 8 python3 harris_open.py --sheet 2              # L = 4 cells, same cost
     mpirun --bind-to none -n 8 python3 harris_open.py --dx 0.25 --dt 0.00125 --largest-patch 32   # L = 4 cells, box 32 x 16, 2x cost
+    mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --sheet 2 --largest-patch 32 48 --tag _big   # ~45 min
+    mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --sheet 2 --largest-patch 32 48 \\
+        --refine-box 160 191 36 59 --tag _big_amr                                 # level 1 on the x-upper face
     python3 harris_open.py --analyse-only
 """
 
@@ -85,19 +90,30 @@ def parse():
     # the sheet is driven: the slab beyond the face evolves on ~10, so W must follow it (run mb: 256 held the
     # initial profile and the face pumped plasma in); 15 damps only what changes faster than that
     parser.set_defaults(wave_memory=HARRIS_WAVE_MEMORY)
-    parser.add_argument("--layer-nu", type=float, default=0.05, help="nu_max of 10-cell damping layers at the x faces")
+    parser.add_argument("--layer-nu", type=float, default=0.0,
+                        help="nu_max of 10-cell damping layers at the x faces (default none: see layer_line)")
     parser.add_argument("--background", type=float, default=0.25, help="lobe density n_b")
     parser.add_argument("--lobe-beta", type=float, default=0.2)
-    parser.add_argument("--sheet", type=float, default=1.0, help="half thickness L of the sheet")
+    parser.add_argument("--sheet", type=float, default=2.0,
+                        help="half thickness L of the sheet (default 2: 4 cells at dx 0.5, see resolution_line)")
     parser.add_argument("--perturbation", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.1)
     parser.add_argument("--cells", type=int, nargs=2, default=(128, 64))
-    parser.add_argument("--largest-patch", type=int, default=32,
+    parser.add_argument("--largest-patch", type=int, nargs="+", default=[32],
                         help="largest patch, in cells per direction: 32 cuts 128 x 64 into 8 equal patches, one per rank "
-                             "on 8 ranks (one particle count per cell, weights carry n: the patches cost the same)")
+                             "on 8 ranks (one particle count per cell, weights carry n: the patches cost the same); "
+                             "two values: along x and y")
+    parser.add_argument("--refine-box", type=int, nargs=4, default=None, metavar=("X0", "X1", "Y0", "Y1"),
+                        help="a static level-1 box, coarse cells [X0, X1] x [Y0, Y1] (X1 = cells_x - 1: it touches "
+                             "the x-upper open face)")
     parser.add_argument("--dx", type=float, default=0.5)
     parser.add_argument("--dt", type=float, default=0.0025, help="dump times must be multiples of it")
-    parser.add_argument("--nu", type=float, default=0.002, help="hyper-resistivity")
+    parser.add_argument("--nu", type=float, default=0.005,
+                        help="hyper-resistivity: PHARE's harris_2d takes 0.002 at dx 0.4 (tests/functional/harris/"
+                             "harris_2d.py:35); the same damping of the grid scale at dx 0.5 is 0.002 (0.5 / 0.4)^4 = 0.005")
+    parser.add_argument("--hyper-mode", default="spatial", choices=("constant", "spatial"),
+                        help="spatial (as harris_3d.py:35): nu (|B| / (n + 0.1) + 1) / 4^level, i.e. ~4 nu in the lobes "
+                             "and where the X point empties, nu in the dense sheet")
     parser.add_argument("--eta", type=float, default=0.001, help="resistivity")
     parser.add_argument("--ppc", type=int, default=50)
     parser.add_argument("--seed", type=int, default=12334)
@@ -158,7 +174,8 @@ class Sheet:
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    name = (f"vin{args.vin:g}_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}_nb{args.background:g}"
+    sheet = f"_L{args.sheet:g}" if args.sheet != 1.0 else ""
+    name = (f"vin{args.vin:g}_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}_nb{args.background:g}{sheet}"
             f"_c{args.cells[0]}x{args.cells[1]}{args.tag}")
     return WORKTREE / "build" / "runs" / "harris" / name
 
@@ -200,6 +217,33 @@ def timestamps_of(args):
     return np.round(args.dump_dt * np.arange(nbr), 10)
 
 
+def refinement_of(args):
+    """The static level-1 box of --refine-box, as ph.Simulation takes it."""
+    if args.refine_box is None:
+        return {}
+    x0, x1, y0, y1 = args.refine_box
+    return {"refinement_boxes": {"L0": {"B0": [(x0, y0), (x1, y1)]}}}
+
+
+def refined_box_extent(args):
+    """(x0, y0, x1, y1) of the static level-1 box in physical units, for the movie; none without one."""
+    if args.refine_box is None:
+        return []
+    x0, x1, y0, y1 = args.refine_box
+    return [(x0 * args.dx, y0 * args.dx, (x1 + 1) * args.dx, (y1 + 1) * args.dx)]
+
+
+def layer_line(args):
+    """Why there is no damping layer by default (run 2, 2026-12-11): where a current sheet crosses the face, a
+    hyper-resistive layer diffuses the sheet itself, nu k^4 ~ nu / L^4 per unit time, and drains it at the face."""
+    if args.layer_nu <= 0:
+        return ("damping layer: none. A layer must not sit where a current sheet crosses the face: its hyper-"
+                "resistivity diffuses the sheet (nu k^4, k ~ 1 / L) and drains it at the face (run 2 crashed at t 24)")
+    rate = args.layer_nu / args.sheet**4
+    return (f"damping layer nu_max {args.layer_nu:g}: on the sheet nu / L^4 = {rate:.2g} per unit time, "
+            f"{rate * args.final_time:.1f} e-folds over the run: it diffuses the sheet where it crosses the face")
+
+
 def setup(args, sheet, out):
     import pyphare.pharein as ph
 
@@ -208,10 +252,12 @@ def setup(args, sheet, out):
         final_time=args.final_time,
         cells=tuple(args.cells),
         dl=(args.dx, args.dx),
-        largest_patch_size=(args.largest_patch, args.largest_patch),
+        largest_patch_size=tuple(args.largest_patch * (2 // len(args.largest_patch))),
+        **refinement_of(args),
         interp_order=1,
         refined_particle_nbr=4,
         hyper_resistivity=args.nu,
+        hyper_mode=args.hyper_mode,
         resistivity=args.eta,
         domain_boundaries=boundaries(args, sheet),
         diag_options={"format": "phareh5", "options": {"dir": str(out), "mode": "overwrite"}},
@@ -320,14 +366,22 @@ def one_dump(run, t, args, sheet, maps=None):
         maps["A"].append(flux_function(Bx, By, dl, dl))
     # along each x face, per dump: the face node and the node FACE_INSIDE_CELLS inside (the band the fit reads
     # is 1-2 nodes inside: a face-made deficit shows as face < inside), outward u_x, E_z
+    Pxx = level0_nodes(run.GetPressure(t, "protons"), "Pxx", cells)
     for name, face_index, inside_index, sign in (("xlower", 0, FACE_INSIDE_CELLS, -1.0),
                                                  ("xupper", -1, -1 - FACE_INSIDE_CELLS, 1.0)):
+        numbers[f"face_Pxx_{name}"] = Pxx[face_index, :].copy()
+        # the exhaust at the face: |B_x| < B0 / 2, read one node inside (the recentred face node averages a ghost)
+        next_inside = 1 if face_index == 0 else -2
+        numbers[f"face_exhaust_{name}"] = np.abs(Bx[next_inside, :]) < 0.5 * B0
         numbers[f"face_n_{name}"] = n[face_index, :].copy()
         numbers[f"face_n_inside_{name}"] = n[inside_index, :].copy()
         numbers[f"face_uout_{name}"] = sign * Vx[face_index, :]
         numbers[f"face_Ez_{name}"] = Ez[face_index, :].copy()
     numbers["Ez_int_xlower"], numbers["Ez_int_xupper"] = along(Ez[0, :], dl), along(Ez[-1, :], dl)
     numbers["Ez_int_ylower"], numbers["Ez_int_yupper"] = along(Ez[:, 0], dl), along(Ez[:, -1], dl)
+    # B_y flux across the mid-plane on each side of the X point, signed (B_y > 0 beyond X, < 0 before it):
+    # the reconnected flux still in the box, plus any field line bent at the faces (a gap with Phi_rec)
+    numbers["Phi_mid"] = 0.5 * (along(By[ix:, iy], dl) - along(By[: ix + 1, iy], dl))
     inside = 10
     for name, field in (("n", n), ("By", By), ("Vx", Vx)):
         numbers[f"stuck_{name}_xupper"] = field[-1, iy - 1 : iy + 2].mean() - field[-1 - inside, iy - 1 : iy + 2].mean()
@@ -344,6 +398,52 @@ def face_profiles(run, t, args):
     pressure = run.GetPressure(t, "protons")
     Pxx = level0_nodes(pressure, "Pxx", cells)[-1, :]  # "protons_Pxx" (pharesee/run/utils.py:494)
     return n, ux, Ez, inward_over_outward(n, ux, Pxx)
+
+
+def particle_split(n, u_out, Pxx):
+    """Gross particle fluxes through a face node for a drifting Maxwellian (n, outward u, P_xx = n T_xx):
+    (inward, outward), outward - inward = n u_out. Particles enter through the open face wherever the
+    thermal speed is not small against u_out."""
+    from scipy.special import ndtr
+
+    vt = np.sqrt(np.maximum(Pxx / np.maximum(n, 1e-12), 1e-12))
+    inward = n * (vt / np.sqrt(2 * np.pi) * np.exp(-0.5 * (u_out / vt) ** 2) - u_out * ndtr(-u_out / vt))
+    return inward, inward + n * u_out, vt
+
+
+def reconnection_lines(series, args, sheet):
+    """Per dump: the reconnected flux (time integral of the rate, and what is still in the box), the rate in
+    upstream units E_z(X) / (B_up V_A,up), the exhaust outflow at each x face over V_A,up, and the particles
+    injected through each open face: total inward flux, inward / outward in the exhaust and in the lobes, and
+    the share of the face where v_th > u_out (there the open side must inject)."""
+    t = series["t"]
+    rate = np.abs(series["Ez_X"])
+    reconnected = np.concatenate([[0.0], np.cumsum(0.5 * (rate[1:] + rate[:-1]) * np.diff(t))])
+    up_rate = rate / np.maximum(series["B_up"] * series["VA_up"], 1e-12)
+    lines = ["", "Reconnection and injection per dump: Phi_rec = int |E_z(X)| dt (the reconnected flux); Phi_mid = "
+             "signed B_y flux across the mid-plane from the X point (reconnected flux in the box + field lines bent at "
+             "the faces); rate_up = |E_z(X)| / (B_up V_A,up); u_ex = max outward u_x in the exhaust at the face "
+             "(|B_x| < B0/2) / V_A,up; injected = int inward particle flux dy; in/out = sum inward / sum outward gross "
+             "flux over the exhaust | the lobes (1: as many in as out); vth>u = share of the face where v_th > u_out",
+             "     t | Phi_rec Phi_mid rate_up |  x-lo: u_ex  injected  in/out ex|lobes  vth>u |"
+             "  x-up: u_ex  injected  in/out ex|lobes  vth>u"]
+    for k in range(t.size):
+        columns = []
+        for name in ("xlower", "xupper"):
+            n, u_out, Pxx = (series[f"face_{key}_{name}"][k] for key in ("n", "uout", "Pxx"))
+            exhaust = series[f"face_exhaust_{name}"][k].astype(bool)
+            inward, outward, vt = particle_split(n, u_out, Pxx)
+            u_ex = (u_out[exhaust].max() if exhaust.any() else np.nan) / max(series["VA_up"][k], 1e-12)
+
+            def in_over_out(band):
+                total_out = outward[band].sum()
+                return inward[band].sum() / total_out if band.any() and total_out > 0 else np.nan
+
+            columns.append(f"{u_ex:5.2f}  {along(inward, args.dx):8.3f}  {in_over_out(exhaust):6.2f}|"
+                           f"{in_over_out(~exhaust):5.2f}  {np.mean(vt > u_out):5.2f}")
+        lines.append(f"{t[k]:6.1f} | {reconnected[k]:7.2f} {series['Phi_mid'][k]:7.2f} {up_rate[k]:7.3f} |        "
+                     + " |        ".join(columns))
+    return lines
 
 
 def face_lines(series, args, sheet):
@@ -371,17 +471,17 @@ def face_lines(series, args, sheet):
 
 
 def resolution_line(args):
-    """Cells per sheet half-thickness, and what a (1/4, 1/2, 1/4) smoothing along the face does to the sheet
-    peak: -(dy / L)^2 / 2 of the sheet density for sech^2(y / L) (run mb: L = 2 dy, -12 %)."""
+    """Cells per sheet half-thickness. The open face no longer smooths its fitted state along the face (it
+    took (dy / L)^2 / 2 off the sheet peak at every exchange: 12.5 % at L = 2 cells, run 3); a thin sheet still
+    wants >= 4 cells for its own physics."""
     cells_per_sheet = args.sheet / args.dx
-    bias = 0.5 * (args.dx / args.sheet) ** 2
-    return (f"sheet half-thickness L = {args.sheet:g} = {cells_per_sheet:g} cells (want >= 4); a (1/4, 1/2, 1/4) "
-            f"smoothing along the face lowers the sheet peak by {100 * bias:.1f} % of the sheet density")
+    return (f"sheet half-thickness L = {args.sheet:g} = {cells_per_sheet:g} cells"
+            + ("" if cells_per_sheet >= 4 else " (under 4 cells: the sheet is under-resolved)"))
 
 
 def analyse(args, sheet, out):
     path = out / "timeseries.npz"
-    has_face_numbers = path.exists() and "face_n_xupper" in np.load(path).files
+    has_face_numbers = path.exists() and "Phi_mid" in np.load(path).files
     if args.analyse_only and path.exists() and has_face_numbers:
         series = dict(np.load(path))
         run = None
@@ -409,6 +509,9 @@ def analyse(args, sheet, out):
         f"= {sheet.drive / sheet.lobe_alfven:+.2f} B0 V_A,b; open x faces, stiffness {args.stiffness:g}; ramp {args.ramp:g}",
         f"influx expected once ramped: {2 * args.background * args.vin * sheet.length[0]:.2f} per unit time",
         resolution_line(args) + f"; wave_memory {args.wave_memory:g}",
+        layer_line(args),
+        ("level 1: static box, coarse cells x " + f"[{args.refine_box[0]}, {args.refine_box[1]}], y [{args.refine_box[2]}, "
+         f"{args.refine_box[3]}]" if args.refine_box else "level 0 only"),
         "",
         "     t | E_z(X)/E_drv  x_X  B_up  V_A,up | E_z mean on faces: x-lo  x-up  y-lo  y-up | V_x out: x-lo  x-up  max"
         " | mass  budget | flux budgets: Phi_y  Phi_x | stuck x-up: n  B_y  V_x",
@@ -423,6 +526,7 @@ def analyse(args, sheet, out):
             f" |             {series['stuck_n_xupper'][k]:+.3f}  {series['stuck_By_xupper'][k]:+.3f}  {series['stuck_Vx_xupper'][k]:+.3f}"
         )
     lines += face_lines(series, args, sheet)
+    lines += reconnection_lines(series, args, sheet)
     if run is not None:
         n, ux, Ez, ratio = face_profiles(run, t[-1], args)
         lines += ["", f"x-upper face at t = {t[-1]:g}, along y (every 4th node): n, u_x, E_z, inward/outward particle flux"]
@@ -444,6 +548,11 @@ def movie(args, sheet, out, series):
     extent = (0.0, args.cells[0] * args.dx, 0.0, args.cells[1] * args.dx)
     faces = {"xlower": "open", "xupper": "open", "ylower": "driven", "yupper": "driven"}
     rate = series["Ez_X"] / sheet.drive
+    up_rate = np.abs(series["Ez_X"]) / np.maximum(series["B_up"] * series["VA_up"], 1e-12)
+    y = np.arange(args.cells[1] + 1) * args.dx
+    has_face_numbers = "face_Pxx_xupper" in series
+    if not has_face_numbers:
+        raise ValueError("timeseries.npz has no face numbers: run --analyse-only once more without the cache")
 
     def draw(fig, k):
         def rate_plot(ax):
@@ -451,18 +560,38 @@ def movie(args, sheet, out, series):
             ax.plot(t[: k + 1], rate[: k + 1], color="tab:red", lw=1.5, label="E_z(X) / E_drive")
             for name, colour in (("xlower", "tab:orange"), ("xupper", "tab:orange")):
                 ax.plot(t[: k + 1], series[f"Ez_mean_{name}"][: k + 1] / sheet.drive, color=colour, lw=0.8)
+            ax.plot(t[: k + 1], up_rate[: k + 1] * 10, color="tab:green", lw=1, label="10 E_z(X) / (B_up V_A,up)")
             ax.axhline(1.0, color="k", ls=":", lw=0.8)
             ax.set_xlabel("t")
             ax.set_ylabel("/ E_drive")
             ax.set_ylim(-0.2, 1.6)
-            ax.set_title("rate at the X point (red) and mean E_z on the open faces (orange)", fontsize=9)
+            ax.legend(fontsize=7, loc="upper left")
+            ax.set_title("rate at the X point (red), in upstream units x 10 (green), mean E_z on the open faces "
+                         "(orange)", fontsize=8)
+
+        def injection_plot(ax):
+            n, u_out, Pxx = (series[f"face_{key}_xupper"][k] for key in ("n", "uout", "Pxx"))
+            inward, outward, vt = particle_split(n, u_out, Pxx)
+            ax.plot(y, outward, color="tab:red", lw=1.2, label="outward")
+            ax.plot(y, inward, color="tab:blue", lw=1.2, label="inward (injected by the open side)")
+            top = 1.05 * max(np.nanmax(outward), np.nanmax(inward), 1e-6)
+            ax.fill_between(y, 0, top, where=vt > u_out, color="tab:blue", alpha=0.08, step="mid",
+                            label="v_th > u_out")
+            ax.fill_between(y, 0, top, where=series["face_exhaust_xupper"][k].astype(bool), color="tab:red",
+                            alpha=0.08, step="mid", label="exhaust (|B_x| < B0/2)")
+            ax.set_ylim(0, top)
+            ax.set_xlabel("y along the x-upper face")
+            ax.set_ylabel("particle flux")
+            ax.legend(fontsize=7, loc="upper left")
+            ax.set_title("gross particle fluxes through the x-upper face (Maxwellian split of n, u_x, P_xx)",
+                         fontsize=8)
 
         map_frame(fig, {"J_z (lines: field lines)": maps["Jz"][k], "n": maps["n"][k], "V_x": maps["Vx"][k],
                         "E_z": maps["Ez"][k]}, extent, faces,
                   f"{out.name}   t = {t[k]:.1f}   (orange: open faces, blue: driven faces)",
-                  contours=maps["A"][k], side_plot=rate_plot)
+                  boxes=refined_box_extent(args), contours=maps["A"][k], side_plot=[rate_plot, injection_plot])
 
-    frames = render_frames(out / "frames", t.size, draw, figsize=(13, 10))
+    frames = render_frames(out / "frames", t.size, draw, figsize=(13, 12))
     assemble(frames, out / "harris.mp4")
 
 

@@ -282,10 +282,11 @@ def pulse_movie(run_dir, reference_dir, background, title=""):
 def map_frame(fig, maps, extent, faces, title, boxes=(), contours=None, side_plot=None):
     """One frame: one panel per map (name -> 2D array [x, y] on nodes), the domain faces drawn in colour
     (faces: {'xlower': kind, ...}, kind in FACE_COLOURS), optional rectangles (patch boxes, in x, y units),
-    optional contour lines (a flux function, same shape) and an optional side plot fn(ax)."""
+    optional contour lines (a flux function, same shape) and optional side plots: fn(ax) or a list of them."""
     from matplotlib.patches import Rectangle
 
-    panels = len(maps) + (1 if side_plot else 0)
+    side_plots = [] if side_plot is None else (list(side_plot) if isinstance(side_plot, (list, tuple)) else [side_plot])
+    panels = len(maps) + len(side_plots)
     columns = 2
     rows = (panels + 1) // 2
     axes = fig.subplots(rows, columns, squeeze=False).ravel()
@@ -312,8 +313,8 @@ def map_frame(fig, maps, extent, faces, title, boxes=(), contours=None, side_plo
         for (bx0, by0, bx1, by1) in boxes:
             ax.add_patch(Rectangle((bx0, by0), bx1 - bx0, by1 - by0, fill=False, edgecolor="magenta", lw=1.2))
         ax.set_title(label, fontsize=10)
-    if side_plot:
-        side_plot(axes[len(maps)])
+    for offset, plot in enumerate(side_plots):
+        plot(axes[len(maps) + offset])
     for ax in axes[panels:]:
         ax.axis("off")
     fig.suptitle(title, fontsize=11)
