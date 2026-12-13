@@ -6,9 +6,12 @@
 
 #include "tests/core/numerics/boundary_condition/mhd_bc_test_fixtures.hpp"
 
+#include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace PHARE::core;
@@ -201,7 +204,7 @@ TEST(WindChargeVelocity, isTheChargeWeightedVelocityOfTheWind)
     std::vector<ParticleBoundaryInfo> const pops{population("protons", 1.0),
                                                  population("alpha", 2.0)};
 
-    auto const v = windChargeVelocity(wind, pops);
+    auto const v = uniformValues(windChargeVelocity<1>(wind, pops));
 
     double const qn = 1.0 * 1.0 + 2.0 * 0.05;
     EXPECT_DOUBLE_EQ((1.0 * 1.0 * 2.0 + 2.0 * 0.05 * 2.5) / qn, v[0]);
@@ -217,7 +220,7 @@ TEST(WindChargeVelocity, isTheCommonVelocityWhenAllPopulationsShareIt)
     std::vector<ParticleBoundaryInfo> const pops{population("protons", 1.0),
                                                  population("alpha", 2.0)};
 
-    auto const v = windChargeVelocity(wind, pops);
+    auto const v = uniformValues(windChargeVelocity<1>(wind, pops));
 
     EXPECT_DOUBLE_EQ(2.0, v[0]);
     EXPECT_DOUBLE_EQ(0.3, v[1]);
@@ -231,7 +234,7 @@ TEST(WindChargeVelocity, ignoresThePopulationsNotInTheWind)
     std::vector<ParticleBoundaryInfo> const pops{population("protons", 1.0),
                                                  population("beam", 1.0)};
 
-    EXPECT_DOUBLE_EQ(2.0, windChargeVelocity(wind, pops)[0]);
+    EXPECT_DOUBLE_EQ(2.0, windChargeVelocity<1>(wind, pops)[0].uniformValue());
 }
 
 TEST(WindChargeVelocity, refusesAWindWithoutCharge)
@@ -240,7 +243,99 @@ TEST(WindChargeVelocity, refusesAWindWithoutCharge)
     addWindPopulation(wind, "protons", 1.0, {2.0, 0.0, 0.0});
     std::vector<ParticleBoundaryInfo> const pops{population("protons", 0.0)};
 
-    EXPECT_THROW(windChargeVelocity(wind, pops), std::runtime_error);
+    EXPECT_THROW(windChargeVelocity<1>(wind, pops), std::runtime_error);
+}
+
+
+namespace
+{
+// a user function f(x, t), as pyphare gives it: one value per point
+PHARE::initializer::SpaceTimeFunction<1> userFunction(double (*f)(double x, double t))
+{
+    return [f](Span<double const> const& x, double const t) -> std::shared_ptr<Span<double>> {
+        std::vector<double> values(x.size());
+        std::transform(x.begin(), x.end(), values.begin(),
+                       [&](double const xi) { return f(xi, t); });
+        return std::make_shared<VectorSpan<double>>(std::move(values));
+    };
+}
+
+FaceProfile<1>::points_type pointsAt(std::vector<double> x)
+{
+    return {std::move(x)};
+}
+} // namespace
+
+// the wind may depend on the position and the time: V_q is then the charge-weighted velocity
+// of the wind at each point, at that time
+TEST(WindChargeVelocity, followsAWindThatDependsOnThePositionAndTheTime)
+{
+    PHAREDict wind;
+    addWindPopulation(wind, "protons", 1.0, {2.0, 0.0, 0.0});
+    addWindPopulation(wind, "alpha", 0.05, {2.5, 0.1, 0.0});
+    wind["alpha"]["density"] = userFunction([](double x, double t) { return 0.05 * (1. + x) * t; });
+    wind["protons"]["velocity"]["x"] = userFunction([](double x, double t) { return 2.0 + x - t; });
+    std::vector<ParticleBoundaryInfo> const pops{population("protons", 1.0),
+                                                 population("alpha", 2.0)};
+
+    auto const v = windChargeVelocity<1>(wind, pops);
+
+    EXPECT_FALSE(v[0].isUniform());
+    EXPECT_FALSE(v[1].isUniform()); // through the alpha density
+
+    auto const points = pointsAt({-0.5, 0.25});
+    double const time = 2.0;
+    auto const vx     = v[0].at(points, time);
+    auto const vy     = v[1].at(points, time);
+    for (std::size_t point = 0; point < 2; ++point)
+    {
+        double const x      = points[0][point];
+        double const alphaN = 0.05 * (1. + x) * time;
+        double const qn     = 1.0 * 1.0 + 2.0 * alphaN;
+        EXPECT_DOUBLE_EQ((1.0 * (2.0 + x - time) + 2.0 * alphaN * 2.5) / qn, vx[point]);
+        EXPECT_DOUBLE_EQ((2.0 * alphaN * 0.1) / qn, vy[point]);
+    }
+    for (double const vz : v[2].at(points, time))
+        EXPECT_DOUBLE_EQ(0., vz); // no population moves along z
+}
+
+TEST(WindChargeVelocity, refusesAWindWhoseChargeVanishesSomewhere)
+{
+    PHAREDict wind;
+    addWindPopulation(wind, "protons", 1.0, {2.0, 0.0, 0.0});
+    wind["protons"]["density"] = userFunction([](double x, double) { return x; });
+    std::vector<ParticleBoundaryInfo> const pops{population("protons", 1.0)};
+
+    auto const v = windChargeVelocity<1>(wind, pops);
+
+    EXPECT_NO_THROW(std::ignore = v[0].at(pointsAt({0.5}), 0.));
+    EXPECT_THROW(std::ignore = v[0].at(pointsAt({0.5, 0.}), 0.), std::runtime_error);
+}
+
+TEST(MotionalElectricField, isMinusVCrossB)
+{
+    std::array<double, 3> const V{2.0, 0.5, -0.3}, B{1.0, 0.4, 0.7};
+
+    auto const E
+        = uniformValues(motionalElectricField(uniformProfiles<1>(V), uniformProfiles<1>(B)));
+
+    EXPECT_DOUBLE_EQ(-(V[1] * B[2] - V[2] * B[1]), E[0]);
+    EXPECT_DOUBLE_EQ(-(V[2] * B[0] - V[0] * B[2]), E[1]);
+    EXPECT_DOUBLE_EQ(-(V[0] * B[1] - V[1] * B[0]), E[2]);
+}
+
+TEST(MotionalElectricField, followsAVelocityThatDependsOnThePositionAndTheTime)
+{
+    auto V = uniformProfiles<1>(std::array<double, 3>{2.0, 0.5, -0.3});
+    V[0] = FaceProfile<1>::fromUserFunction(userFunction([](double x, double t) { return x * t; }));
+    std::array<double, 3> const B{1.0, 0.4, 0.7};
+
+    auto const E = motionalElectricField(V, uniformProfiles<1>(B));
+
+    EXPECT_TRUE(E[0].isUniform()); // E_x does not read V_x
+    double const x = 0.3, time = 4.0;
+    EXPECT_DOUBLE_EQ(-(-0.3 * B[0] - (x * time) * B[2]), E[1].at(pointsAt({x}), time)[0]);
+    EXPECT_DOUBLE_EQ(-((x * time) * B[1] - 0.5 * B[0]), E[2].at(pointsAt({x}), time)[0]);
 }
 
 

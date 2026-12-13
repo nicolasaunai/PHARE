@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <limits>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -581,6 +582,112 @@ TEST(InflowConstructor, theMessageNamesThePopulationAndTheValue)
         EXPECT_NE(std::string::npos, what.find("density")) << what;
         EXPECT_NE(std::string::npos, what.find("-2")) << what;
     }
+}
+
+
+// The plasma of the face may depend on the position and the time: the stock of a cell is the
+// Maxwellian of the plasma at the centre of that cell, at the time of the draw.
+namespace
+{
+using Profile2D = FaceProfile<2>;
+
+// a user function f(x, y, t), as pyphare gives it: one value per point
+Profile2D profileOf(double (*f)(double x, double y, double t))
+{
+    return Profile2D::fromUserFunction([f](Span<double const> const& x, Span<double const> const& y,
+                                           double const t) -> std::shared_ptr<Span<double>> {
+        std::vector<double> values(x.size());
+        for (std::size_t point = 0; point < values.size(); ++point)
+            values[point] = f(x[point], y[point], t);
+        return std::make_shared<VectorSpan<double>>(std::move(values));
+    });
+}
+} // namespace
+
+TEST_F(InflowMoments2D, drawsInEachCellThePlasmaOfThatCellAtThatTime)
+{
+    // the density grows along the face, V_y with the time; cold along y: v_y is V_y exactly
+    InflowT varying{
+        profileOf([](double, double y, double) { return 1. + y; }),
+        {Profile2D{1.}, profileOf([](double, double, double t) { return 0.5 * t; }), Profile2D{0.}},
+        {Profile2D{.3}, Profile2D{0.}, Profile2D{.3}},
+        ParticleBoundaryInfo{"protons", ppc, 42}};
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+
+    apply(varying, ParticleBoundaryStage::Init, arrays, moments, time);
+
+    EXPECT_EQ(ghostBox.size() * ppc, arrays.stock.size());
+    double const dy = 0.1;
+    for (auto const& particle : arrays.stock)
+    {
+        double const yOfCellCentre = (particle.iCell[1] + 0.5) * dy;
+        EXPECT_DOUBLE_EQ((1. + yOfCellCentre) / ppc, particle.weight);
+        EXPECT_DOUBLE_EQ(0.5 * time, particle.v[1]);
+    }
+}
+
+TEST_F(InflowMoments2D, functionsThatGiveTheNumbersDrawTheSameParticles)
+{
+    InflowT fromFunctions{
+        profileOf([](double, double, double) { return density; }),
+        {profileOf([](double, double, double) { return 1.; }), Profile2D{0.}, Profile2D{0.}},
+        {Profile2D{.3}, profileOf([](double, double, double) { return .3; }), Profile2D{.3}},
+        ParticleBoundaryInfo{"protons", ppc, 42}};
+    Arrays fromNumbers{particleBox}, drawn{particleBox};
+    Moments moments{layout};
+
+    apply(inflow, ParticleBoundaryStage::Init, fromNumbers, moments);
+    apply(fromFunctions, ParticleBoundaryStage::Init, drawn, moments);
+
+    expectSameParticles(fromNumbers.stock, drawn.stock); // bit for bit
+}
+
+TEST_F(InflowMoments2D, aCellWithNoDensityDrawsNothing)
+{
+    // a jet through the upper part of the face: nothing below y = 0.2 (cells j < 2)
+    InflowT jet{profileOf([](double, double y, double) { return y < 0.2 ? 0. : 1.; }),
+                {Profile2D{1.}, Profile2D{0.}, Profile2D{0.}},
+                {Profile2D{.3}, Profile2D{.3}, Profile2D{.3}},
+                ParticleBoundaryInfo{"protons", ppc, 42}};
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+
+    apply(jet, ParticleBoundaryStage::Init, arrays, moments);
+
+    ASSERT_FALSE(arrays.stock.size() == 0);
+    for (auto const& particle : arrays.stock)
+        EXPECT_GE(particle.iCell[1], 2);
+}
+
+// a number without meaning is refused by the constructor; the value of a function can only be
+// refused when it is drawn
+TEST_F(InflowMoments2D, refusesAFunctionThatGivesAPlasmaWithoutMeaning)
+{
+    std::array<Profile2D, 3> const V{Profile2D{1.}, Profile2D{0.}, Profile2D{0.}};
+    std::array<Profile2D, 3> const vth{Profile2D{.3}, Profile2D{.3}, Profile2D{.3}};
+    auto const pop = ParticleBoundaryInfo{"protons", ppc, 42};
+    auto const nan
+        = [](double, double, double) { return std::numeric_limits<double>::quiet_NaN(); };
+    Arrays arrays{particleBox};
+    Moments moments{layout};
+
+    InflowT negativeDensity{profileOf([](double, double y, double) { return 0.3 - y; }), V, vth,
+                            pop};
+    EXPECT_THROW(apply(negativeDensity, ParticleBoundaryStage::Init, arrays, moments),
+                 std::runtime_error);
+
+    InflowT nanVelocity{Profile2D{1.}, {profileOf(nan), Profile2D{0.}, Profile2D{0.}}, vth, pop};
+    EXPECT_THROW(apply(nanVelocity, ParticleBoundaryStage::Init, arrays, moments),
+                 std::runtime_error);
+
+    InflowT negativeVth{
+        Profile2D{1.},
+        V,
+        {Profile2D{.3}, profileOf([](double, double, double) { return -0.1; }), Profile2D{.3}},
+        pop};
+    EXPECT_THROW(apply(negativeVth, ParticleBoundaryStage::Init, arrays, moments),
+                 std::runtime_error);
 }
 
 

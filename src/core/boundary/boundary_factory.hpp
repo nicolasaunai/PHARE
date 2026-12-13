@@ -6,6 +6,7 @@
 #include "core/data/field/field_traits.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
 #include "core/models/quantities/mhd_quantities.hpp"
+#include "core/numerics/boundary_condition/face_profile.hpp"
 #include "core/numerics/boundary_condition/open_face_state.hpp"
 #include "core/numerics/boundary_condition/ramp.hpp"
 #include "core/numerics/hybrid_inflow/hybrid_inflow_wind.hpp"
@@ -490,6 +491,10 @@ private:
      *  goes out, pyphare lets the wind point out for this type) through mirror fields, and
      *  data["B"] is not needed. Fixed E only: a driven face, E_t is the drive and B_t floats.
      *
+     *  The plasma (the density, velocity and vth of each population) and data["B"] are numbers,
+     *  or user functions of the position and the time (FaceProfile): the particles are drawn
+     *  from the plasma at their cell and time, B and E = -V_q x B are imposed node by node.
+     *
      *  data["ramp_time"] (default 0, none): the drive rises smoothly from 0 (Ramp): the imposed
      *  E and the bulk velocity of the drawn particles are both factor(t) x their value, so they
      *  stay consistent. B, the densities and the thermal velocities are not ramped.
@@ -517,7 +522,8 @@ private:
             // population it would only say "no positive charge density", without the name
             refuse_unknown_wind_populations_(data["populations"], quantities);
 
-            auto const v    = windChargeVelocity(data["populations"], quantities.populations);
+            auto const Vq
+                = windChargeVelocity<dimension>(data["populations"], quantities.populations);
             auto const ramp = ramp_of_(data);
 
             register_scalars_none_(boundary, quantities);
@@ -539,7 +545,7 @@ private:
                         if (fixed.E)
                             boundary->template registerFieldCondition<
                                 FieldBoundaryConditionType::Dirichlet>(
-                                quantity, motional_electric_field_(v, face_B_(data)),
+                                quantity, motionalElectricField(Vq, face_B_(data)),
                                 DirichletExtrapolation::Constant, ramp);
                         else
                             boundary->template registerFieldCondition<
@@ -571,16 +577,9 @@ private:
     }
 
     //! the "B" of a hybrid inflow face: present when a field reads it (checked by the caller)
-    static std::array<double, 3> face_B_(initializer::PHAREDict const& data)
+    static std::array<FaceProfile<dimension>, 3> face_B_(initializer::PHAREDict const& data)
     {
-        return initializer::parseDimXYZType<double, 3>(data, "B");
-    }
-
-    //! E = -V x B, the electric field of a plasma moving at V across B
-    static std::array<double, 3> motional_electric_field_(std::array<double, 3> const& V,
-                                                          std::array<double, 3> const& B)
-    {
-        return {V[2] * B[1] - V[1] * B[2], V[0] * B[2] - V[2] * B[0], V[1] * B[0] - V[0] * B[1]};
+        return faceProfiles<dimension>(data, "B");
     }
 
     /** @brief Register boundary conditions to make a hybrid open face with the Daughton
@@ -705,9 +704,9 @@ private:
                 if (windPopulations.contains(pop.name))
                 {
                     auto const& wind   = windPopulations[pop.name];
-                    auto const density = wind["density"].template to<double>();
-                    auto const v   = initializer::parseDimXYZType<double, 3>(wind, "velocity");
-                    auto const vth = initializer::parseDimXYZType<double, 3>(wind, "vth");
+                    auto const density = faceProfile<dimension>(wind["density"]);
+                    auto const v       = faceProfiles<dimension>(wind, "velocity");
+                    auto const vth     = faceProfiles<dimension>(wind, "vth");
                     boundary
                         ->template registerParticleCondition<ParticleBoundaryConditionType::Inflow>(
                             pop.name, density, v, vth, pop, ramp);

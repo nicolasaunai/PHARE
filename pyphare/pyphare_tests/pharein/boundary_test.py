@@ -543,7 +543,11 @@ class TestPrescribedHybridFaceInputs(unittest.TestCase):
         def check(velocity):
             bc = self._resolve(velocity=velocity)
             boundary.check_ghost_layer_crossing(
-                {"xlower": bc}, time_step=0.01, dl=[0.1, 0.1], interp_order=1
+                {"xlower": bc},
+                time_step=0.01,
+                cells=[20, 20],
+                dl=[0.1, 0.1],
+                interp_order=1,
             )
 
         with self.assertWarnsRegex(UserWarning, "xlower.*protons"):
@@ -552,6 +556,111 @@ class TestPrescribedHybridFaceInputs(unittest.TestCase):
             warnings.simplefilter("error")
             check(self._outward("xlower", speed=5.0))  # (5 + 0.9) 0.01 <= 0.1
             check(0.0)
+            # a function is read where it is largest on the face (y < 2): 5 here
+            check([lambda x, y: -5.0 - 5.0 * (y > 3.0), 0.0, 0.0])
+        with self.assertWarnsRegex(UserWarning, "xlower.*protons"):
+            check([lambda x, y: -5.0 - 5.0 * (y > 1.0), 0.0, 0.0])  # 10 for 1 < y < 2
+
+    # The plasma of the face may vary along the face and in time: a quantity is a number, or a
+    # function of the coordinates, optionally followed by the time.
+    def test_a_quantity_may_be_a_function_of_the_coordinates_and_the_time(self):
+        import numpy as np
+
+        bc = self._resolve(
+            velocity=[lambda x, y, t: 1.0 + np.sin(t) * y, 0.0, 0.0],
+            B=[1.0, 0.0, lambda x, y: 2.0],
+            populations={
+                "protons": {
+                    "density": lambda x, y: 1 + y.astype(int),
+                    "vth": [0.3, lambda x, y, t: 0.1 * t, 0.3],
+                }
+            },
+        )
+        x, y = np.zeros(3), np.array([0.5, 1.5, 2.5])
+
+        # C++ calls every function with the coordinates and the time, and reads floats
+        density = bc.populations["protons"]["density"](x, y, 7.0)
+        np.testing.assert_array_equal([1.0, 2.0, 3.0], density)  # f(x, y): any time
+        self.assertEqual(np.float64, density.dtype)
+        np.testing.assert_allclose(1.0 + np.sin(2.0) * y, bc.velocity[0](x, y, 2.0))
+        # a function that returns a number gives it at every point
+        np.testing.assert_array_equal([2.0] * 3, bc.B[2](x, y, 0.0))
+        np.testing.assert_allclose([0.4] * 3, bc.populations["protons"]["vth"][1](x, y, 4.0))
+        # the numbers stay numbers
+        self.assertEqual(0.0, bc.velocity[1])
+        self.assertEqual(1.0, bc.B[0])
+        # the face velocity is that of the population
+        self.assertIs(bc.velocity, bc.populations["protons"]["velocity"])
+
+    def test_a_function_takes_the_coordinates_and_optionally_the_time(self):
+        for bad in (lambda x: 1.0, lambda x, y, t, extra: 1.0, lambda *coordinates: 1.0):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "coordinate"):
+                self._resolve(B=[1.0, 0.0, bad])
+
+    def test_an_argument_with_a_default_is_not_taken_for_the_time(self):
+        import functools
+
+        import numpy as np
+
+        def scaled(x, y, amplitude):
+            return amplitude + 0 * y
+
+        x, y = np.zeros(2), np.ones(2)
+        for bz in (lambda x, y, amplitude=0.3: amplitude + 0 * y, functools.partial(scaled, amplitude=0.3)):
+            with self.subTest(bz=bz):
+                bc = self._resolve(B=[1.0, 0.0, bz])
+                np.testing.assert_array_equal([0.3, 0.3], bc.B[2](x, y, 7.0))
+
+    def test_a_normal_velocity_given_as_a_function_must_enter_too(self):
+        def check(location, face_type, normal_speed):
+            velocity = [0.0, 0.0, 0.0]
+            velocity["xy".index(location[0])] = normal_speed
+            bc = self._resolve(location, type=face_type, velocity=velocity)
+            boundary.check_function_winds_enter({location: bc}, cells=[20, 20], dl=[0.1, 0.1])
+
+        inflow = "super-magnetofast-hybrid-inflow"
+        check("xlower", inflow, lambda x, y: 1.0 + y)  # enters everywhere
+        check("yupper", inflow, lambda x, y: -1.0 - x)
+        with self.assertRaisesRegex(ValueError, "xlower.*protons|protons.*xlower"):
+            check("xlower", inflow, lambda x, y: 1.0 - y)  # leaves for y > 1
+        with self.assertRaisesRegex(ValueError, "yupper"):
+            check("yupper", inflow, lambda x, y: 1.0)
+        # a prescribed face lets a known plasma out
+        check("xlower", "prescribed-hybrid-face", lambda x, y: 1.0 - y)
+
+    def test_populate_dict_writes_a_function_as_a_function_of_space_and_time(self):
+        class Recorder:
+            def __init__(self):
+                self.values, self.functions = {}, {}
+
+            def add_enum_int(self, path, enum, member):
+                self.values[path] = member
+
+            def add_double(self, path, val):
+                self.values[path] = val
+
+            add_bool = add_double
+
+            def add_space_time_function(self, ndim, path, fn):
+                self.functions[path] = (ndim, fn)
+
+        bc = self._resolve(
+            B=[1.0, 0.0, lambda x, y: 2.0],
+            populations={
+                "protons": {"density": lambda x, y, t: 1.0 + t, "vth": [0.3] * 3}
+            },
+        )
+        dp = Recorder()
+        bc.populate_dict(dp, "bc", 2)
+
+        self.assertEqual(
+            {"bc/B/z", "bc/populations/protons/density"}, set(dp.functions)
+        )
+        ndim, density = dp.functions["bc/populations/protons/density"]
+        self.assertEqual(2, ndim)
+        self.assertIs(bc.populations["protons"]["density"], density)
+        self.assertEqual(1.0, dp.values["bc/B/x"])  # the numbers are written as before
+        self.assertNotIn("bc/B/z", dp.values)
 
 
 class TestGhostLayerCrossing(unittest.TestCase):
@@ -1123,6 +1232,13 @@ class TestPrescribedFaceIsTheBaseOfTheInflow(unittest.TestCase):
         # the same B_n as the box: accepted
         face["B"] = [0.5, 0, 0]
         check(self._resolve(**face))
+        # a normal B given as a function is read on the face at t = 0, as the initial B is
+        # (also on a restart)
+        face["B"] = [lambda x, t: 0.5 + t, 0, 0]
+        check(self._resolve(**face))
+        face["B"] = [lambda x, t: 0.6 + t, 0, 0]
+        with self.assertRaisesRegex(ValueError, "xlower"):
+            check(self._resolve(**face))
 
 
 class TestRampTime(unittest.TestCase):
