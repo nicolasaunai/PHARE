@@ -104,7 +104,14 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from open_common import add_wave_memory_argument, level0_nodes, wave_memory_of, wave_memory_suffix  # noqa: E402
+from open_common import (  # noqa: E402
+    add_wave_memory_argument,
+    level0_nodes,
+    reference_options,
+    reference_suffix,
+    wave_memory_of,
+    wave_memory_suffix,
+)
 
 WORKTREE = Path(__file__).resolve().parents[3]
 B0 = 1.0
@@ -235,7 +242,8 @@ def out_dir(args):
         return Path(args.out)
     sheet = f"_L{args.sheet:g}" if args.sheet != 1.0 else ""
     refined = "" if args.refine == "none" else f"_amr{args.refine}"
-    name = (f"vin{args.vin:g}_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}_nb{args.background:g}{sheet}"
+    name = (f"vin{args.vin:g}_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
+            f"_nb{args.background:g}{sheet}"
             f"_c{args.cells[0]}x{args.cells[1]}{refined}{args.tag}")
     return WORKTREE / "build" / "runs" / "harris" / name
 
@@ -263,6 +271,7 @@ def boundaries(args, sheet):
             entry["total_pressure"] = sheet.total_pressure
         if args.wave_memory > 0:
             entry["wave_memory"] = float(args.wave_memory)
+        entry.update(reference_options(args))
         if args.layer_nu > 0:
             entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
         return entry

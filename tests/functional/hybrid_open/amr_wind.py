@@ -10,7 +10,7 @@ touching x-upper (pyphare accepts it since A10). Nothing should happen, on eithe
                    --bz). With B_x != 0 the open face holds the incoming Alfven wave on its nodes, on every level,
                    from level-0 references per coarse face cell: the checks below marked (B_n) look at that.
 
-    --face open    the open face (default stiffness 0.5, total_pressure = the wind's)
+    --face open    the open face (its reference read inside the box: --reference-inside, open_common.py)
     --face s1      the known wind drawn at the face (prescribed-hybrid-face, fixed_B = fixed_E = False)
     --refine none  the same run without level 1: the reference of F1
 
@@ -61,6 +61,9 @@ from open_common import (  # noqa: E402
     level0_nodes,
     odd_even,
     odd_even_in_sigma,
+    reference_options,
+    reference_suffix,
+    stiffness_of,
     wave_memory_of,
     wave_memory_suffix,
     yee_profile,
@@ -82,7 +85,8 @@ DRIFT_LIMIT = 0.02  # worst |band mean| of B_t - B_t,wind and V_t: the 1D winds 
 def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--face", default="open", choices=("open", "s1"))
-    parser.add_argument("--stiffness", type=float, default=0.5)
+    parser.add_argument("--stiffness", type=float, default=None,
+                        help="r of the open face (default: 0, or 0.5 with --reference-inside 0)")
     add_wave_memory_argument(parser)
     parser.add_argument("--refine", default="static", choices=("static", "none"))
     parser.add_argument("--box-cells", type=int, default=16, help="coarse cells of the level-1 box along x and y")
@@ -111,6 +115,7 @@ def parse():
     if args.bz is None:
         args.bz = 1.0 if args.bx == 0.0 and args.by == 0.0 else 0.0
     # resolved here: the run name carries it (L / c_f of the level-0 box along x, as wind.py)
+    args.stiffness = stiffness_of(args)
     args.wave_memory = wave_memory_of(args, args.cells[0] * args.dx,
                                       face_wave_speed(DENSITY, args.vth, args.te, field_of(args)))
     return args
@@ -141,7 +146,8 @@ class Wind:
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    face = f"open_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}" if args.face == "open" else "s1"
+    face = (f"open_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
+            if args.face == "open" else "s1")
     only_bz = args.bx == 0.0 and args.by == 0.0 and args.bz == 1.0  # the names of the first runs
     fields = "" if only_bz else "_".join(f"{c}{getattr(args, c):g}" for c in ("bx", "by", "bz") if getattr(args, c)) + "_"
     return WORKTREE / "build" / "runs" / "amr_wind" / f"{fields}{face}_{args.refine}{args.tag}"
@@ -167,7 +173,8 @@ def setup(args, wind, out):
     upper = ({"type": "prescribed-hybrid-face", **known, "fixed_B": False, "fixed_E": False} if args.face == "s1"
              else {"type": "open", "stiffness": args.stiffness,
                    **({"total_pressure": wind.total_pressure} if args.stiffness > 0 else {}),
-                   **({"wave_memory": float(args.wave_memory)} if args.wave_memory > 0 else {})})
+                   **({"wave_memory": float(args.wave_memory)} if args.wave_memory > 0 else {}),
+                   **reference_options(args)})
     refinement = {}
     if args.refine == "static":
         refinement = {"refinement_boxes": {"L0": {"B0": level1_box(args)}}}

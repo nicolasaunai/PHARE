@@ -73,7 +73,7 @@ Usage:
     mpirun --bind-to none -n 2 python3 pulse.py --kind fast --warm --faces periodic --cells 400
     mpirun --bind-to none -n 2 python3 pulse.py --kind fast --warm --ref <warm reference>/profiles.npz
     mpirun --bind-to none -n 2 python3 pulse.py --kind alfven --warm --eps 0 --no-movie  # its twin (same -n)
-    mpirun --bind-to none -n 2 python3 pulse.py --kind alfven --warm --stiffness 0.5 \
+    mpirun --bind-to none -n 2 python3 pulse.py --kind alfven --warm \
         --twin <eps 0 run>/profiles.npz                                                  # today's open face
     mpirun --bind-to none -n 2 python3 pulse.py --kind alfven --warm --faces s1         # a held state
 """
@@ -92,6 +92,9 @@ from open_common import (  # noqa: E402
     collect_profiles,
     fast_speed,
     wave_memory_of,
+    reference_options,
+    reference_suffix,
+    stiffness_of,
     wave_memory_suffix,
 )
 
@@ -120,7 +123,8 @@ def parse():
     parser.add_argument("--vth", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.5)
     parser.add_argument("--warm", action="store_true", help="the plasma of the wind matrix: vth 0.3, T_e 0.1")
-    parser.add_argument("--stiffness", type=float, default=0.5, help="r of the open faces (0 drifts: not for sub-fast)")
+    parser.add_argument("--stiffness", type=float, default=None,
+                        help="r of the open faces (default: 0, or 0.5 with --reference-inside 0)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
     add_wave_memory_argument(parser)
     parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open faces)")
@@ -143,6 +147,7 @@ def parse():
     if args.warm:
         args.vth, args.te = WARM_VTH, WARM_TE
     # resolved here: the run name carries it (L / c of the short box, at the speed of the pulse)
+    args.stiffness = stiffness_of(args)
     args.wave_memory = wave_memory_of(args, args.cells * args.dx, Pulse(args).speed)
     return args
 
@@ -182,7 +187,8 @@ def final_time(args, pulse):
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    stiff = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}" if args.faces == "open" else ""
+    stiff = (f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
+             if args.faces == "open" else "")
     plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
     pulse_part = ("" if args.eps == DEFAULT_EPS else f"_eps{args.eps:g}") + (f"_angle{args.angle:g}" if args.angle else "")
     sampling = "" if args.ppc == DEFAULT_PPC else f"_ppc{args.ppc}"
@@ -208,6 +214,7 @@ def face(args, pulse):
             entry[key] = getattr(args, key)
     if args.wave_memory > 0:
         entry["wave_memory"] = float(args.wave_memory)
+    entry.update(reference_options(args))
     if args.layer_nu > 0:
         entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
     return entry

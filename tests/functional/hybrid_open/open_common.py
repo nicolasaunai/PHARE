@@ -10,8 +10,9 @@ Helpers shared by the open-boundary functional scripts (wind.py, pulse.py, harri
     odd_even(values)                amplitude of the 2 dx (sawtooth) mode in a short window
     level0_map(hier, name, cells)   one field of level 0 as a 2D array at its own nodes (no recentring)
     structure_along_face(map)       rms over y of a 2D map [.., x, y], at each x (the y mean removed)
-    add_wave_memory_argument(parser)  --wave-memory, the open face key wave_memory (default 4 L / c_f)
-    wave_memory_of(args, length, fast)  its value: the one given, else WAVE_MEMORY_CROSSINGS L / c_f
+    add_wave_memory_argument(parser)  --reference-inside (default 8) and --wave-memory: the setting of the open faces
+    stiffness_of(args), wave_memory_of(args, length, fast)  the keys of the settings of before (--reference-inside 0)
+    reference_options(args), reference_suffix(args)  the key reference_inside, and its part of a run name
     face_wave_speed(n, vth, Te, B)  the c_f of the open face, (3 P_i + P_e + B_t^2) / rho
     alfven_characteristics(profiles)  the transverse Alfven invariants moving toward +x and toward -x
 
@@ -230,17 +231,34 @@ def structure_along_face(maps):
     return np.sqrt(np.nanmean((maps - np.nanmean(maps, axis=-1, keepdims=True)) ** 2, axis=-1))
 
 
-WAVE_MEMORY_CROSSINGS = 4  # default wave_memory, in fast crossings of the box along the face normal
+INSIDE_REFERENCE_CELLS = 8  # default of the open face key reference_inside (pyphare's own default)
+WAVE_MEMORY_CROSSINGS = 4  # wave_memory of a face that remembers its reference, in fast crossings of the box
+REMEMBERING_STIFFNESS = 0.5  # stiffness of a face that remembers its reference
 
 
 def add_wave_memory_argument(parser):
-    """--wave-memory: how long the open faces keep their reference W of the incoming invariant
-    (open face key wave_memory). Not given: WAVE_MEMORY_CROSSINGS fast crossings of the box,
-    computed by each script from its own box and plasma (wave_memory_of). 0: the face of before,
-    a = r (Pi_ref - Pi) / (rho c_f^2) with no memory."""
+    """The setting of the open faces. Default: the reference of the incoming waves is read
+    INSIDE_REFERENCE_CELLS cells inside the box (--reference-inside), no other key. With
+    --reference-inside 0, the two settings of before: --stiffness and --wave-memory then default to
+    REMEMBERING_STIFFNESS and WAVE_MEMORY_CROSSINGS fast crossings of the box (stiffness_of,
+    wave_memory_of), and --stiffness 0 --wave-memory 0 is the plain copy."""
+    parser.add_argument("--reference-inside", type=int, default=INSIDE_REFERENCE_CELLS,
+                        help="open face key reference_inside: the reference of the incoming waves is read "
+                             "this many cells inside the box, as the plasma now at the face left it "
+                             "(0: remembered at the face, or none: see --stiffness and --wave-memory)")
     parser.add_argument("--wave-memory", type=float, default=None,
-                        help=f"open face key wave_memory (default {WAVE_MEMORY_CROSSINGS} L / c_f of the "
-                             "script's box and plasma; 0: no memory, the stiffness alone)")
+                        help="open face key wave_memory, with --reference-inside 0 only (default "
+                             f"{WAVE_MEMORY_CROSSINGS} L / c_f of the script's box and plasma; 0: no memory)")
+
+
+def reference_options(args):
+    """The open-face key of --reference-inside, to merge into the face's dict."""
+    return {"reference_inside": args.reference_inside}
+
+
+def reference_suffix(args):
+    """The run-name part of --reference-inside: none for 0, so that the runs of before keep their names."""
+    return f"_in{args.reference_inside}" if args.reference_inside > 0 else ""
 
 
 def face_wave_speed(n, vth, Te, B, normal=0):
@@ -251,13 +269,22 @@ def face_wave_speed(n, vth, Te, B, normal=0):
     return np.sqrt((3.0 * n * vth**2 + n * Te + tangential2) / n)
 
 
+def stiffness_of(args):
+    """The stiffness the open faces take: --stiffness if given, else 0 for a face that reads its reference
+    inside the box and REMEMBERING_STIFFNESS for one that remembers it."""
+    if args.stiffness is not None:
+        return args.stiffness
+    return 0.0 if args.reference_inside > 0 else REMEMBERING_STIFFNESS
+
+
 def wave_memory_of(args, length, fast):
-    """The wave_memory the open faces take: --wave-memory if given, else WAVE_MEMORY_CROSSINGS L / c_f."""
+    """The wave_memory the open faces take: --wave-memory if given; else none for a face that reads its
+    reference inside the box, WAVE_MEMORY_CROSSINGS L / c_f for one that remembers it."""
     if args.wave_memory is not None:
         if args.wave_memory < 0:
             raise ValueError("--wave-memory must be >= 0")
         return args.wave_memory
-    return WAVE_MEMORY_CROSSINGS * length / fast
+    return 0.0 if args.reference_inside > 0 else WAVE_MEMORY_CROSSINGS * length / fast
 
 
 def wave_memory_suffix(wave_memory):

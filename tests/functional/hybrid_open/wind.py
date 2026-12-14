@@ -59,6 +59,8 @@ from open_common import (  # noqa: E402
     structure_along_face,
     trend,
     wave_memory_of,
+    reference_options,
+    reference_suffix,
     wave_memory_suffix,
     add_wave_memory_argument,
 )
@@ -84,7 +86,8 @@ def parse(argv=None):
     parser.add_argument("--te", type=float, default=0.5)
     parser.add_argument("--upper", default="s1", choices=FACE_KINDS + ("periodic",))
     parser.add_argument("--lower", default="inflow", choices=("inflow",) + FACE_KINDS)
-    parser.add_argument("--stiffness", type=float, default=0.0, help="r of the open face (0 = no wave, neutral face)")
+    parser.add_argument("--stiffness", type=float, default=0.0,
+                        help="r of the open face: the pull towards the wind's total pressure (0: none)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
     add_wave_memory_argument(parser)
     parser.add_argument("--pref-factor", type=float, default=1.0,
@@ -143,7 +146,8 @@ def run_name(args):
     flow = f"_uy{args.uy:g}" if args.uy != 0.0 else ""
     faces = "periodic" if args.upper == "periodic" else f"{args.lower}-{args.upper}"
     has_open_face = "open" in (args.upper, args.lower)
-    stiff = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}" if has_open_face else ""
+    stiff = (f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
+             if has_open_face else "")
     plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
     layout = ""
     if args.cells_y != CELLS_Y or args.patch_y:
@@ -176,6 +180,7 @@ def face(kind, args, wind):
             entry[key] = getattr(args, key)
     if args.wave_memory > 0:
         entry["wave_memory"] = float(args.wave_memory)
+    entry.update(reference_options(args))
     return entry
 
 

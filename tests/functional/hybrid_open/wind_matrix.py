@@ -5,7 +5,8 @@ summary table.
 
     fields   Bz, By (along the face), Bx (normal), oblique (Bx = By = 1/sqrt 2), lobe (Bx with u_y 0.2)
     winds    sub-fast V 0.5, super-fast V 2.5, rest V 0
-    faces    open stiffness 0, open stiffness 0.5 (total_pressure = the wind's)
+    faces    open (its reference read inside the box), and the two settings of before: open_r0 (the plain
+             copy), open_r0.5 (stiffness 0.5, total_pressure = the wind's, remembered reference)
 The reference of the noise, per case (reference_kind):
     B along the face (bz, by)        s1: the same box whose x-upper face draws the KNOWN wind (prescribed-hybrid-
                                      face, fixed_B = fixed_E = False), node by node (wind.py --ref-mode direct),
@@ -69,8 +70,10 @@ FIELDS = {
     "lobe": ["--bx", "1", "--uy", "0.2"],
 }
 WINDS = {"sub": "0.5", "super": "2.5", "rest": "0"}
-FACES = {"open_r0": ["--upper", "open", "--stiffness", "0"],
-         "open_r0.5": ["--upper", "open", "--stiffness", "0.5"]}
+# open: the reference read inside the box (wind.py's default); the two others: the settings of before
+FACES = {"open": ["--upper", "open"],
+         "open_r0": ["--upper", "open", "--reference-inside", "0", "--stiffness", "0", "--wave-memory", "0"],
+         "open_r0.5": ["--upper", "open", "--reference-inside", "0", "--stiffness", "0.5"]}
 AGREE = 1e-9  # relative difference still called round-off
 FINAL_PASS = ["--faces", "open_r0.5", "--sub-seeds", "2", "--with-memory0", "bz:sub"]
 # the rows where B crosses the face (the Alfven closure): sub and rest, two seeds for sub

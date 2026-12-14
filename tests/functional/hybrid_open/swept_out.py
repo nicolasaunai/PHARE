@@ -28,8 +28,9 @@ sweeps it out through the open face. Two things are known without any other run:
                k a ~ 0.44, wavelength ~ 14: m = 2 in L_y = 32. Growth ~ 0.19 |u_y| / a.
                (A mixing layer fed by the inflow face needs an inflow that varies along the face: not there.)
 
-Open face: --stiffness 0.5 and the default wave memory (the setting of the winds and pulses), or
---stiffness 0 --wave-memory 0 (the setting of the driven Harris sheet).
+Open face: its reference read inside the box (the default); --reference-inside 0 gives the two settings of
+before: the remembered reference (stiffness 0.5 and the default wave memory), or with --stiffness 0
+--wave-memory 0 the plain copy.
 
 Output, in <out>/ (default <worktree>/build/runs/swept_out/<name>):
     profiles.npz   mean over y of n, V, B, E along x at every dump, each field at its own nodes
@@ -65,6 +66,9 @@ from open_common import (  # noqa: E402
     level0_map,
     structure_along_face,
     wave_memory_of,
+    reference_options,
+    reference_suffix,
+    stiffness_of,
     wave_memory_suffix,
 )
 
@@ -98,7 +102,8 @@ def parse(argv=None):
     parser.add_argument("--width", type=float, default=2.0, help="tanh half-width of the transition at x0, in cells")
     parser.add_argument("--seed-amplitude", type=float, default=0.1, help="shear: V_x seed, in units of |u_y|")
     parser.add_argument("--mode", type=int, default=2, help="shear: wavelengths of the seed along y")
-    parser.add_argument("--stiffness", type=float, default=0.5, help="r of the open face")
+    parser.add_argument("--stiffness", type=float, default=None,
+                        help="r of the open face (default: 0, or 0.5 with --reference-inside 0)")
     add_wave_memory_argument(parser)
     parser.add_argument("--seed", type=int, default=12334)
     parser.add_argument("--ppc", type=int, default=None)
@@ -120,6 +125,7 @@ def parse(argv=None):
     args.cells = tuple(args.cells)
     # the memory of the face is that of the short box, also in the longer reference: the run name carries it
     kept_length = (args.window or args.cells[0]) * args.dx
+    args.stiffness = stiffness_of(args)
     args.wave_memory = wave_memory_of(args, kept_length, face_wave_speed(DENSITY, args.vth, args.te, field_of(args)))
     return args
 
@@ -147,7 +153,7 @@ def kept_cells(args):
 def run_name(args):
     fields = "".join(f"_{c}{getattr(args, c):g}" for c in ("bx", "by", "bz") if getattr(args, c) != 0.0)
     flow = f"_V{args.velocity:g}" + (f"_uy{args.uy:g}" if args.uy != 0.0 else "")
-    face = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}"
+    face = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
     return f"{args.case}{flow}{fields}_c{args.cells[0]}x{args.cells[1]}{face}{args.tag}"
 
 
@@ -198,6 +204,7 @@ def boundaries(args, wind):
         open_face["total_pressure"] = wind.total_pressure
     if args.wave_memory > 0:
         open_face["wave_memory"] = float(args.wave_memory)
+    open_face.update(reference_options(args))
     return {"xlower": inflow, "xupper": open_face}
 
 
@@ -481,7 +488,8 @@ def analyse(args, wind, out):
     say = lines.append
     say(f"{out.name}: wind V = {wind.V[0]:g} ({wind.V[0] / wind.fast:.2f} c_f), u_y = {wind.V[1]:g}, "
         f"B = {tuple(float(b) for b in wind.B)}, c_f = {wind.fast:.3f}")
-    say(f"open face: stiffness {args.stiffness:g}, wave memory {args.wave_memory:.4g}; "
+    say(f"open face: reference {args.reference_inside} cells inside, stiffness {args.stiffness:g}, "
+        f"wave memory {args.wave_memory:.4g}; "
         f"box {args.cells[0]} x {args.cells[1]} cells, kept {kept_cells(args)[0]}, other state beyond cell {args.start}")
     say("")
     report_end_state(say, series, t, wind, args)
