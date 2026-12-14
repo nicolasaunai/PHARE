@@ -23,19 +23,9 @@ the wind, flowing along y, parallel to the walls: a steady state.
     reflective rule is not written, so the walls are sinks (n = 0.33 at the wall node) and the
     corner has no right answer to compare with. Rerun once reflective particles exist.
 
---case amr (C8): the steady wind of inflow_steady_2d.py, with a refined box (level 1) touching
-the inflow face. Since 2026-12-14 the inflow and outflow conditions act on the refined levels too
-(the stock is drawn at the level's resolution), so level 1 keeps the wind at the face once it is
-established.
-    Measured: n on level 1 next to the face, worst over t = 0.1 .. 0.5; target 1 (the wind).
-    Level 1 comes from tagging on a By bump next to the face. hyper_resistivity is 0.001 here:
-    0.01 is unstable on level 1 (dx = 0.1).
-    PASSES since 2026-12-14 (kaa): worst 0.022 with tagging, 0.038 with a static box against the
-    face. Before the split mirror (9617c7d3) it was 0.185: level 1 started short at the face (the
-    split dropped the children beyond it) and the wind carried the hole inward. To move out of
-    the known gaps.
+(C8, a refined level at the inflow face, passes since 2026-12-14: moved to inflow_amr_2d.py)
 
-Usage:  mpirun -n 4 python3 inflow_known_gaps_2d.py --case corner|amr
+Usage:  mpirun -n 4 python3 inflow_known_gaps_2d.py --case corner
 """
 
 import argparse
@@ -153,108 +143,14 @@ def corner_check(timestamps, diag_dir, cells):
     assert worst <= tolerance, "the corner nodes of the inflow face miss density"
 
 
-def amr_setup():
-    diag_dir = "phare_outputs/hybrid_inflow_known_gaps_amr"
-    sim = ph.Simulation(
-        smallest_patch_size=8,
-        largest_patch_size=16,
-        time_step=TIME_STEP,
-        final_time=0.5,
-        cells=(40, 32),
-        dl=(0.2, 0.2),
-        interp_order=1,
-        hyper_resistivity=0.001,  # 0.01 is unstable on level 1 (dx = 0.1)
-        # refinement boxes cannot touch a domain edge (pyphare: nesting buffer >= 1 against the
-        # whole domain), so level 1 comes from tagging, on a small By bump next to the face.
-        # (Tagging everywhere, threshold 0, blows up at step 3 even fully periodic: not usable.)
-        refinement="tagging",
-        max_nbr_levels=2,
-        tagging_threshold=0.05,
-        domain_boundaries={
-            "xlower": {
-                "type": "super-magnetofast-hybrid-inflow",
-                "velocity": [V0, 0.0, 0.0],
-                "B": [1.0, 0.0, 0.0],
-                "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},
-            },
-            "xupper": {"type": "open"},
-        },
-        diag_options={"format": "phareh5", "options": {"dir": diag_dir, "mode": "overwrite"}},
-    )
-    def by_bump(x, y):  # tags the cells next to the face; Bx = 1 stays the B_n of the wind
-        return 0.3 * np.exp(-(((x - 0.6) / 0.5) ** 2)) + 0.0 * y
-
-    ph.MaxwellianFluidModel(
-        bx=const(1.0),
-        by=by_bump,
-        bz=const(0.0),
-        protons={
-            "charge": 1,
-            "density": const(1.0),
-            "vbulkx": const(V0),
-            "vbulky": const(0.0),
-            "vbulkz": const(0.0),
-            "vthx": const(VTH),
-            "vthy": const(VTH),
-            "vthz": const(VTH),
-            "nbr_part_per_cell": 100,
-            "init": {"seed": 5},
-        },
-    )
-    ph.ElectronModel(closure="isothermal", Te=0.1)
-    timestamps = 0.1 * np.arange(0, 6)
-    ph.FluidDiagnostics(quantity="charge_density", write_timestamps=timestamps)
-    return sim, timestamps, diag_dir
-
-
-def amr_check(timestamps, diag_dir):
-    from pyphare.pharesee.run import Run
-
-    run = Run(diag_dir)
-    tolerance = 0.08  # same bound as the steady test on level 0
-    hier = run.GetNi(timestamps[1])
-    if 1 not in hier.levels():
-        raise AssertionError("no level 1: the case cannot be set up")
-    lowest = min(p.box.lower[0] for p in hier.level(1).patches)
-    print(f"level 1 patches: {[str(p.box) for p in hier.level(1).patches]}")
-    if lowest != 0:
-        raise AssertionError(f"level 1 does not touch the face (lowest x = {lowest})")
-    print("\n   t    level 0: n at nodes 0..2        level 1: n at nodes 0..2")
-    worst = 0.0
-    for t in timestamps:
-        hier = run.GetNi(t)
-        _, n0 = profile_along(hier, "value", 0, level=0)
-        _, n1 = profile_along(hier, "value", 0, level=1)
-        print(f"{t:5.2f}   {n0[0]:.3f} {n0[1]:.3f} {n0[2]:.3f}            {n1[0]:.3f} {n1[1]:.3f} {n1[2]:.3f}")
-        if t > 0:
-            worst = max(worst, float(np.max(np.abs(n1[:3] - 1.0))))
-    print(
-        f"[measured] C8 level 1 touching the face: worst |n - 1| on its 3 nodes next to the face "
-        f"{worst:.3f}, target <= {tolerance}"
-    )
-    assert worst <= tolerance, "level 1 does not get the wind at the inflow face"
-
-
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--case", required=True, choices=("corner", "amr"))
-    args = parser.parse_args()
-
-    if args.case == "corner":
-        sim, timestamps, diag_dir, cells = corner_setup()
-        Simulator(sim).run()
-        if cpp.mpi_rank() == 0:
-            corner_check(timestamps, diag_dir, cells)
-    else:
-        if cpp.mpi_rank() == 0:  # printed first: a segfault would print nothing after it
-            print(
-                "[C8] level 1 at the inflow face: the wind kept on level 1",
-                flush=True,
-            )
-        sim, timestamps, diag_dir = amr_setup()
-        Simulator(sim).run()
-        if cpp.mpi_rank() == 0:
-            amr_check(timestamps, diag_dir)
+    parser.add_argument("--case", required=True, choices=("corner",))
+    parser.parse_args()
+    sim, timestamps, diag_dir, cells = corner_setup()
+    Simulator(sim).run()
+    if cpp.mpi_rank() == 0:
+        corner_check(timestamps, diag_dir, cells)
 
 
 if __name__ == "__main__":

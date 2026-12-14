@@ -29,9 +29,11 @@ if(HighFive AND testMPI)
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d inflow_restart_2d.py ${dir})
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_periodic inflow_restart_2d.py ${dir} --periodic)
 
+  # a refined level (level 1) touching the face: tagging, then a static box
+  phare_mpi_python3_exec(11 4 hybrid_inflow_amr_2d inflow_amr_2d.py ${dir})
+  phare_mpi_python3_exec(11 4 hybrid_inflow_amr_2d_static inflow_amr_2d.py ${dir} --static)
+
   # known gaps: right physics, red today
   phare_mpi_python3_exec(11 4 hybrid_inflow_known_gaps_corner inflow_known_gaps_2d.py ${dir} --case corner)
-  phare_mpi_python3_exec(11 4 hybrid_inflow_known_gaps_amr inflow_known_gaps_2d.py ${dir} --case amr)
   phare_test_labels(hybrid_inflow_known_gaps_corner inflow_known_gaps)
-  phare_test_labels(hybrid_inflow_known_gaps_amr inflow_known_gaps)
 endif()
