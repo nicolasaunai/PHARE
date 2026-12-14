@@ -815,12 +815,21 @@ void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, Hy
     auto& ions = model.state.ions;
 
     // per patch: J = curl of B average on the ghost box shrunk by one (B average ghosts are
-    // filled), the push fields take B average
+    // filled), the push fields take B average. eta is read where Ohm's law reads it: with the
+    // damping layers (OhmInfo::etaNuAt), else the ions in a layer would feel (eta(x) - eta) J
     auto const prepare = [&](auto const& layout) {
         core::Ampere<GridLayout, core::AmpereBox{core::AmpereMode::ShrinkedGhost, 1}>{layout}(
             electromagAvg_.B, Javg_);
         electromagIons_.B.copyData(electromagAvg_.B);
-        return core::IonFriction<GridLayout>{layout, ohm_info.eta};
+        auto const etaAt = [&info = ohm_info, layout](auto const& Ec, auto const&... ijk) {
+            if (!info.hasLayers())
+                return info.eta;
+            return info
+                .etaNuAt(layout.fieldNodeCoordinates(
+                    Ec, layout.localToAMR(core::Point{ijk...}.as_signed())))
+                .first;
+        };
+        return core::IonFriction<GridLayout, decltype(etaAt)>{layout, etaAt};
     };
 
     if (ions.size() == 1) // E - eta J: no moment read, the kept terms are not allocated
