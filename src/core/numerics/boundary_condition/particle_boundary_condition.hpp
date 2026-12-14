@@ -268,6 +268,9 @@ public:
     /** @brief True if the condition has something to do at this moment of the step. */
     virtual bool actsAt(ParticleBoundaryStage const stage) const = 0;
 
+    /** @brief True if the condition also acts on the refined levels, false: root level only. */
+    virtual bool actsOnRefinedLevels() const { return false; }
+
     /**
      * @brief Do the work of this moment of the step, in one box of ghost cells beyond a face.
      *

@@ -114,6 +114,10 @@ public:
     /** @brief Inflow acts at every stage. */
     bool actsAt(ParticleBoundaryStage const /*stage*/) const override { return true; }
 
+    /** @brief On a refined level the stock is drawn at that level's resolution, beyond the face,
+     *  in levelGhostParticles next to the particles split from the coarser level. */
+    bool actsOnRefinedLevels() const override { return true; }
+
     ParticleBoundaryConditionType getType() const override
     {
         return ParticleBoundaryConditionType::Inflow;
@@ -128,16 +132,18 @@ public:
         switch (stage)
         {
             case ParticleBoundaryStage::Init:
-                kept_.clear(); // the level is new: a kept stock may be for a box gone elsewhere
+                // the level is new: a kept stock may be for a box gone elsewhere. The other
+                // levels used theirs already (a level is created between steps)
+                kept_.clear();
                 drawStock_(stock, ghostBox, gridLayout, time);
                 break;
             case ParticleBoundaryStage::PredictedRefill:
             {
                 // the real stock is still at the start of the step: draw the one of the new time,
                 // in the whole box, in the temp stock, and keep it for the Refill at the same time
-                auto kept = findKept_(ghostBox);
+                auto kept = findKept_(ghostBox, gridLayout);
                 if (kept == kept_.end())
-                    kept = kept_.insert(kept_.end(), Kept{ghostBox});
+                    kept = kept_.insert(kept_.end(), Kept{ghostBox, gridLayout.levelNumber()});
                 kept->time = time;
                 kept->particles.clear();
                 drawStock_(kept->particles, ghostBox, gridLayout, time);
@@ -145,7 +151,7 @@ public:
             }
             case ParticleBoundaryStage::PredictedMoments:
             {
-                auto const kept = findKept_(ghostBox);
+                auto const kept = findKept_(ghostBox, gridLayout);
                 if (kept == kept_.end() or kept->time != time)
                     throw std::runtime_error(
                         "Inflow boundary: PredictedMoments without a PredictedRefill before it.");
@@ -162,7 +168,7 @@ public:
             case ParticleBoundaryStage::Refill:
             {
                 stock.erase_in(ghostBox); // visits only the cells of ghostBox
-                auto const kept = findKept_(ghostBox);
+                auto const kept = findKept_(ghostBox, gridLayout);
                 if (kept != kept_.end() and kept->time == time)
                 {
                     stock.reserve(stock.size() + kept->particles.size());
@@ -184,6 +190,11 @@ public:
                 break;
             }
             case ParticleBoundaryStage::Leavers:
+                // refined level: the updater keeps no stray (a same-level neighbour's cells are
+                // not in the level ghost layer), and a coarse-fine cell there holds split level
+                // ghosts that must stay
+                if (gridLayout.levelNumber() > 0)
+                    break;
                 for (auto const& strays : strayBoxes(ghostBox, gridLayout.AMRBox()))
                     stock.erase_in(strays);
                 break;
@@ -226,14 +237,17 @@ private:
     struct Kept
     {
         Box<int, Super::dimension> box;
+        int level; // boxes of two levels can have the same indices
         double time = std::numeric_limits<double>::quiet_NaN();
         std::vector<particle_type> particles{};
     };
     std::vector<Kept> kept_; //!< a few entries: one per ghost box of this face on this rank
 
-    auto findKept_(Box<int, Super::dimension> const& box)
+    auto findKept_(Box<int, Super::dimension> const& box, GridLayoutT const& gridLayout)
     {
-        return std::find_if(kept_.begin(), kept_.end(), [&](Kept const& k) { return k.box == box; });
+        return std::find_if(kept_.begin(), kept_.end(), [&](Kept const& k) {
+            return k.box == box and k.level == gridLayout.levelNumber();
+        });
     }
 
     interpolator_type interpolator_;

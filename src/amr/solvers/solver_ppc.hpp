@@ -651,8 +651,15 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     // this needs to be done before calling the messenger
     setTime(ions);
 
-    // particle boundary conditions, before the border sums: only the faces that act at each
-    // moment do something
+    // level ghost particles are deposited by one patch each, the border sums then add them up
+    {
+        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonPopMomentGhosts");
+        fromCoarser.fillIonPopMomentGhosts(ions, level, newTime);
+    }
+
+    // particle boundary conditions, after every deposit (an outflow face scales a cut node with
+    // its level ghost part, refined levels) and before the border sums: only the faces that act
+    // at each moment do something
     std::span<Stage const> const stages
         = mode == core::UpdaterMode::domain_only ? std::span<Stage const>{afterCopyPush}
                                                  : std::span<Stage const>{afterRealPush};
@@ -660,12 +667,6 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::particleBC");
         fromCoarser.applyParticleBoundaryConditions(ions, level, newTime, stage);
-    }
-
-    // level ghost particles are deposited by one patch each, the border sums then add them up
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonPopMomentGhosts");
-        fromCoarser.fillIonPopMomentGhosts(ions, level, newTime);
     }
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillFluxBorders");

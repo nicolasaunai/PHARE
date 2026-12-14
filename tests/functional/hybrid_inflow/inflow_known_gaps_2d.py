@@ -24,15 +24,16 @@ the wind, flowing along y, parallel to the walls: a steady state.
     corner has no right answer to compare with. Rerun once reflective particles exist.
 
 --case amr (C8): the steady wind of inflow_steady_2d.py, with a refined box (level 1) touching
-the inflow face. The particle boundary conditions act on the root level only, so the level 1
-patches get no stock: n drops at the face on level 1.
-    Measured: n on level 1 next to the face, mean over the face; target 1 (the wind).
-    Level 1 comes from tagging on a By bump next to the face: refinement boxes cannot touch a
-    domain edge in pyphare (nesting buffer >= 1 against the whole domain).
-    BLOCKED (kaa, 2026-11-23): SAMRAI segfault at the first tagging regrid with non-periodic
-    hybrid faces, present since 5dc8791b (open / open crashes the same way; fully periodic runs);
-    refinement boxes can't touch the edge in pyphare. This test can only measure the gap once
-    that is fixed. hyper_resistivity is 0.001 here: 0.01 is unstable on level 1 (dx = 0.1).
+the inflow face. Since 2026-12-14 the inflow and outflow conditions act on the refined levels too
+(the stock is drawn at the level's resolution), so level 1 keeps the wind at the face once it is
+established.
+    Measured: n on level 1 next to the face, worst over t = 0.1 .. 0.5; target 1 (the wind).
+    Level 1 comes from tagging on a By bump next to the face. hyper_resistivity is 0.001 here:
+    0.01 is unstable on level 1 (dx = 0.1).
+    STILL FAILS (kaa, 2026-12-14): 0.185, from a dip made when level 1 is created. Its particles
+    are split from the coarse ones; the children that would fall beyond the face are dropped and
+    the coarse stock is not split in, so the first fine cells start short (n = 0.79 at the face
+    node) and the wind carries the hole inward. From t = 0.4 the level-1 nodes are within 4 %.
 
 Usage:  mpirun -n 4 python3 inflow_known_gaps_2d.py --case corner|amr
 """
@@ -247,9 +248,8 @@ def main():
     else:
         if cpp.mpi_rank() == 0:  # printed first: a segfault would print nothing after it
             print(
-                "[known gap C8] blocked: SAMRAI segfault at the first tagging regrid with "
-                "non-periodic hybrid faces, present since 5dc8791b; refinement boxes can't touch "
-                "the edge in pyphare",
+                "[known gap C8] level 1 at the inflow face: starts short (split particles), "
+                "the dip is carried inward",
                 flush=True,
             )
         sim, timestamps, diag_dir = amr_setup()
