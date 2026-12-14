@@ -44,8 +44,10 @@ namespace PHARE::core
  * which is right because the shape is a product of 1D shapes. Boxes of a corner or an edge
  * (codimension > 1) are skipped, so each face scales once.
  *
- * Not done here: the momentum tensor (deposited elsewhere, for diagnostics) and the refined levels
- * (the conditions act on the root level only). The damping layer near the face is on the field
+ * On a refined level too: the face nodes are completed after the level ghost particles are
+ * deposited (SolverPPC::moveIons_), so their part of a cut node is scaled as well.
+ *
+ * Not done here: the momentum tensor (deposited elsewhere, for diagnostics). The damping layer near the face is on the field
  * side: DampingLayer in core/numerics/ohm/ohm.hpp.
  */
 template<typename ParticleArrayT, typename FieldT, typename GridLayoutT>
@@ -81,6 +83,8 @@ public:
         return stage == ParticleBoundaryStage::PredictedMoments
                or stage == ParticleBoundaryStage::Moments;
     }
+
+    bool actsOnRefinedLevels() const override { return true; }
 
     ParticleBoundaryConditionType getType() const override
     {

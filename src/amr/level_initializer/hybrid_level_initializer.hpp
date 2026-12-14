@@ -181,7 +181,7 @@ namespace solver
 
             // add what the physical faces give to the moments (the stock beyond an inflow or
             // open face, the mirror of a reflective face), as the solver does after each push.
-            // Root level only, it does nothing on the other levels.
+            // On a refined level, only the conditions that act there (actsOnRefinedLevels).
             messenger.applyParticleBoundaryConditions(ions, level, time,
                                                       core::ParticleBoundaryStage::Moments);
 

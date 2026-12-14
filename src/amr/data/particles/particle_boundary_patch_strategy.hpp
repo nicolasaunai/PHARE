@@ -100,7 +100,9 @@ public:
         forEachPhysicalBoundaryBox<dimension>(
             patch, ghostWidth_, boundaryManager_, [&](boundary_box_type const& boundaryBox) {
                 auto const condition = getCondition_(boundaryBox);
-                if (!condition->actsAt(stage))
+                bool const onRefinedLevel = patch.getPatchLevelNumber() > 0;
+                if (!condition->actsAt(stage)
+                    or (onRefinedLevel and !condition->actsOnRefinedLevels()))
                     return;
 
                 // the data is reached only here, so a face with nothing to do costs nothing

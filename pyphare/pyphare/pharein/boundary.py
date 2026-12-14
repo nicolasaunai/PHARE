@@ -693,26 +693,6 @@ def check_damping_layers(boundaries, cells):
             )
 
 
-def warn_if_outflow_with_refinement(boundaries, model_options, max_nbr_levels):
-    """Warn when a hybrid run has open (outflow) faces and more than one level: the outflow
-    completes the face nodes of the moments on level 0 only, so refined patches on the face keep
-    half-empty face nodes. Returns True if it warned."""
-    import warnings
-
-    if max_nbr_levels <= 1 or "HybridModel" not in model_options:
-        return False
-    faces = [loc for loc, bc in (boundaries or {}).items() if bc.type == OpenBoundary.type]
-    if not faces:
-        return False
-    warnings.warn(
-        f"open (outflow) faces {faces} with max_nbr_levels = {max_nbr_levels}: the hybrid "
-        f"outflow completes the moments at the face nodes on level 0 only; refined patches on "
-        f"these faces keep half-empty face nodes (n and the flux about halved at the face)",
-        stacklevel=2,
-    )
-    return True
-
-
 def damping_layers(sim):
     """The damping layers of the faces, as Ohm reads them: _layer_geometry, eta_max, nu_max."""
     check_damping_layers(sim.domain_boundaries, sim.cells)

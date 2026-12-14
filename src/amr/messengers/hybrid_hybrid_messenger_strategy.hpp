@@ -298,9 +298,9 @@ namespace amr
                 copyLevelGhostOldToPushable_(*level, model);
             }
 
-            // the new root patches start without a stock (regrid only copies the domain
-            // particles), so draw it again
-            if (isRegriddingL0)
+            // the new patches start without a stock (regrid only copies the domain particles,
+            // and a refined level's pushable level ghosts were just replaced), so draw it again
+            if (levelNumber != rootLevelNumber or isRegriddingL0)
                 applyParticleBoundaryConditions(hybridModel.state.ions, *level, initDataTime,
                                                 core::ParticleBoundaryStage::Init);
 
@@ -362,6 +362,10 @@ namespace amr
             // levelGhostParticles will be pushed during the advance phase
             // they need to be identical to levelGhostParticlesOld before advance
             copyLevelGhostOldToPushable_(level, model);
+
+            // then the stock beyond the inflow faces is added to them
+            applyParticleBoundaryConditions(static_cast<HybridModel&>(model).state.ions, level,
+                                            initDataTime, core::ParticleBoundaryStage::Init);
         }
 
 
@@ -412,16 +416,14 @@ namespace amr
          * @brief Apply the particle boundary conditions that act at this moment of the step, for
          * every population, on every patch of @p level.
          *
-         * Root level only: on a refined level, levelGhostParticles already holds the particles
-         * that come from the coarser level, so it cannot also hold the stock of a face.
+         * On a refined level only the conditions that say so act (actsOnRefinedLevels): there,
+         * levelGhostParticles also holds the particles split from the coarser level, and an
+         * inflow stock lives beyond the face, where no split particle is.
          */
         void applyParticleBoundaryConditions(IonsT& ions, level_t& level, double const time,
                                              core::ParticleBoundaryStage const stage) override
         {
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::applyParticleBoundaryConditions");
-
-            if (level.getLevelNumber() != rootLevelNumber)
-                return;
 
             assert(partBoundaryStrats_.size() == ions.size());
             for (auto& patch : level)
@@ -584,6 +586,12 @@ namespace amr
                     levelGhostParticles = levelGhostParticlesOld;
                 }
             }
+
+            // the copy dropped the stock beyond the inflow faces: draw it again. Same time as the
+            // last Refill of the cycle, so the same particles (draws are keyed by time)
+            applyParticleBoundaryConditions(hybridModel.state.ions, level,
+                                            afterPushCoarseTime_[level.getLevelNumber()],
+                                            core::ParticleBoundaryStage::Refill);
         }
 
 

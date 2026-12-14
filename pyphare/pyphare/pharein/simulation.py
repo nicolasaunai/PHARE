@@ -824,11 +824,6 @@ def checker(func):
 
             kwargs["refinement_boxes"] = None
             kwargs["tagging_threshold"] = kwargs.get("tagging_threshold", 0.1)
-        boundary.warn_if_outflow_with_refinement(
-            kwargs["domain_boundaries"],
-            phare_utilities.listify(kwargs.get("model_options", "HybridModel")),
-            kwargs["max_nbr_levels"],
-        )
 
         kwargs["resistivity"] = check_resistivity(**kwargs)
 
