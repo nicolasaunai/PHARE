@@ -30,10 +30,10 @@ established.
     Measured: n on level 1 next to the face, worst over t = 0.1 .. 0.5; target 1 (the wind).
     Level 1 comes from tagging on a By bump next to the face. hyper_resistivity is 0.001 here:
     0.01 is unstable on level 1 (dx = 0.1).
-    STILL FAILS (kaa, 2026-12-14): 0.185, from a dip made when level 1 is created. Its particles
-    are split from the coarse ones; the children that would fall beyond the face are dropped and
-    the coarse stock is not split in, so the first fine cells start short (n = 0.79 at the face
-    node) and the wind carries the hole inward. From t = 0.4 the level-1 nodes are within 4 %.
+    PASSES since 2026-12-14 (kaa): worst 0.022 with tagging, 0.038 with a static box against the
+    face. Before the split mirror (9617c7d3) it was 0.185: level 1 started short at the face (the
+    split dropped the children beyond it) and the wind carried the hole inward. To move out of
+    the known gaps.
 
 Usage:  mpirun -n 4 python3 inflow_known_gaps_2d.py --case corner|amr
 """
@@ -248,8 +248,7 @@ def main():
     else:
         if cpp.mpi_rank() == 0:  # printed first: a segfault would print nothing after it
             print(
-                "[known gap C8] level 1 at the inflow face: starts short (split particles), "
-                "the dip is carried inward",
+                "[C8] level 1 at the inflow face: the wind kept on level 1",
                 flush=True,
             )
         sim, timestamps, diag_dir = amr_setup()
