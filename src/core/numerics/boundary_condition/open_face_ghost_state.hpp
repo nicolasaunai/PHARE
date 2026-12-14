@@ -25,16 +25,10 @@
  * with the same temperature (withoutStreamTowardsTheBox says why).
  *
  * What the wave is measured against (the outside is not known, the face must be told what it
- * sends in):
- * - nothing (stiffness 0): no wave, the ghost is the mirror of the inside;
- * - a total pressure (stiffness, totalPressureRef), with or without a slow reference W of the
- *   incoming invariant remembered at the face (waveMemory): right for waves on a plasma that
- *   stays what it was, wrong once the plasma that leaves has changed for good (a shock that has
- *   gone by, vortices carried out);
- * - the plasma a few cells inside the box (insideBandOffset, faceCellWaveAgainstInside), as it
- *   was when the plasma now at the face was there (insideReferenceDelay): the face sends in the
- *   incoming invariant the plasma brings with it. A wave on its way out does not change it, and
- *   a change the flow carries to the face is in the reference before it is at the face.
+ * sends in): the plasma a few cells inside the box (insideBandOffset, faceCellWave),
+ * as it was when the plasma now at the face was there (insideReferenceDelay). The face sends in
+ * the incoming invariant the plasma brings with it: a wave on its way out does not change it, and
+ * a change the flow carries to the face is in the reference before it is at the face.
  *
  * Convention relied on (daughton_injection.hpp): daughton::Moments holds, per population, the
  * number density n, the bulk velocity U and P, the PRESSURE DIVIDED BY THE MASS (P_ab = sum of
@@ -57,32 +51,11 @@ inline constexpr double openFaceInwardStreamTolerance = 0.2;
 
 struct OpenFaceOptions
 {
-    double stiffness;        //!< r: how fast the box is pulled to the reference, 0 = mirror
-    double totalPressureRef; //!< P_tot,ref; the normal stress reference is P_tot,ref - Bn^2 / 2
-    double maxAmplitude = 0.2;
-    //! time over which W forgets the incoming wave, 0 = W is W_target. The fitted plasma itself
-    //! has no memory: a reservoir that does not follow the inside is unstable when B crosses the
-    //! face; the slow part is carried by W
-    double waveMemory = 0.;
-    //! > 0: the references of the incoming waves (W, and the Alfvén one) are read in the band
-    //! of cells that starts this many cells inside the box (the inside band,
-    //! faceCellWaveAgainstInside), instead of remembered at the face
-    int insideBandOffset = 0;
-    bool readsItsReferenceInside() const { return insideBandOffset > 0; }
-
-    //! is the box pulled toward P_tot,ref? Without it, and without a reference W, the ghost is
-    //! the mirror
-    bool pullsTowardsAReference() const { return stiffness > 0.; }
-
-    //! does the face keep slow references of its incoming waves (W, and the Alfvén one)?
-    bool remembersTheWaves() const { return waveMemory > 0.; }
-
-    //! does the face have references to hold the incoming Alfvén wave at (remembered, or read
-    //! inside the box)?
-    bool holdsTheIncomingAlfvenWave() const
-    {
-        return remembersTheWaves() or readsItsReferenceInside();
-    }
+    double maxAmplitude = 0.2; //!< a_max: the amplitude of the incoming wave is within +-a_max
+    //! cells between the face and the inside band, where the references of the incoming waves
+    //! (fast: W, and Alfvén) are read (faceCellWave); >= faceSumBandDepth, so that the inside
+    //! band does not overlap the band of the fit
+    int insideBandOffset = 8;
 };
 
 
@@ -98,7 +71,6 @@ struct FaceCellInput
 {
     std::span<PopulationFit const> populations;
     double Bt2;         //!< square of the tangential magnetic field at the face cell
-    double Bn2;         //!< square of the normal magnetic field
     double Pe;          //!< electron pressure
     Side side;          //!< Upper: the box is below the face along the normal, Lower: above
     std::size_t normal; //!< direction of the face's normal: 0, 1 or 2
@@ -343,14 +315,6 @@ namespace open_face_detail
     }
 
 
-    //! the fit alone, no wave (a = 0): for a cell where P_e is not known
-    inline OpenFaceOptions withoutWave(OpenFaceOptions options)
-    {
-        options.stiffness = 0.;
-        return options;
-    }
-
-
     //! +1 on an upper face, -1 on a lower one: the sign of the normal pointing out of the box
     inline double outwardSign(Side const side)
     {
@@ -403,24 +367,21 @@ namespace open_face_detail
     }
 
 
-    //! the incoming wave of a face cell, before its reference W is chosen (ghostState)
+    //! the incoming wave of a face cell, before it is measured against its reference W
     struct IncomingWave
     {
         double w;           //!< incoming invariant Pi - rho cf un
-        double pull;        //!< r (P_tot,ref - Bn^2 / 2 - Pi), 0 when r = 0
         double cf;          //!< fast speed
         double rhoCf2;      //!< rho cf^2
         double inflowShare; //!< max(0, 1 - Mn^2): the share of the wave the outflow lets in
         double un;          //!< velocity along the outward normal
 
-        double Wtarget() const { return w + pull / openFaceWaveGain; }
         double rhoCf() const { return rhoCf2 / cf; }
     };
 
     //! the incoming wave of a face cell; nothing where no population has a state or cf^2 is not
-    //! positive. W_target and the amplitude both come from it, so they cannot disagree
-    inline std::optional<IncomingWave> incomingWave(FaceCellInput const& input,
-                                                    OpenFaceOptions const& options)
+    //! positive
+    inline std::optional<IncomingWave> incomingWave(FaceCellInput const& input)
     {
         auto const bulk  = bulkOf(populationStatesOf(input.populations), input.normal);
         double const cf2 = fastSpeedSquared(input, bulk);
@@ -432,47 +393,11 @@ namespace open_face_detail
 
         // only an outflow keeps the wave out: into the box (Mn < 0 before the max) it comes in
         double const Mn = std::max(0., un / cf);
-        // no pull without stiffness: 0 times a stress that is not finite is not 0
-        double const pull
-            = options.pullsTowardsAReference()
-                  ? options.stiffness * (options.totalPressureRef - input.Bn2 / 2 - Pi)
-                  : 0.;
         return IncomingWave{.w           = Pi - bulk.rho * cf * un,
-                            .pull        = pull,
                             .cf          = cf,
                             .rhoCf2      = bulk.rho * cf2,
                             .inflowShare = std::max(0., 1. - Mn * Mn),
                             .un          = un};
-    }
-
-
-    /**
-     * @brief The amplitude a before the clamp, with W = W_target (no reference of its own):
-     * r (P_tot,ref - Bn^2 / 2 - Pi) / (rho cf^2) max(0, 1 - Mn^2).
-     */
-    inline double unclampedAmplitude(IncomingWave const& wave, OpenFaceOptions const& options)
-    {
-        // the mirror whatever the inputs: 0 times a stress that is not finite is not 0
-        bool const noWaveComesIn = !options.pullsTowardsAReference();
-        if (noWaveComesIn)
-            return 0.;
-        return wave.pull / wave.rhoCf2 * wave.inflowShare;
-    }
-
-
-    /**
-     * @brief The amplitude a before the clamp, against the slow reference @p W:
-     * k (W - w) / (rho cf^2) max(0, 1 - Mn^2), written (k (W - W_target) + pull) / (rho cf^2)
-     * max(0, 1 - Mn^2) so that W = W_target gives the amplitude without a reference.
-     */
-    inline double unclampedAmplitudeAgainst(IncomingWave const& wave, double const W)
-    {
-        // a reference cannot be compared with an invariant that is not finite
-        bool const invariantUnknown = !std::isfinite(wave.w);
-        if (invariantUnknown)
-            return 0.;
-        double const memoryGap = openFaceWaveGain * (W - wave.Wtarget());
-        return (memoryGap + wave.pull) / wave.rhoCf2 * wave.inflowShare;
     }
 
 
@@ -497,15 +422,15 @@ namespace open_face_detail
 
     /**
      * @brief The amplitude a before the clamp, against the invariant @p W read inside the box:
-     * (k (W - w) + pull) / (rho cf^2) max(0, 1 - Mn^2). The pull is added, not relaxed to: this W
-     * has no memory to carry it.
+     * k (W - w) / (rho cf^2) max(0, 1 - Mn^2).
      */
-    inline double unclampedAmplitudeAgainstInside(IncomingWave const& wave, double const W)
+    inline double unclampedAmplitude(IncomingWave const& wave, double const W)
     {
+        // a reference cannot be compared with an invariant that is not finite
         bool const invariantUnknown = !std::isfinite(wave.w);
         if (invariantUnknown)
             return 0.;
-        return (openFaceWaveGain * (W - wave.w) + wave.pull) / wave.rhoCf2 * wave.inflowShare;
+        return openFaceWaveGain * (W - wave.w) / wave.rhoCf2 * wave.inflowShare;
     }
 
 
@@ -563,51 +488,22 @@ namespace open_face_detail
         state.U[normal] -= outwardSign(side) * wave.cf * wave.a;
         return state;
     }
+    //! no wave sent in (a = 0), with the fast speed of the cell
+    inline FaceCellWave withoutWave(IncomingWave const& wave)
+    {
+        return {.a = 0., .cf = wave.cf};
+    }
 } // namespace open_face_detail
 
 
 /**
- * @brief W_target of a face cell: the value its slow reference W relaxes to (ghostState,
- * OpenFaceState). Nothing where the cell has no wave: no population has a state, cf^2 is not
- * positive, or W_target is not finite (a value W must not be moved by).
+ * @brief A face cell that sends no wave in (a = 0), with its fast speed: where what its wave is
+ * measured against is not known. cf is 0 if no population has a state or cf^2 is not positive.
  */
-inline std::optional<double> waveReferenceTarget(FaceCellInput const& input,
-                                                 OpenFaceOptions const& options)
+inline FaceCellWave faceCellWithoutWave(FaceCellInput const& input)
 {
-    auto const wave = open_face_detail::incomingWave(input, options);
-    if (!wave)
-        return std::nullopt;
-    double const Wtarget = wave->Wtarget();
-    if (!std::isfinite(Wtarget))
-        return std::nullopt;
-    return Wtarget;
-}
-
-
-/**
- * @brief The first step of ghostState: the clamped amplitude a and the fast speed cf of a face
- * cell, from its own fitted state, with W = W_target (both 0 if no population has a state or
- * cf^2 is not positive).
- */
-inline FaceCellWave faceCellWave(FaceCellInput const& input, OpenFaceOptions const& options)
-{
-    using namespace open_face_detail;
-    auto const wave = incomingWave(input, options);
-    if (!wave)
-        return {};
-    return clampedWave(unclampedAmplitude(*wave, options), *wave, options);
-}
-
-
-//! faceCellWave against the slow reference @p W of the cell (OpenFaceState)
-inline FaceCellWave faceCellWave(FaceCellInput const& input, OpenFaceOptions const& options,
-                                 double const W)
-{
-    using namespace open_face_detail;
-    auto const wave = incomingWave(input, options);
-    if (!wave)
-        return {};
-    return clampedWave(unclampedAmplitudeAgainst(*wave, W), *wave, options);
+    auto const wave = open_face_detail::incomingWave(input);
+    return wave ? open_face_detail::withoutWave(*wave) : FaceCellWave{};
 }
 
 
@@ -641,10 +537,9 @@ namespace open_face_detail
  * the plasma @p input: insideBandDistance / (openFaceCarryingMach cf). 0 where it has no wave.
  */
 inline double longestInsideReferenceDelay(FaceCellInput const& input,
-                                          OpenFaceOptions const& options,
                                           double const insideBandDistance)
 {
-    auto const wave = open_face_detail::incomingWave(input, options);
+    auto const wave = open_face_detail::incomingWave(input);
     return wave ? insideBandDistance / open_face_detail::slowestCarryingSpeed(*wave) : 0.;
 }
 
@@ -658,10 +553,9 @@ inline double longestInsideReferenceDelay(FaceCellInput const& input,
  * the inside band before it is at the face. Read at the same instant, it would be taken for a
  * difference between the two, and sent back as a wave.
  */
-inline double insideReferenceDelay(FaceCellInput const& input, OpenFaceOptions const& options,
-                                   double const insideBandDistance)
+inline double insideReferenceDelay(FaceCellInput const& input, double const insideBandDistance)
 {
-    auto const wave = open_face_detail::incomingWave(input, options);
+    auto const wave = open_face_detail::incomingWave(input);
     if (!wave)
         return 0.;
     double const carryingSpeed = std::max(wave->un, open_face_detail::slowestCarryingSpeed(*wave));
@@ -670,27 +564,45 @@ inline double insideReferenceDelay(FaceCellInput const& input, OpenFaceOptions c
 
 
 /**
- * @brief faceCellWave against the plasma @p inside, read a few cells deeper in the box: the wave
- * that brings the incoming invariant of the face cell to the one of that plasma,
- * W = Pi_inside - rho cf un_inside (invariantOfInside).
+ * @brief The incoming fast wave of a face cell (the first step of its ghost state, ghostStateWith
+ * the second): the clamped amplitude a and the fast speed cf, from the populations fitted just
+ * inside the face, against the plasma @p inside, read a few cells deeper in the box.
+ *
+ * With rho = sum m n, u the bulk velocity, un its component along the outward normal, Pinn the
+ * normal ion pressure (with the relative drift of the populations), and n the normal direction:
+ *
+ *     Pi   = Pinn + Pe + Bt^2 / 2                     normal stress
+ *     cf^2 = (3 Pinn + Pe + Bt^2) / rho               fast speed (ions: gamma = 3)
+ *     w    = Pi - rho cf un                           incoming invariant
+ *     W    = Pi_inside - rho cf un_inside             the same of the inside, with the face
+ *                                                     cell's rho cf (invariantOfInside)
+ *     a    = k (W - w) / (rho cf^2)                   k = 1/2
+ *     a   *= max(0, 1 - Mn^2),  Mn = max(0, un / cf)   only a fast outflow keeps it out
+ *     a    = clamp(a, -a_max, +a_max)
  *
  * What it says of the outside: it sends in what is already inside (no gradient of the incoming
- * invariant along the normal). A fast wave on its way out changes neither value: it passes. A
+ * invariant along the normal). A fast wave on its way out changes neither w nor W: it passes. A
  * change that is not a wave (a shock that has gone by, a compression driven along the face) is
- * in both: the face follows it, where a reference remembered in time (wave_memory) reads it as a
- * wave to send back until it forgets.
+ * in both: the face follows it. Why a wave at all: on the staggered mesh a ghost that copies the
+ * inside velocity never compresses the last cell (a free end: dPi = 0, dun = 2 u_inc, a pulse
+ * reflected inverted); the free end moves w away from W, a = 2 k u_inc / cf, a denser and slower
+ * ghost that pushes back.
+ *
+ * w and a come from the fitted state, inward U_n included. A population with no drawableState
+ * (too dilute, or a value not finite) does not enter rho, u, Pinn. a = 0 and cf = 0 if no
+ * population has a state or cf^2 is not positive; a = 0 if w or W is not finite.
  */
-inline FaceCellWave faceCellWaveAgainstInside(FaceCellInput const& input, NormalState const& inside,
-                                              OpenFaceOptions const& options)
+inline FaceCellWave faceCellWave(FaceCellInput const& input, NormalState const& inside,
+                                 OpenFaceOptions const& options)
 {
     using namespace open_face_detail;
-    auto const wave = incomingWave(input, options);
+    auto const wave = incomingWave(input);
     if (!wave)
         return {};
     auto const W = invariantOfInside(inside, *wave);
     if (!W)
-        return {.a = 0., .cf = wave->cf};
-    return clampedWave(unclampedAmplitudeAgainstInside(*wave, *W), *wave, options);
+        return withoutWave(*wave);
+    return clampedWave(unclampedAmplitude(*wave, *W), *wave, options);
 }
 
 
@@ -723,9 +635,13 @@ inline std::optional<daughton::Moments> populationGhostWith(daughton::Moments co
 
 
 /**
- * @brief The second step of ghostState: each population's populationGhostWith; empty (n = 0) for
- * a population with no state. @p wave need not be the cell's own: OpenFaceState gives it a
- * smoothed a.
+ * @brief The ghost state of a face cell with the incoming wave @p wave (faceCellWave
+ * is the first step): each population's populationGhostWith, the same a for every population;
+ * empty (n = 0) for a population with no state. @p wave need not be the cell's own:
+ * OpenFaceState gives it a smoothed a.
+ *
+ *     U_n outward -> max(U_n outward, -t sqrt(P_nn / n))   no stream in; t: tolerance (0.2)
+ *     n_g = (1 + a) n ;  U_g = U - outward cf a e_n ;  P_g = (1 + a) P     (P / n unchanged)
  */
 inline FaceCellGhost ghostStateWith(FaceCellInput const& input, FaceCellWave const& wave)
 {
@@ -737,54 +653,6 @@ inline FaceCellGhost ghostStateWith(FaceCellInput const& input, FaceCellWave con
                 .value_or(daughton::Moments{});
         });
     return ghost;
-}
-
-
-/**
- * @brief The ghost state of a face cell, from the populations fitted just inside the face.
- *
- * With rho = sum m n, u the bulk velocity, un its component along the outward normal, Pinn the
- * normal ion pressure (with the relative drift of the populations), and n the normal direction:
- *
- *     Pi       = Pinn + Pe + Bt^2 / 2                     normal stress
- *     cf^2     = (3 Pinn + Pe + Bt^2) / rho               fast speed (ions: gamma = 3)
- *     w        = Pi - rho cf un                           incoming invariant
- *     W_target = w + (r / k) (P_tot,ref - Bn^2 / 2 - Pi)  no r term when r = 0; k = 1/2
- *     a        = k (W - w) / (rho cf^2)                   W: the slow reference, W_target if none
- *     a       *= max(0, 1 - Mn^2),  Mn = max(0, un / cf)   only a fast outflow keeps it out
- *     a        = clamp(a, -a_max, +a_max)
- *     U_n outward -> max(U_n outward, -t sqrt(P_nn / n))   no stream in; t: tolerance (0.2)
- *     n_g = (1 + a) n ;  U_g = U - outward cf a e_n ;  P_g = (1 + a) P     (P / n unchanged)
- *
- * With W = W_target, k cancels: a = r (P_tot,ref - Bn^2 / 2 - Pi) / (rho cf^2), the box is held
- * at its reference at once. Why W: on the staggered mesh a ghost that copies the inside velocity
- * never compresses the last cell (a free end: dPi = 0, dun = 2 u_inc, a pulse reflected
- * inverted). A purely outgoing fast wave leaves w unchanged (dPi = rho cf dun), the free end does
- * not: against a W that remembers the state before the pulse, the first gives a = 0, the second
- * a = 2 k u_inc / cf, a denser and slower ghost that pushes back. OpenFaceState relaxes W to
- * W_target over wave_memory, so the box still reaches its reference.
- *
- * The same a for every population. Without a W, r = 0 gives a = 0, whatever the other inputs,
- * and a ghost equal to the fit (but for a fast inward U_n, limited); with W given, a w that is not
- * finite gives a = 0. w and a are computed from the fitted state, inward U_n included. Each
- * population enters as its drawableState: a cold or thin one keeps its n and U (only its covariance
- * is regularised); one with no state (too dilute, or a value not finite) injects nothing: its ghost
- * is empty (n = 0), and it does not enter rho, u, Pinn. If no population has a state, or cf^2 is
- * not positive, a = 0.
- *
- * It is faceCellWave then ghostStateWith: OpenFaceState smooths a along the face between the two.
- * Here W = W_target; the overload below takes the slow reference W of the cell.
- */
-inline FaceCellGhost ghostState(FaceCellInput const& input, OpenFaceOptions const& options)
-{
-    return ghostStateWith(input, faceCellWave(input, options));
-}
-
-//! ghostState against the slow reference @p W of the cell (OpenFaceState)
-inline FaceCellGhost ghostState(FaceCellInput const& input, OpenFaceOptions const& options,
-                                double const W)
-{
-    return ghostStateWith(input, faceCellWave(input, options, W));
 }
 
 } // namespace PHARE::core

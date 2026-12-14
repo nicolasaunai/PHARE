@@ -135,8 +135,7 @@ namespace open_face_alfven_detail
 /**
  * @brief On the face nodes of one patch, the ion charge flux with the incoming Alfvén wave held at
  * the references of the face table (open_face_alfven.hpp); the references of a node are the mean
- * of those of the face cells that touch it. Nothing without wave memory (no reference: the face
- * is left as it was, to the bit), nor at a node with no reference yet.
+ * of those of the face cells that touch it. Nothing at a node with no reference yet.
  *
  * The patch must touch the face. A node two patches share gets the same value from both: the
  * moments there are border-summed, B is the same, and each patch writes it once. A node that also
@@ -153,9 +152,6 @@ void holdIncomingAlfvenWaveOnFaceNodes(OpenFaceState<GridLayoutT::dimension> con
                                        IonMomentsOnPatch<FieldT, VecFieldT> const& ionMoments)
 {
     using namespace open_face_alfven_detail;
-    if (!state.options().holdsTheIncomingAlfvenWave())
-        return;
-
     auto const side      = getSide(location);
     auto const normal    = state.normal();
     auto const level     = layout.levelNumber();

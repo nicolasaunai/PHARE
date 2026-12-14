@@ -128,20 +128,25 @@ def _checked_number(where, key, val, rule, holds):
     return float(val)
 
 
-def _checked_cell_count(where, key, val):
-    """val as an int if it is a whole number >= 0 (not a bool); otherwise a ValueError."""
+def _checked_cell_count(where, key, val, smallest):
+    """val as an int if it is a whole number >= smallest (not a bool); otherwise a ValueError."""
     is_a_cell_count = (
         not isinstance(val, bool)
         and isinstance(val, numbers.Real)
         and math.isfinite(val)
-        and val >= 0
+        and val >= smallest
         and val == int(val)
     )
     if not is_a_cell_count:
         raise ValueError(
-            f"'{key}' at {where} must be a whole number of cells >= 0, got {val!r}"
+            f"'{key}' at {where} must be a whole number of cells >= {smallest}, got {val!r}"
         )
     return int(val)
+
+
+# the cells of the band next to an open face the reservoir is fitted on: the inside band
+# starts beyond it (closer, the two bands would see the same plasma)
+OPEN_FACE_FIT_CELLS = 3
 
 
 @dataclass
@@ -154,57 +159,37 @@ class OpenBoundary(Boundary):
     face. It is measured against the plasma 'reference_inside' cells inside the box, as it was
     when the plasma now at the face was there: a wave on its way out changes nothing there, and
     what the flow carries out (a shock, vortices, a compression) is in the reference before it
-    is at the face. No key is needed. The particles
-    alone carry the wave: the ghost B is a plain mirror (scaling it by 1 + a with B_n != 0 puts
-    a current sheet on the face whose Hall field rotates B_t, unstable); the wave's B forms
-    inside, from E. The outside sends no stream in: where the plasma just inside moves toward the
-    box faster than a fifth of its thermal speed, the entering particles are drawn at that speed,
-    with the same temperature (open_face_ghost_state.hpp, withoutStreamTowardsTheBox, says why).
+    is at the face. When B crosses the face, the incoming Alfvén wave is held at the velocity
+    and the field of the same plasma. The particles alone carry the wave: the ghost B is a plain
+    mirror (scaling it by 1 + a with B_n != 0 puts a current sheet on the face whose Hall field
+    rotates B_t, unstable); the wave's B forms inside, from E. The outside sends no stream in:
+    where the plasma just inside moves toward the box faster than a fifth of its thermal speed,
+    the entering particles are drawn at that speed, with the same temperature
+    (open_face_ghost_state.hpp, withoutStreamTowardsTheBox, says why).
     Keys:
 
-        reference_inside  whole number of level-0 cells >= 0 (default 8): where the reference
-                        of the incoming waves (the fast one, and the Alfvén one when B crosses
-                        the face) is read. The domain must hold reference_inside + 3 cells
-                        along the normal of the face. 0: the faces of before, which the three
-                        keys below set (no wave at all without them).
-        stiffness       r >= 0 (default 0): how fast the normal stress at the face is pulled
-                        to total_pressure, for a face told the pressure outside
-        total_pressure  P_tot,ref > 0, required when stiffness > 0; the normal stress
-                        reference is P_tot,ref - B_n^2 / 2
+        reference_inside  whole number of level-0 cells >= OPEN_FACE_FIT_CELLS (3), default 8:
+                        where the reference of the incoming waves (the fast one, and the Alfvén
+                        one when B crosses the face) is read. The domain must hold
+                        reference_inside + OPEN_FACE_FIT_CELLS cells along the normal of the face.
         max_amplitude   0 < a_max < 1 (default 0.2): clamp of |a| (the formula is linear, and
                         a >= 1 would give a negative ghost density)
-        wave_memory     >= 0 (default 0), with reference_inside = 0 only: the reference is
-                        remembered at the face instead, and this is the time over which the
-                        face forgets the incoming wave
-                        it keeps out. 0: the face holds its total pressure at once (reflects
-                        a pulse, inverted). A few fast crossing times of the box (4 L / c_f is
-                        the usual choice): pulses leave, the box still relaxes to
-                        total_pressure over that time. The fitted plasma itself has no memory:
-                        a reservoir that does not follow the inside is unstable when B crosses
-                        the face, and the slow part is carried by this reference. wave_memory
-                        also holds the incoming Alfvén wave when B crosses the face (0: none).
 
-    Optional damping layer (see normalize_damping_layer). The layer and the five keys above
+    Optional damping layer (see normalize_damping_layer). The layer and the two keys above
     are taken by hybrid open faces only: a run without a hybrid model refuses them, and in a
     mixed hybrid/MHD run the MHD levels ignore them. Inflow, daughton-open and reflective
     faces refuse the keys."""
 
     type = "open"
     damping_layer: object = None
-    stiffness: object = 0.0
-    total_pressure: object = None
     max_amplitude: object = 0.2
-    wave_memory: object = 0.0
     reference_inside: object = 8
     location: InitVar[str] = None
     ndim: InitVar[int] = None
 
     _HYBRID_ONLY_KEYS = (
         "damping_layer",
-        "stiffness",
-        "total_pressure",
         "max_amplitude",
-        "wave_memory",
         "reference_inside",
     )
 
@@ -214,9 +199,6 @@ class OpenBoundary(Boundary):
         self._check_the_ghost_state_options(f"open boundary '{location}'")
 
     def _check_the_ghost_state_options(self, where):
-        self.stiffness = _checked_number(
-            where, "stiffness", self.stiffness, ">= 0", lambda r: r >= 0
-        )
         self.max_amplitude = _checked_number(
             where,
             "max_amplitude",
@@ -224,29 +206,9 @@ class OpenBoundary(Boundary):
             "> 0 and < 1",
             lambda a: 0 < a < 1,
         )
-        self.wave_memory = _checked_number(
-            where, "wave_memory", self.wave_memory, ">= 0", lambda tau: tau >= 0
-        )
-        if self.total_pressure is not None:
-            self.total_pressure = _checked_number(
-                where, "total_pressure", self.total_pressure, "> 0", lambda p: p > 0
-            )
         self.reference_inside = _checked_cell_count(
-            where, "reference_inside", self.reference_inside
+            where, "reference_inside", self.reference_inside, OPEN_FACE_FIT_CELLS
         )
-        reads_its_reference_inside = self.reference_inside > 0
-        if reads_its_reference_inside and self.wave_memory > 0:
-            raise ValueError(
-                f"'wave_memory' > 0 at {where} is for a face that remembers its reference: "
-                f"give 'reference_inside' = 0 with it (the default reads the reference "
-                f"{self.reference_inside} cells inside the box, and remembers none)"
-            )
-        pulls_towards_a_reference = self.stiffness > 0
-        if pulls_towards_a_reference and self.total_pressure is None:
-            raise ValueError(
-                f"'stiffness' > 0 at {where} pulls the face towards 'total_pressure': give it "
-                f"(> 0, the total pressure P + B^2 / 2 the face should hold)"
-            )
 
     def hybrid_only_keys_given(self):
         return [
@@ -258,12 +220,8 @@ class OpenBoundary(Boundary):
     def populate_dict(self, dp, bc_path, ndim):
         # the damping layer goes to Ohm's law (initialize/hybrid.py), not to the face
         super().populate_dict(dp, bc_path, ndim)
-        dp.add_double(f"{bc_path}/stiffness", self.stiffness)
         dp.add_double(f"{bc_path}/max_amplitude", self.max_amplitude)
-        dp.add_double(f"{bc_path}/wave_memory", self.wave_memory)
         dp.add_int(f"{bc_path}/reference_inside", self.reference_inside)
-        if self.total_pressure is not None:
-            dp.add_double(f"{bc_path}/total_pressure", self.total_pressure)
 
 
 @dataclass

@@ -14,12 +14,10 @@ The face under test, --upper:
     s1        known ghost state: prescribed-hybrid-face, fixed_B = fixed_E = False (mirror fields),
               particles drawn from the known wind, also when it points out of the box
     exact     the same with fixed_B = fixed_E = True (B and E imposed)
-    open      the open face of IMPL_SPEC_v1 (keys stiffness, total_pressure); stiffness 0 = a
-              neutral face: the ghost state is the fit, no wave
+    open      the open face of IMPL_SPEC_v1: the ghost state is the fit plus the incoming wave
+              measured against the plasma --reference-inside cells inside the box
     periodic  no face at all: the noise reference of the same box
 --lower: inflow (super-magnetofast-hybrid-inflow, default), or s1 / exact / open.
-(The old "mirror" control, particles leave and nothing comes in, no longer exists: {"type": "open"}
-is now the open face with stiffness 0.)
 
 Cases of the ladder (speeds in units of the fast speed c_f printed at start-up):
     fields    --bz 1 (across, in plane E)   --by 1 (across, out-of-plane E)   --bx 1 (normal)
@@ -52,17 +50,14 @@ from open_common import (  # noqa: E402
     alfven_characteristics,
     collect_profiles,
     effective_samples,
-    face_wave_speed,
     fast_speed,
     level0_map,
     odd_even_in_sigma,
     structure_along_face,
     trend,
-    wave_memory_of,
     reference_options,
     reference_suffix,
-    wave_memory_suffix,
-    add_wave_memory_argument,
+    add_reference_inside_argument,
 )
 
 WORKTREE = Path(__file__).resolve().parents[3]
@@ -86,12 +81,8 @@ def parse(argv=None):
     parser.add_argument("--te", type=float, default=0.5)
     parser.add_argument("--upper", default="s1", choices=FACE_KINDS + ("periodic",))
     parser.add_argument("--lower", default="inflow", choices=("inflow",) + FACE_KINDS)
-    parser.add_argument("--stiffness", type=float, default=0.0,
-                        help="r of the open face: the pull towards the wind's total pressure (0: none)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
-    add_wave_memory_argument(parser)
-    parser.add_argument("--pref-factor", type=float, default=1.0,
-                        help="open face: total_pressure = factor x the wind's total pressure")
+    add_reference_inside_argument(parser)
     parser.add_argument("--layer-nu", type=float, default=0.0,
                         help="nu_max of a 10-cell damping layer at an open x-upper face (0: none)")
     parser.add_argument("--seed", type=int, default=12334)
@@ -117,11 +108,7 @@ def parse(argv=None):
     parser.add_argument("--no-movie", action="store_true", help="skip spacetime.png, profiles.mp4 and face.mp4")
     parser.add_argument("--out", default=None, help="output directory")
     parser.add_argument("--tag", default="")
-    args = parser.parse_args(argv)
-    # resolved here: the run name carries it
-    args.wave_memory = wave_memory_of(args, args.cells * args.dx,
-                                      face_wave_speed(DENSITY, args.vth, args.te, np.array([args.bx, args.by, args.bz])))
-    return args
+    return parser.parse_args(argv)
 
 
 class Wind:
@@ -133,7 +120,6 @@ class Wind:
         self.vth, self.Te = args.vth, args.te
         self.E = -np.cross(self.V, self.B)
         self.fast = fast_speed(DENSITY, self.vth, self.Te, self.B)
-        self.total_pressure = DENSITY * (self.vth**2 + self.Te) + 0.5 * float(self.B @ self.B)
         self.length = args.cells * args.dx
         # the time a signal needs to cross the box: with the wind, else at the fast speed
         self.transit = self.length / args.velocity if args.velocity > 0 else np.inf
@@ -146,13 +132,12 @@ def run_name(args):
     flow = f"_uy{args.uy:g}" if args.uy != 0.0 else ""
     faces = "periodic" if args.upper == "periodic" else f"{args.lower}-{args.upper}"
     has_open_face = "open" in (args.upper, args.lower)
-    stiff = (f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
-             if has_open_face else "")
+    open_setting = reference_suffix(args) if has_open_face else ""
     plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
     layout = ""
     if args.cells_y != CELLS_Y or args.patch_y:
         layout = f"_ny{args.cells_y}" + (f"p{args.patch_y}" if args.patch_y else "")
-    return f"V{args.velocity:g}{flow}{fields or '_b0'}{plasma}_{faces}{stiff}{layout}_seed{args.seed}{args.tag}"
+    return f"V{args.velocity:g}{flow}{fields or '_b0'}{plasma}_{faces}{open_setting}{layout}_seed{args.seed}{args.tag}"
 
 
 def out_dir(args):
@@ -172,15 +157,9 @@ def face(kind, args, wind):
         return {"type": "prescribed-hybrid-face", **known, "fixed_B": False, "fixed_E": False}
     if kind == "exact":
         return {"type": "prescribed-hybrid-face", **known, "fixed_B": True, "fixed_E": True}
-    entry = {"type": "open", "stiffness": args.stiffness}  # kind == "open"
-    if args.stiffness > 0:
-        entry["total_pressure"] = args.pref_factor * wind.total_pressure
-    for key in ("max_amplitude",):
-        if getattr(args, key) is not None:
-            entry[key] = getattr(args, key)
-    if args.wave_memory > 0:
-        entry["wave_memory"] = float(args.wave_memory)
-    entry.update(reference_options(args))
+    entry = {"type": "open", **reference_options(args)}  # kind == "open"
+    if args.max_amplitude is not None:
+        entry["max_amplitude"] = args.max_amplitude
     return entry
 
 
@@ -742,7 +721,7 @@ def analyse(args, wind, out):
         f"{effective_samples(data['n'][late]):.1f} independent)"
     )
     reference_text = reference_label(reference, args) + (f" ({Path(args.ref).parent.name})" if args.ref else "")
-    report.say(f"Reference of every gate: {reference_text}; wave_memory {args.wave_memory:.4g}")
+    report.say(f"Reference of every gate: {reference_text}")
     report.say()
     if reference is not None and args.ref_mode != "direct":
         report_reference_drift(report, reference, data, wind, args, late)

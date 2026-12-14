@@ -125,28 +125,42 @@ struct OpenFaceFit2D : testing::Test
     ParticleArrayT plasma{grow(domain, 1)};
     std::vector<double> const oneMass{mass};
 
+    //! the inside band starts 5 cells inside: the bands of both faces fit in the domain
+    static constexpr int insideOffset = 5;
+    OpenFaceOptions const faceOptions{.insideBandOffset = insideOffset};
+
     OpenFaceFit2D()
     {
         loadMaxwellianInBox(plasma, domain, density, velocity, vth, ppc, 5, fnv1a64("protons"), 0);
     }
 
-    //! the normal stress of the plasma, B and P_e at an x face: P_tot,ref for which a = 0
-    double totalPressure() const
+    //! rho cf^2 of the plasma at an x face. On the lower face the drift enters the box: no
+    //! Mach factor, a = k (W - w) / rho cf^2
+    double rhoCf2() const
     {
         double const Pinn = mass * density * vth[0] * vth[0];
         double const Bt2  = uniformB[1] * uniformB[1] + uniformB[2] * uniformB[2];
-        double const Bn2  = uniformB[0] * uniformB[0];
-        return Pinn + Pe + Bt2 / 2 + Bn2 / 2;
+        return 3. * Pinn + Pe + Bt2;
     }
 
-    //! rho cf^2 (1 - Mn^2) of the plasma: a = r dP / that, for a small offset dP of P_tot,ref
-    double amplitudeScale() const
+    //! the cells of the inside band of the x face at @p location
+    Box<int, 2> insideBandCells(BoundaryLocation const location) const
     {
-        double const Pinn   = mass * density * vth[0] * vth[0];
-        double const Bt2    = uniformB[1] * uniformB[1] + uniformB[2] * uniformB[2];
-        double const rhoCf2 = 3. * Pinn + Pe + Bt2;
-        double const Mn2    = velocity[0] * velocity[0] * mass * density / rhoCf2;
-        return rhoCf2 / (1. - Mn2);
+        int const deepest = insideOffset + faceSumBandDepth - 1;
+        return location == BoundaryLocation::XLower
+                   ? Box<int, 2>{{insideOffset, 0}, {deepest, nY - 1}}
+                   : Box<int, 2>{{nX - 1 - deepest, 0}, {nX - 1 - insideOffset, nY - 1}};
+    }
+
+    //! the plasma with @p extraDensity more of it in the inside band of the face at @p location:
+    //! its normal stress m extraDensity vth_x^2 higher there, the same velocity
+    ParticleArrayT plasmaDenserInside(BoundaryLocation const location,
+                                      double const extraDensity) const
+    {
+        ParticleArrayT denser = plasma;
+        loadMaxwellianInBox(denser, insideBandCells(location), extraDensity, velocity, vth, ppc, 7,
+                            fnv1a64("protons"), 0);
+        return denser;
     }
 
     void setUniformFields(Patch& patch) const
@@ -167,23 +181,38 @@ struct OpenFaceFit2D : testing::Test
                       std::vector<ParticleArrayT const*> const& populations,
                       Field2D const* const electronPressure) const
     {
-        return bandCellRecords(OpenFaceBandOnPatch<2>{location, domain, patch.layout.AMRBox()},
-                               populations, patch.B, electronPressure, patch.layout);
+        OpenFaceBandOnPatch<2> const band{location, domain, patch.layout.AMRBox(),
+                                          insideBandLayers(faceOptions)};
+        return bandCellRecords(band, populations, patch.B, electronPressure, patch.layout);
     }
 
-    //! the records of @p location on a patch over @p cells holding the plasma, uniform B and P_e
-    Records recordsOfPlasmaIn(Box<int, 2> const& cells, BoundaryLocation const location) const
+    //! the records of @p location on a patch over @p cells holding @p particles, uniform B and
+    //! P_e
+    Records recordsOfParticlesIn(Box<int, 2> const& cells, BoundaryLocation const location,
+                                 ParticleArrayT const& particles) const
     {
         Patch patch{cells};
         setUniformFields(patch);
-        auto const particles = particlesIn(cells, plasma);
-        return recordsOf(patch, location, {&particles}, &patch.Pe);
+        auto const held = particlesIn(cells, particles);
+        return recordsOf(patch, location, {&held}, &patch.Pe);
     }
 
-    //! the face table of @p location from the plasma on one patch, P_e computed, no time filter
+    Records recordsOfPlasmaIn(Box<int, 2> const& cells, BoundaryLocation const location) const
+    {
+        return recordsOfParticlesIn(cells, location, plasma);
+    }
+
+    //! the face table of @p location from @p particles on one patch, P_e computed, first fit
+    void fit(OpenFaceState<2>& state, BoundaryLocation const location,
+             ParticleArrayT const& particles) const
+    {
+        state.rebuild(recordsOfParticlesIn(domain, location, particles), oneMass, xFace(location),
+                      0.);
+    }
+
     void fit(OpenFaceState<2>& state, BoundaryLocation const location) const
     {
-        state.rebuild(recordsOfPlasmaIn(domain, location), oneMass, xFace(location), 0.);
+        fit(state, location, plasma);
     }
 
     static int faceCellOf(BoundaryLocation const location)
@@ -223,10 +252,13 @@ TEST_F(OpenFaceFit2D, theSumsOfACellCountEachOfItsParticlesOnceWithItsWeight)
 TEST_F(OpenFaceFit2D, aPatchRecordsTheBandCellsItHoldsAndOnlyAtTheFaceBAndPe)
 {
     // the patch at the face is 2 cells thick: its face cells have B and P_e, its second layer
-    // not; the patch behind holds the third layer; a patch farther holds none of the band
+    // not; the patch behind holds the third layer; a patch farther, before the inside band,
+    // holds none of the band
     auto const atTheFace = recordsOfPlasmaIn({{0, 0}, {1, nY - 1}}, BoundaryLocation::XLower);
-    auto const behind    = recordsOfPlasmaIn({{2, 0}, {nX - 1, nY - 1}}, BoundaryLocation::XLower);
-    auto const farther   = recordsOfPlasmaIn({{3, 0}, {nX - 1, nY - 1}}, BoundaryLocation::XLower);
+    auto const behind
+        = recordsOfPlasmaIn({{2, 0}, {insideOffset - 1, nY - 1}}, BoundaryLocation::XLower);
+    auto const farther
+        = recordsOfPlasmaIn({{3, 0}, {insideOffset - 1, nY - 1}}, BoundaryLocation::XLower);
 
     ASSERT_EQ(static_cast<std::size_t>(2 * nY), atTheFace.size());
     for (auto const& record : atTheFace)
@@ -278,9 +310,8 @@ TEST_F(OpenFaceFit2D, BIsTakenAtTheLastInsideValuesAndAveragedOverTheCellAlongTh
         EXPECT_DOUBLE_EQ(ByAtUpper, atUpper[1]) << "row " << j;
         EXPECT_DOUBLE_EQ(Bz, atUpper[2]) << "row " << j;
 
-        auto const squares = magneticSquaresOf(atLower, 0); // what the fast wave reads
-        EXPECT_DOUBLE_EQ((100. + j) * (100. + j), squares.Bn2) << "row " << j;
-        EXPECT_DOUBLE_EQ(ByAtLower * ByAtLower + Bz * Bz, squares.Bt2) << "row " << j;
+        EXPECT_DOUBLE_EQ(ByAtLower * ByAtLower + Bz * Bz, tangentialMagneticSquareOf(atLower, 0))
+            << "row " << j; // what the fast wave reads
     }
 }
 
@@ -308,25 +339,29 @@ TEST_F(OpenFaceFit2D, electronPressureIsReadAtNode1OverTheCellAndOnlyWhereItWasC
 
 TEST_F(OpenFaceFit2D, aUniformDriftingPlasmaGivesItsMomentsAtEveryFaceCell)
 {
-    // stiffness 0: the ghost state is the fit. Every cell holds ppc particles of weight n / ppc:
-    // the density is exact; U and P are statistical (3 ppc particles per face cell). The drift
-    // along x (0.3) leaves through the upper face and enters through the lower one, faster than
-    // the tolerance t v_x = 0.2 there: the ghost's U_x is cut to it
+    // the inside band holds the same plasma: the ghost state is the fit, with the small wave of
+    // the noise between the two bands. Every cell holds ppc particles of weight n / ppc: the
+    // density is exact; U and P are statistical (3 ppc particles per face cell). The drift along
+    // x (0.3) leaves through the upper face and enters through the lower one, faster than the
+    // tolerance t v_x = 0.2 there: the ghost's U_x is cut to it
     for (auto const location : {BoundaryLocation::XLower, BoundaryLocation::XUpper})
     {
         SCOPED_TRACE(location == BoundaryLocation::XLower ? "lower face" : "upper face");
-        OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, location};
+        OpenFaceState<2> state{faceOptions, location};
         fit(state, location);
 
         int const faceCell      = faceCellOf(location);
         bool const driftsInward = location == BoundaryLocation::XLower;
+        double const outward    = driftsInward ? -1. : 1.;
         double const ghostNormalU
             = driftsInward ? openFaceInwardStreamTolerance * vth[0] : velocity[0];
         for (int j = 0; j < nY; ++j)
         {
             auto const ghost = state.cellGhost(0, {faceCell, j}, 0);
-            EXPECT_NEAR(density, ghost.n, 1e-12 * density) << "row " << j;
-            EXPECT_NEAR(ghostNormalU, ghost.U[0], 0.05) << "row " << j;
+            auto const wave  = state.waveOfCell(0, {faceCell, j});
+            EXPECT_NEAR(0., wave.a, 0.05) << "row " << j;
+            EXPECT_NEAR((1. + wave.a) * density, ghost.n, 1e-12 * density) << "row " << j;
+            EXPECT_NEAR(ghostNormalU - outward * wave.cf * wave.a, ghost.U[0], 0.05) << "row " << j;
             EXPECT_NEAR(velocity[1], ghost.U[1], 0.05) << "row " << j;
             EXPECT_NEAR(vth[0] * vth[0], ghost.P[daughton::pairIndex(0, 0)] / ghost.n,
                         0.08 * vth[0] * vth[0])
@@ -334,16 +369,16 @@ TEST_F(OpenFaceFit2D, aUniformDriftingPlasmaGivesItsMomentsAtEveryFaceCell)
             EXPECT_NEAR(vth[1] * vth[1], ghost.P[daughton::pairIndex(1, 1)] / ghost.n,
                         0.08 * vth[1] * vth[1])
                 << "row " << j;
-            EXPECT_EQ(0., state.amplitudeOfCell({faceCell, j})) << "row " << j;
         }
     }
 }
 
 TEST_F(OpenFaceFit2D, aDensityPeakAlongTheFaceIsFittedAsItIs)
 {
-    // row 3 three times denser (a sheet one cell thick crossing the face): each face cell's fitted
-    // density is the mean of its own band, and so is its ghost's with no stiffness. The fit
-    // through the order-1 hat and the mean of two nodes lowered such a peak at each exchange
+    // row 3 three times denser (a sheet one cell thick crossing the face, and the inside band):
+    // each face cell's fitted density is the mean of its own band, and its ghost's that times
+    // 1 + a, the small wave of the noise. The fit through the order-1 hat and the mean of two
+    // nodes lowered such a peak at each exchange
     int const peakRow     = 3;
     ParticleArrayT peaked = plasma;
     loadMaxwellianInBox(peaked, Box<int, 2>{{0, peakRow}, {nX - 1, peakRow}}, 2. * density,
@@ -354,7 +389,7 @@ TEST_F(OpenFaceFit2D, aDensityPeakAlongTheFaceIsFittedAsItIs)
     for (auto const location : {BoundaryLocation::XLower, BoundaryLocation::XUpper})
     {
         SCOPED_TRACE(location == BoundaryLocation::XLower ? "lower face" : "upper face");
-        OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, location};
+        OpenFaceState<2> state{faceOptions, location};
         state.rebuild(recordsOf(patch, location, {&peaked}, &patch.Pe), oneMass, xFace(location),
                       0.);
 
@@ -362,42 +397,38 @@ TEST_F(OpenFaceFit2D, aDensityPeakAlongTheFaceIsFittedAsItIs)
         for (int j = 0; j < nY; ++j)
         {
             double const ownDensity = j == peakRow ? 3. * density : density;
-            EXPECT_NEAR(ownDensity, state.cellGhost(0, {faceCell, j}, 0).n, 1e-12 * ownDensity)
+            double const a          = state.amplitudeOfCell({faceCell, j});
+            EXPECT_NEAR(0., a, 0.05) << "row " << j;
+            EXPECT_NEAR((1. + a) * ownDensity, state.cellGhost(0, {faceCell, j}, 0).n,
+                        1e-12 * ownDensity)
                 << "row " << j;
         }
     }
 }
 
-TEST_F(OpenFaceFit2D, theAmplitudeIsZeroAtTheReferencePressureAndFollowsItsOffset)
+TEST_F(OpenFaceFit2D, theAmplitudeFollowsTheGapToTheInsideBand)
 {
-    double const offset = 0.5;
-    OpenFaceState<2> atReference{
-        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure()},
-        BoundaryLocation::XLower};
-    OpenFaceState<2> aboveReference{
-        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + offset},
-        BoundaryLocation::XLower};
-    fit(atReference, BoundaryLocation::XLower);
-    fit(aboveReference, BoundaryLocation::XLower);
+    // the inside band as dense again: W - w = m n vth_x^2 at the same velocity,
+    // a = k m n vth_x^2 / (rho cf^2) on the lower face (the drift enters the box)
+    auto const denserInside = plasmaDenserInside(BoundaryLocation::XLower, density);
+    OpenFaceState<2> state{faceOptions, BoundaryLocation::XLower};
+    fit(state, BoundaryLocation::XLower, denserInside);
 
+    double const expected = openFaceWaveGain * mass * density * vth[0] * vth[0] / rhoCf2();
     for (int j = 0; j < nY; ++j)
-    {
-        EXPECT_NEAR(0., atReference.amplitudeOfCell({0, j}), 0.025) << "row " << j;
-        EXPECT_NEAR(offset / amplitudeScale(), aboveReference.amplitudeOfCell({0, j}), 0.025)
-            << "row " << j;
-    }
+        EXPECT_NEAR(expected, state.amplitudeOfCell({0, j}), 0.025) << "row " << j;
 }
 
 TEST_F(OpenFaceFit2D, withoutElectronPressureTheStateIsTheFitAlone)
 {
-    // level creation: P_e is not computed yet, a = 0 whatever the reference
+    // level creation: P_e is not computed yet, a = 0 whatever the inside band
     Patch patch{domain};
     setUniformFields(patch);
-    OpenFaceState<2> state{
-        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + 1.},
-        BoundaryLocation::XLower};
+    OpenFaceState<2> state{faceOptions, BoundaryLocation::XLower};
+    auto const denserInside             = plasmaDenserInside(BoundaryLocation::XLower, density);
     Field2D const* const notComputedYet = nullptr;
-    auto const records = recordsOf(patch, BoundaryLocation::XLower, {&plasma}, notComputedYet);
+    auto const records
+        = recordsOf(patch, BoundaryLocation::XLower, {&denserInside}, notComputedYet);
     ASSERT_TRUE(
         std::ranges::all_of(records, [](auto const& record) { return std::isnan(record.Pe); }));
     state.rebuild(records, oneMass, xFace(BoundaryLocation::XLower), 0.);
@@ -417,15 +448,14 @@ TEST_F(OpenFaceFit2D, populationsKeepTheirOrderAndAPopulationWithoutParticlesInj
     Patch patch{domain};
     setUniformFields(patch);
 
-    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.},
-                           BoundaryLocation::XLower};
+    OpenFaceState<2> state{faceOptions, BoundaryLocation::XLower};
     state.rebuild(
         recordsOf(patch, BoundaryLocation::XLower, {&plasma, &halfPlasma, &none}, &patch.Pe),
         {mass, mass, mass}, xFace(BoundaryLocation::XLower), 0.);
 
     auto const first  = state.cellGhost(0, {0, 3}, 0);
     auto const second = state.cellGhost(0, {0, 3}, 1);
-    EXPECT_NEAR(density, first.n, 1e-12 * density);
+    EXPECT_NEAR((1. + state.amplitudeOfCell({0, 3})) * density, first.n, 1e-12 * density);
     EXPECT_NEAR(0.5, second.n / first.n, 1e-12);
     EXPECT_EQ(0., state.cellGhost(0, {0, 3}, 2).n);
 }
@@ -433,22 +463,23 @@ TEST_F(OpenFaceFit2D, populationsKeepTheirOrderAndAPopulationWithoutParticlesInj
 TEST_F(OpenFaceFit2D, aBandSplitAlongTheNormalGivesTheTableOfOnePatchToTheBit)
 {
     // the patch at the face is 2 cells thick, its neighbour behind holds the third layer of the
-    // band: their records, gathered in either order, give the table of one patch, to the bit
-    OpenFaceOptions const options{.stiffness = 1., .totalPressureRef = totalPressure() + 0.3};
+    // band and the inside band: their records, gathered in either order, give the table of one
+    // patch, to the bit. A denser inside band gives a wave
     for (auto const location : {BoundaryLocation::XLower, BoundaryLocation::XUpper})
     {
         bool const lower = location == BoundaryLocation::XLower;
         SCOPED_TRACE(lower ? "lower face" : "upper face");
-        OpenFaceState<2> fromOne{options, location};
-        fit(fromOne, location);
+        auto const denserInside = plasmaDenserInside(location, 0.5 * density);
+        OpenFaceState<2> fromOne{faceOptions, location};
+        fit(fromOne, location, denserInside);
 
         Box<int, 2> const thin
             = lower ? Box<int, 2>{{0, 0}, {1, nY - 1}} : Box<int, 2>{{nX - 2, 0}, {nX - 1, nY - 1}};
         Box<int, 2> const behind
             = lower ? Box<int, 2>{{2, 0}, {nX - 1, nY - 1}} : Box<int, 2>{{0, 0}, {nX - 3, nY - 1}};
-        auto const fromThin   = recordsOfPlasmaIn(thin, location);
-        auto const fromBehind = recordsOfPlasmaIn(behind, location);
-        ASSERT_EQ(static_cast<std::size_t>(nY), fromBehind.size());
+        auto const fromThin   = recordsOfParticlesIn(thin, location, denserInside);
+        auto const fromBehind = recordsOfParticlesIn(behind, location, denserInside);
+        ASSERT_EQ(static_cast<std::size_t>((1 + faceSumBandDepth) * nY), fromBehind.size());
 
         for (bool const thinFirst : {true, false})
         {
@@ -456,8 +487,9 @@ TEST_F(OpenFaceFit2D, aBandSplitAlongTheNormalGivesTheTableOfOnePatchToTheBit)
             auto records       = thinFirst ? fromThin : fromBehind;
             auto const& others = thinFirst ? fromBehind : fromThin;
             records.insert(records.end(), others.begin(), others.end());
-            OpenFaceState<2> fromTwo{options, location};
+            OpenFaceState<2> fromTwo{faceOptions, location};
             fromTwo.rebuild(records, oneMass, xFace(location), 0.);
+            ASSERT_NE(0., fromOne.amplitudeOfCell({faceCellOf(location), 0}));
             expectSameTable(fromOne, fromTwo, faceCellOf(location));
         }
     }
@@ -466,17 +498,18 @@ TEST_F(OpenFaceFit2D, aBandSplitAlongTheNormalGivesTheTableOfOnePatchToTheBit)
 TEST_F(OpenFaceFit2D, aFaceSplitAlongTheTangentGivesTheTableOfOnePatchToTheBit)
 {
     // the patches split the face at row 4; their records, shuffled, give the table of one patch
-    OpenFaceOptions const options{.stiffness = 1., .totalPressureRef = totalPressure() + 0.3};
-    OpenFaceState<2> fromOne{options, BoundaryLocation::XLower};
-    fit(fromOne, BoundaryLocation::XLower);
+    auto const location     = BoundaryLocation::XLower;
+    auto const denserInside = plasmaDenserInside(location, 0.5 * density);
+    OpenFaceState<2> fromOne{faceOptions, location};
+    fit(fromOne, location, denserInside);
 
-    auto records     = recordsOfPlasmaIn({{0, 0}, {nX - 1, 3}}, BoundaryLocation::XLower);
-    auto const above = recordsOfPlasmaIn({{0, 4}, {nX - 1, nY - 1}}, BoundaryLocation::XLower);
+    auto records     = recordsOfParticlesIn({{0, 0}, {nX - 1, 3}}, location, denserInside);
+    auto const above = recordsOfParticlesIn({{0, 4}, {nX - 1, nY - 1}}, location, denserInside);
     records.insert(records.end(), above.begin(), above.end());
     std::mt19937 shuffler{12345};
     std::ranges::shuffle(records, shuffler);
 
-    OpenFaceState<2> fromTwo{options, BoundaryLocation::XLower};
+    OpenFaceState<2> fromTwo{faceOptions, location};
     fromTwo.rebuild(records, oneMass, xFace(BoundaryLocation::XLower), 0.);
     ASSERT_NE(fromOne.amplitudeOfCell({0, 0}), fromOne.amplitudeOfCell({0, 3}));
     expectSameTable(fromOne, fromTwo, 0);
@@ -485,12 +518,10 @@ TEST_F(OpenFaceFit2D, aFaceSplitAlongTheTangentGivesTheTableOfOnePatchToTheBit)
 TEST_F(OpenFaceFit2D, beyondAPhysicalEndOfTheFaceTheStateIsThatOfTheEndCell)
 {
     // the corner ghost cells that the face rules are beyond its ends: they take the end cell's
-    // state (zero gradient along the face), at any distance. With a wave, the amplitude differs
-    // from cell to cell
-    OpenFaceState<2> state{
-        OpenFaceOptions{.stiffness = 1., .totalPressureRef = totalPressure() + 0.5},
-        BoundaryLocation::XLower};
-    fit(state, BoundaryLocation::XLower);
+    // state (zero gradient along the face), at any distance. With a wave (a denser inside band),
+    // the amplitude differs from cell to cell
+    OpenFaceState<2> state{faceOptions, BoundaryLocation::XLower};
+    fit(state, BoundaryLocation::XLower, plasmaDenserInside(BoundaryLocation::XLower, density));
 
     double const endAmplitude = state.amplitudeOfCell({0, 0});
     ASSERT_NE(0., endAmplitude);
@@ -512,13 +543,10 @@ TEST_F(OpenFaceFit2D, beyondAPhysicalEndOfTheFaceTheStateIsThatOfTheEndCell)
 
 // ---------------------------------------------------------------- the inside band
 
-TEST_F(OpenFaceFit2D, aFaceThatReadsInsideRecordsItsTwoBandsWithBAndPeWhereEachStarts)
+TEST_F(OpenFaceFit2D, aFaceRecordsItsTwoBandsWithBAndPeWhereEachStarts)
 {
     // the inside band starts 5 cells inside: layers 0 to 2 and 5 to 7 are recorded, not 3 and 4
-    constexpr int insideOffset = 5;
-    OpenFaceOptions const readingInside{
-        .stiffness = 0., .totalPressureRef = 0., .insideBandOffset = insideOffset};
-    auto const insideBand = insideBandLayers(readingInside);
+    auto const insideBand = insideBandLayers(faceOptions);
     ASSERT_GE(nX, measuredBandDepth(insideBand));
 
     Patch patch{domain};
@@ -580,23 +608,13 @@ TEST_F(OpenFaceFit2D, BAndPeOfTheInsideBandAreReadAsIfTheFaceWereAtItsFirstCell)
                      *electronPressureOfFaceCell(computed, patch.layout, upper, {upperCell, j}));
 }
 
-TEST_F(OpenFaceFit2D, aUniformPlasmaGivesNoWaveToAFaceThatReadsInside)
+TEST_F(OpenFaceFit2D, aUniformPlasmaGivesNoWave)
 {
-    // the two bands hold the same plasma up to its noise: a = k (W - w) / (rho cf^2) is small,
-    // where the fixed reference of a wrong P_tot,ref would give a wave of its full offset
-    OpenFaceOptions const readingInside{
-        .stiffness = 0., .totalPressureRef = 0., .insideBandOffset = 5};
-    auto const insideBand = insideBandLayers(readingInside);
-    Patch patch{domain};
-    setUniformFields(patch);
-    auto const particles = particlesIn(domain, plasma);
-    std::vector<ParticleArrayT const*> const populations{&particles};
+    // the two bands hold the same plasma up to its noise: a = k (W - w) / (rho cf^2) is small
     for (auto const location : {BoundaryLocation::XLower, BoundaryLocation::XUpper})
     {
-        OpenFaceState<2> state{readingInside, location};
-        state.rebuild(bandCellRecords(OpenFaceBandOnPatch<2>{location, domain, domain, insideBand},
-                                      populations, patch.B, &patch.Pe, patch.layout),
-                      oneMass, xFace(location), 0.);
+        OpenFaceState<2> state{faceOptions, location};
+        fit(state, location);
         for (int j = 0; j < nY; ++j)
             EXPECT_NEAR(0., state.amplitudeOfCell({faceCellOf(location), j}), 0.05) << "row " << j;
     }
@@ -604,8 +622,7 @@ TEST_F(OpenFaceFit2D, aUniformPlasmaGivesNoWaveToAFaceThatReadsInside)
 
 TEST_F(OpenFaceFit2D, aTableNeedsTheWholeBandOfEveryFaceCell)
 {
-    OpenFaceState<2> state{OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.},
-                           BoundaryLocation::XLower};
+    OpenFaceState<2> state{faceOptions, BoundaryLocation::XLower};
     // rows 0 to 3 only: face cells missing
     EXPECT_THROW(state.rebuild(recordsOfPlasmaIn({{0, 0}, {nX - 1, 3}}, BoundaryLocation::XLower),
                                oneMass, xFace(BoundaryLocation::XLower), 0.),

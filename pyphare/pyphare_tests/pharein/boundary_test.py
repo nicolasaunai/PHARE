@@ -991,12 +991,9 @@ class _Recorder:
 class TestOpenFaceGhostState(unittest.TestCase):
     """The ghost state options of a hybrid open face (IMPL_SPEC_v1, task T9):
 
-    stiffness       >= 0, default 0 (the fit alone, no wave)
-    total_pressure  > 0, required when stiffness > 0
-    max_amplitude   0 < a_max < 1, default 0.2
-    wave_memory     >= 0, default 0; only with reference_inside = 0
-    reference_inside  whole number of cells >= 0, default 8
-    (fit_memory is gone: the fitted plasma has no time filter)
+    max_amplitude     0 < a_max < 1, default 0.2
+    reference_inside  whole number of cells >= 3, default 8
+    (no other key: the incoming waves are measured against the inside band only)
     """
 
     @staticmethod
@@ -1012,123 +1009,63 @@ class TestOpenFaceGhostState(unittest.TestCase):
 
     def test_defaults(self):
         bc = self._resolve()
-        self.assertEqual(0.0, bc.stiffness)
-        self.assertIsNone(bc.total_pressure)
         self.assertEqual(0.2, bc.max_amplitude)
-        self.assertEqual(0.0, bc.wave_memory)
         self.assertEqual(8, bc.reference_inside)
 
-    def test_given_values_are_kept_as_floats(self):
-        bc = self._resolve(
-            stiffness=1,
-            total_pressure=2,
-            max_amplitude=0.1,
-            wave_memory=4,
-            reference_inside=0,
-        )
-        self.assertEqual(
-            (1.0, 2.0, 0.1, 4.0),
-            (
-                bc.stiffness,
-                bc.total_pressure,
-                bc.max_amplitude,
-                bc.wave_memory,
-            ),
-        )
-        self.assertIsInstance(bc.stiffness, float)
-        self.assertIsInstance(bc.wave_memory, float)
+    def test_the_amplitude_bound_is_kept_as_a_float(self):
+        bc = self._resolve(max_amplitude=0.1)
+        self.assertEqual(0.1, bc.max_amplitude)
+        self.assertIsInstance(self._resolve(max_amplitude=1 / 4).max_amplitude, float)
 
     def test_the_reference_is_read_a_whole_number_of_cells_inside(self):
         self.assertEqual(4, self._resolve(reference_inside=4).reference_inside)
+        self.assertEqual(3, self._resolve(reference_inside=3).reference_inside)
         self.assertIsInstance(self._resolve(reference_inside=4.0).reference_inside, int)
-        for bad in (-1, 2.5, True, "8", float("nan"), float("inf")):
+        for bad in (2, 0, -1, 2.5, 4.5, True, "8", float("nan"), float("inf")):
             with (
                 self.subTest(reference_inside=bad),
-                self.assertRaisesRegex(ValueError, "reference_inside"),
+                self.assertRaisesRegex(ValueError, "reference_inside.*>= 3"),
             ):
                 self._resolve(reference_inside=bad)
 
-    def test_a_remembered_reference_is_not_read_inside(self):
-        with self.assertRaisesRegex(ValueError, "reference_inside"):
-            self._resolve(wave_memory=4.0)  # the default reads the reference inside
-        self.assertEqual(
-            4.0, self._resolve(wave_memory=4.0, reference_inside=0).wave_memory
-        )
-        # the pull towards a total pressure goes with both
-        self._resolve(stiffness=0.5, total_pressure=1.5)
-        self._resolve(stiffness=0.5, total_pressure=1.5, reference_inside=0)
-
     def test_bad_values_rejected(self):
-        nan, inf = float("nan"), float("inf")
-        bad = [
-            ("stiffness", -0.1),
-            ("stiffness", nan),
-            ("stiffness", inf),
-            ("stiffness", True),
-            ("stiffness", "1"),
-            ("max_amplitude", 0.0),
-            ("max_amplitude", 1.0),
-            ("max_amplitude", 1.5),
-            ("max_amplitude", -0.1),
-            ("max_amplitude", nan),
-            ("wave_memory", -1.0),
-            ("wave_memory", nan),
-            ("wave_memory", inf),
-            ("total_pressure", 0.0),
-            ("total_pressure", -1.0),
-            ("total_pressure", inf),
-        ]
-        for key, val in bad:
+        nan = float("nan")
+        for val in (0.0, 1.0, 1.5, -0.1, nan, True, "0.1"):
             with (
-                self.subTest(key=key, val=val),
-                self.assertRaisesRegex(ValueError, key),
+                self.subTest(max_amplitude=val),
+                self.assertRaisesRegex(ValueError, "max_amplitude"),
+            ):
+                self._resolve(max_amplitude=val)
+
+    def test_the_keys_of_other_references_are_unknown(self):
+        for key, val in (
+            ("stiffness", 0.5),
+            ("total_pressure", 1.5),
+            ("wave_memory", 4.0),
+            ("fit_memory", 1.0),
+        ):
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(ValueError, "does not take"),
             ):
                 self._resolve(**{key: val})
 
-    def test_fit_memory_is_an_unknown_key(self):
-        with self.assertRaisesRegex(ValueError, "does not take"):
-            self._resolve(fit_memory=1.0)
-
-    def test_a_stiff_face_needs_a_total_pressure(self):
-        with self.assertRaisesRegex(ValueError, "total_pressure"):
-            self._resolve(stiffness=0.5)
-        self.assertEqual(
-            1.5, self._resolve(stiffness=0.5, total_pressure=1.5).total_pressure
-        )
-        self.assertEqual(
-            0.0, self._resolve(stiffness=0.0).stiffness
-        )  # no reference needed
-
     def test_populate_dict_writes_what_cpp_reads(self):
         dp = _Recorder()
-        self._resolve(
-            stiffness=0.5, total_pressure=1.5, wave_memory=8.0, reference_inside=0
-        ).populate_dict(dp, "bc", 2)
+        self._resolve(max_amplitude=0.1, reference_inside=4).populate_dict(dp, "bc", 2)
         self.assertEqual(
             {
                 "bc/type": "open",
-                "bc/stiffness": 0.5,
-                "bc/total_pressure": 1.5,
-                "bc/max_amplitude": 0.2,
-                "bc/wave_memory": 8.0,
-                "bc/reference_inside": 0,
+                "bc/max_amplitude": 0.1,
+                "bc/reference_inside": 4,
             },
             dp.values,
         )
-
-    def test_populate_dict_without_total_pressure_leaves_it_out(self):
-        dp = _Recorder()
-        self._resolve().populate_dict(dp, "bc", 2)
-        self.assertNotIn("bc/total_pressure", dp.values)
-        self.assertEqual(0.0, dp.values["bc/stiffness"])
-        self.assertEqual(0.0, dp.values["bc/wave_memory"])
-        self.assertEqual(8, dp.values["bc/reference_inside"])
         self.assertIsInstance(dp.values["bc/reference_inside"], int)
 
     def test_the_damping_layer_is_still_taken(self):
         bc = self._resolve(
-            stiffness=0.5,
-            total_pressure=1.5,
+            max_amplitude=0.1,
             damping_layer={"thickness": 10, "nu_max": 0.1},
         )
         self.assertEqual(
@@ -1140,11 +1077,8 @@ class TestOpenFaceGhostState(unittest.TestCase):
 
     def test_hybrid_only_keys_refused_without_a_hybrid_model(self):
         for keys in (
-            {"stiffness": 0.5, "total_pressure": 1.5},
             {"max_amplitude": 0.1},
-            {"wave_memory": 1.0, "reference_inside": 0},
             {"reference_inside": 4},
-            {"total_pressure": 1.5},
         ):
             with (
                 self.subTest(keys=keys),
@@ -1153,11 +1087,9 @@ class TestOpenFaceGhostState(unittest.TestCase):
                 self._resolve(model="MHDModel", **keys)
         self._resolve(model="MHDModel")  # a plain open face stays an MHD face
         self._resolve(
-            model="MHDModel", stiffness=0.0, max_amplitude=0.2, wave_memory=0.0
+            model="MHDModel", max_amplitude=0.2, reference_inside=8
         )  # the defaults
-        self._resolve(
-            model=["MHDModel", "HybridModel"], stiffness=0.5, total_pressure=1.5
-        )
+        self._resolve(model=["MHDModel", "HybridModel"], reference_inside=4)
 
 
 class TestPrescribedFaceIsTheBaseOfTheInflow(unittest.TestCase):

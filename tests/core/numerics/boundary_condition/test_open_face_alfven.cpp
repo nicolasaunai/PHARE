@@ -254,77 +254,44 @@ TEST(OpenFaceAlfven, AReferenceFieldWhoseSquaresUnderflowGivesNoCorrectionAndNoN
 
 namespace
 {
-// a uniform lower x face of 4 periodic cells: one population of density n, bulk velocity U,
-// P / m = 1; B in every face cell, P_e = 1
+//! the inside band of the faces of these tests starts this many cells inside
+constexpr int insideOffset = 3;
+
+OpenFaceOptions const faceOptions{.insideBandOffset = insideOffset};
+
+// a uniform lower x face of 4 periodic cells: in both bands, one population of density 1, bulk
+// velocity U, P / m = 1; B on the first cell of each band, P_e = 1
 std::vector<BandCellRecord<2>> uniformRecords(std::array<double, 3> const& U,
                                               std::array<double, 3> const& B)
 {
     std::vector<BandCellRecord<2>> records;
     for (int j = 0; j <= 3; ++j)
-        for (int depth = 0; depth < faceSumBandDepth; ++depth)
-        {
-            BandCellRecord<2> record{.cell = {depth, j},
-                                     .sums = {daughton::maxwellianSums(1., U, {1., 1., 1.})}};
-            if (depth == 0)
+        for (int const firstLayer : {0, insideOffset})
+            for (int depth = firstLayer; depth < firstLayer + faceSumBandDepth; ++depth)
             {
-                record.B  = B;
-                record.Pe = 1.;
+                BandCellRecord<2> record{.cell = {depth, j},
+                                         .sums = {daughton::maxwellianSums(1., U, {1., 1., 1.})}};
+                if (depth == firstLayer)
+                {
+                    record.B  = B;
+                    record.Pe = 1.;
+                }
+                records.push_back(record);
             }
-            records.push_back(record);
-        }
     return records;
 }
 
 FaceExtent<2> const periodicFace{
-    .lowerCell = {0, 0}, .upperCell = {0, 3}, .periodic = {false, true}};
+    .lowerCell = {0, 0}, .upperCell = {0, 3}, .periodic = {false, true}, .cellSizeAlongNormal = 1.};
 std::vector<double> const oneMass{1.};
-
-OpenFaceOptions withWaveMemory(double const waveMemory)
-{
-    return {.stiffness = 0., .totalPressureRef = 0., .waveMemory = waveMemory};
-}
 } // namespace
 
 
-TEST(OpenFaceAlfvenReference, IsTheFirstStateMetThenRelaxesLikeW)
+TEST(OpenFaceAlfvenReference, IsTheLastOneKnownWhereBIsNotMeasured)
 {
-    // tau = 1: the first fit gives U0, B0; then U1, B1 every 0.25: ref(t) = 1 - (1 - 0) exp(-t)
-    // between the two, componentwise
-    double const tau = 1., dt = 0.25;
-    std::array<double, 3> const U0{0., 0., 0.}, U1{0.2, -0.4, 0.1};
-    std::array<double, 3> const B0{1., 0., 0.}, B1{1., 0.5, -0.5};
-    OpenFaceState<2> table{withWaveMemory(tau), BoundaryLocation::XLower};
-    table.rebuild(uniformRecords(U0, B0), oneMass, periodicFace, 0.);
-    auto const first = table.alfvenReferenceOfCell(0, {0, 2});
-    ASSERT_TRUE(first);
-    for (std::size_t component = 0; component < 3; ++component)
-    {
-        EXPECT_NEAR(U0[component], first->U[component], tolerance);
-        EXPECT_EQ(B0[component], first->B[component]);
-    }
-
-    for (int step = 1; step <= 3; ++step)
-    {
-        table.rebuild(uniformRecords(U1, B1), oneMass, periodicFace, dt);
-        double const gone    = 1. - std::exp(-step * dt / tau);
-        auto const reference = table.alfvenReferenceOfCell(0, {0, 2});
-        ASSERT_TRUE(reference);
-        for (std::size_t component = 0; component < 3; ++component)
-        {
-            EXPECT_NEAR(U0[component] + gone * (U1[component] - U0[component]),
-                        reference->U[component], tolerance)
-                << "step " << step;
-            EXPECT_NEAR(B0[component] + gone * (B1[component] - B0[component]),
-                        reference->B[component], tolerance)
-                << "step " << step;
-        }
-    }
-}
-
-
-TEST(OpenFaceAlfvenReference, IsKeptWhereBIsNotMeasured)
-{
-    OpenFaceState<2> table{withWaveMemory(1.), BoundaryLocation::XLower};
+    // the inside band's B not measured at the second fit: its plasma of then has no reference,
+    // the one read is the last known
+    OpenFaceState<2> table{faceOptions, BoundaryLocation::XLower};
     table.rebuild(uniformRecords({0.1, 0., 0.}, {1., 0.2, 0.}), oneMass, periodicFace, 0.);
     double const notMeasured = std::numeric_limits<double>::quiet_NaN();
     table.rebuild(uniformRecords({0.5, 0., 0.}, {notMeasured, notMeasured, notMeasured}), oneMass,
@@ -333,15 +300,6 @@ TEST(OpenFaceAlfvenReference, IsKeptWhereBIsNotMeasured)
     ASSERT_TRUE(reference);
     EXPECT_NEAR(0.1, reference->U[0], tolerance);
     EXPECT_EQ(0.2, reference->B[1]);
-}
-
-
-TEST(OpenFaceAlfvenReference, IsAbsentWithoutWaveMemory)
-{
-    OpenFaceState<2> table{withWaveMemory(0.), BoundaryLocation::XLower};
-    table.rebuild(uniformRecords({0.1, 0., 0.}, {1., 0.2, 0.}), oneMass, periodicFace, 0.);
-    EXPECT_FALSE(table.alfvenReferenceOfCell(0, {0, 1}));
-    EXPECT_FALSE(table.alfvenReferenceOfCell(2, {0, 7})); // any level
 }
 
 
@@ -398,10 +356,9 @@ struct AlfvenPatch2D
 //! the table of an x-lower face at rest, B = B0 x: the level-0 cells @p firstRow to @p lastRow
 //! (the table's extent, not periodic), a reference (U = 0, B = B0 x) from @p firstReferenceRow
 std::shared_ptr<OpenFaceState<2>> tableOf(int const firstRow, int const lastRow,
-                                          int const firstReferenceRow, double const B0,
-                                          double const waveMemory = 1.)
+                                          int const firstReferenceRow, double const B0)
 {
-    auto table = std::make_shared<OpenFaceState<2>>(withWaveMemory(waveMemory), 0);
+    auto table = std::make_shared<OpenFaceState<2>>(faceOptions, 0);
     for (int row = firstRow; row <= lastRow; ++row)
     {
         std::optional<AlfvenReference> reference;
@@ -433,22 +390,14 @@ TEST(OpenFaceAlfvenOnPatch, TheFaceNodesHoldTheWaveAndTheInsideNodesAreUntouched
 }
 
 
-TEST(OpenFaceAlfvenOnPatch, ANodeWithoutAReferenceAndAFaceWithoutWaveMemoryAreUntouched)
+TEST(OpenFaceAlfvenOnPatch, ANodeWithoutAReferenceIsUntouched)
 {
+    // references from the level-0 cell 4: the node 4 has one (cells 3 and 4), the node 3 not
     double const dBy = 0.01;
-    {
-        // references from the level-0 cell 4: the node 4 has one (cells 3 and 4), the node 3 not
-        AlfvenPatch2D patch{1., dBy};
-        patch.holdTheWaveOf(*tableOf(-2, 10, 4, 1.));
-        EXPECT_EQ(0., patch.chargeFluxAt(1, {0, 3}));
-        EXPECT_NE(0., patch.chargeFluxAt(1, {0, 4}));
-    }
-    {
-        AlfvenPatch2D patch{1., dBy};
-        patch.holdTheWaveOf(*tableOf(-2, 10, -2, 1., 0.));
-        for (int y = 0; y <= AlfvenPatch2D::nY; ++y)
-            EXPECT_EQ(0., patch.chargeFluxAt(1, {0, y})) << "node " << y;
-    }
+    AlfvenPatch2D patch{1., dBy};
+    patch.holdTheWaveOf(*tableOf(-2, 10, 4, 1.));
+    EXPECT_EQ(0., patch.chargeFluxAt(1, {0, 3}));
+    EXPECT_NE(0., patch.chargeFluxAt(1, {0, 4}));
 }
 
 

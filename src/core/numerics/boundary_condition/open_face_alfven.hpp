@@ -13,7 +13,8 @@
 
 /**
  * @file
- * The incoming Alfvén wave of an open face, held at a slow reference (non-reflecting condition).
+ * The incoming Alfvén wave of an open face, held at a reference read inside the box
+ * (non-reflecting condition).
  *
  * Why: when B crosses an open face nothing else sets the Alfvén wave that enters the box. The
  * reservoir copies U_t and the ghost B_t is a plain mirror, so the tangential field of the last
@@ -31,9 +32,9 @@
  *
  * rho is the ion mass density, Ne the ion charge density, u the ion bulk velocity (mass
  * weighted), B the field at the node. Uref and Bref are references of u and B (OpenFaceState):
- * slow ones, relaxed over wave_memory like W, or the plasma of the inside band, for a face that
- * reads its references inside the box. The geometry of the field (s, P, the share) is the one
- * of the reference, the instantaneous B enters only in B_t - Bref_t.
+ * the plasma of the inside band, as it was when the plasma now at the face was there, as for the
+ * fast wave. The geometry of the field (s, P, the share) is the one of the reference, the
+ * instantaneous B enters only in B_t - Bref_t.
  *
  * Nothing comes in against a super-Alfvénic outflow, and the share fades where B barely crosses
  * the face: with B nearly along it and noisy, s would flip from node to node and an inflow would
@@ -61,8 +62,8 @@ namespace PHARE::core
 inline constexpr double openFaceAlfvenObliquity = 0.1;
 
 
-//! the slow references of the incoming Alfvén wave of a face cell (OpenFaceState): the bulk
-//! velocity U and B, all three components; the rule reads their tangential part
+//! the references of the incoming Alfvén wave of a face cell (OpenFaceState: read in its inside
+//! band): the bulk velocity U and B, all three components; the rule reads their tangential part
 struct AlfvenReference
 {
     std::array<double, 3> U;
@@ -88,10 +89,6 @@ struct AlfvenReference
         return *this;
     }
 
-    friend AlfvenReference operator+(AlfvenReference lhs, AlfvenReference const& rhs)
-    {
-        return lhs += rhs;
-    }
     friend AlfvenReference operator*(double const factor, AlfvenReference reference)
     {
         return reference *= factor;

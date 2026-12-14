@@ -28,9 +28,8 @@ THE DEMO (defaults), and why
             and with 0.005 the demo died at t = 84 when the big plasmoid reached the x-lower face (grid-scale E_z and
             J_z in the last 3 cells, n ~ 0.1-0.4): 0.01 runs to t = 120.
             No damping layer: one where the sheet crosses the face diffuses the sheet (run 2).
-    Open    stiffness 0, wave_memory 0 (a = 0: the ghost is a copy of the inside, with no inward stream from the
-            outside, c9773b804). A wave memory vents the driven compression: W lags w by tau dPi/dt, a ~ -0.05 in the
-            sheet for tau = 15, and the sheet drains out of both faces (runs cf, cf_L1 detached at t = 68, 57).
+    Open    the incoming waves are measured against the plasma --reference-inside cells inside the box (default
+            8, open_common.py), with no inward stream from the outside (c9773b804).
     Time    T = 120. About 6.1e5 particles, 4.8e4 steps: 32 min on 8 ranks (measured, run demoB_vin02_nu).
     Result  (run demoB_vin02_nu) X point at the centre from t ~ 30; rate E_z(X) / E_drive 1.05-1.4, B_up 0.93-1.05,
             outflow 1.1-2.2 at both open faces; a big plasmoid (n 2.4) leaves THROUGH the x-lower face at t ~ 88, a
@@ -83,7 +82,7 @@ OUTPUT (in the run directory)
                       through x-lower, t 75-100, x < 20)
 
 Usage (8 patches of 24 x 32 at the defaults: one per rank on 8 ranks):
-    mpirun --bind-to none -n 8 python3 harris_open.py                 # the demo, 32 min: build/runs/harris/vin0.2_r0_nb0.25_c96x64
+    mpirun --bind-to none -n 8 python3 harris_open.py                 # the demo, 32 min: build/runs/harris/vin0.2_in8_nb0.25_c96x64
     mpirun --bind-to none -n 8 python3 harris_open.py --refine sheet --tag _amr --compare <unrefined run dir>
     mpirun --bind-to none -n 8 python3 harris_open.py --refine tagging --tag _amr --compare <unrefined run dir>
     mpirun --bind-to none -n 12 python3 harris_open.py --cells 192 96 --largest-patch 32 48 --tag _big
@@ -105,17 +104,14 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from open_common import (  # noqa: E402
-    add_wave_memory_argument,
+    add_reference_inside_argument,
     level0_nodes,
     reference_options,
     reference_suffix,
-    wave_memory_of,
-    wave_memory_suffix,
 )
 
 WORKTREE = Path(__file__).resolve().parents[3]
 B0 = 1.0
-HARRIS_WAVE_MEMORY = 0.0  # see "Open" above
 FREE_END_DEPTH = 8  # the free-end indicator compares the face node with the node this many cells inside
 FACE_INSIDE_CELLS = 6  # the face numbers compare the face node with the node this many cells inside
 PEAK_DENSITY = 1.0  # sheet density above the lobes
@@ -125,12 +121,7 @@ def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--vin", type=float, default=0.2, help="driven inflow speed (code units)")
     parser.add_argument("--ramp", type=float, default=20.0, help="ramp time of the drive (T13); 0 = a step")
-    parser.add_argument("--stiffness", type=float, default=0.0,
-                        help="r of the open x faces; 0 (default): no anchor, the face follows the slow evolution of "
-                             "the driven sheet (a fixed total_pressure is wrong once the drive raises B_up)")
-    add_wave_memory_argument(parser)
-    # the sheet is driven and evolves uniformly in x: any wave memory vents it (W lags w by tau dPi/dt), so a = 0
-    parser.set_defaults(wave_memory=HARRIS_WAVE_MEMORY)
+    add_reference_inside_argument(parser)
     parser.add_argument("--layer-nu", type=float, default=0.0,
                         help="nu_max of 10-cell damping layers at the x faces (default none: see layer_line)")
     parser.add_argument("--background", type=float, default=0.25, help="lobe density n_b")
@@ -187,12 +178,7 @@ def parse():
                              "(default: the big plasmoid of the demo leaving through x-lower, t ~ 88)")
     parser.add_argument("--out", default=None)
     parser.add_argument("--tag", default="")
-    args = parser.parse_args()
-    # resolved here: the run name carries it. The x faces cross the lobes, where B is normal to them:
-    # the open face's own wave speed there is the sound speed, c^2 = (3 n_b T_i + n_b T_e) / n_b
-    lobe_speed = np.sqrt(3.0 * Sheet(args).lobe_ion_temperature + args.te)
-    args.wave_memory = wave_memory_of(args, args.cells[0] * args.dx, lobe_speed)
-    return args
+    return parser.parse_args()
 
 
 class Sheet:
@@ -242,7 +228,7 @@ def out_dir(args):
         return Path(args.out)
     sheet = f"_L{args.sheet:g}" if args.sheet != 1.0 else ""
     refined = "" if args.refine == "none" else f"_amr{args.refine}"
-    name = (f"vin{args.vin:g}_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
+    name = (f"vin{args.vin:g}{reference_suffix(args)}"
             f"_nb{args.background:g}{sheet}"
             f"_c{args.cells[0]}x{args.cells[1]}{refined}{args.tag}")
     return WORKTREE / "build" / "runs" / "harris" / name
@@ -265,13 +251,7 @@ def boundaries(args, sheet):
         return entry
 
     def open_face():
-        entry = {"type": "open", "stiffness": args.stiffness}
-        if args.stiffness > 0:
-            # the C++ takes B_n^2 / 2 off: lobes (B normal) hold n T, the sheet centre holds K
-            entry["total_pressure"] = sheet.total_pressure
-        if args.wave_memory > 0:
-            entry["wave_memory"] = float(args.wave_memory)
-        entry.update(reference_options(args))
+        entry = {"type": "open", **reference_options(args)}
         if args.layer_nu > 0:
             entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
         return entry
@@ -299,7 +279,7 @@ def analysed_nodes(args, hier, name):
 
 def x_faces_line(args):
     if args.x_faces == "open":
-        return f"open x faces, stiffness {args.stiffness:g}"
+        return f"open x faces, reference {args.reference_inside} cells inside"
     walls = f", virtual walls around the middle {args.window} cells" if args.window else ""
     return f"periodic along x ({args.cells[0]} cells){walls}"
 
@@ -745,7 +725,7 @@ def analyse(args, sheet, out):
         f"[{out.name}]  V_in {args.vin:g} = {args.vin / sheet.lobe_alfven:.2f} V_A,b; E_drive {sheet.drive:+g} "
         f"= {sheet.drive / sheet.lobe_alfven:+.2f} B0 V_A,b; {x_faces_line(args)}; ramp {args.ramp:g}",
         f"influx expected once ramped: {2 * args.background * args.vin * analysed_cells(args)[0] * args.dx:.2f} per unit time",
-        resolution_line(args) + f"; wave_memory {args.wave_memory:g}",
+        resolution_line(args),
         layer_line(args),
         refinement_line(args),
         "",

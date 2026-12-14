@@ -5,8 +5,7 @@ summary table.
 
     fields   Bz, By (along the face), Bx (normal), oblique (Bx = By = 1/sqrt 2), lobe (Bx with u_y 0.2)
     winds    sub-fast V 0.5, super-fast V 2.5, rest V 0
-    faces    open (its reference read inside the box), and the two settings of before: open_r0 (the plain
-             copy), open_r0.5 (stiffness 0.5, total_pressure = the wind's, remembered reference)
+    faces    open (its reference read inside the box)
 The reference of the noise, per case (reference_kind):
     B along the face (bz, by)        s1: the same box whose x-upper face draws the KNOWN wind (prescribed-hybrid-
                                      face, fixed_B = fixed_E = False), node by node (wind.py --ref-mode direct),
@@ -20,8 +19,7 @@ The reference of the noise, per case (reference_kind):
 The table says which one each row used. A periodic run per case is optional (--with-periodic): it only tells how
 far the box itself drifts.
 Seeds: --seed for every case, --sub-seeds more seeds for the sub-fast cases (each with its own reference).
---with-memory0 FIELD:WIND adds the open face at wave_memory 0 (the stiffness alone) to that case.
-Two more checks, on the open face (stiffness 0, B_z, V 0.5):
+Two more checks, on the open face (B_z, V 0.5):
     layout   --cells-y 20 against --cells-y 20 --patch-y 10 (the face cut in two patches)
     ranks    1 rank against 2 ranks
 Both must agree to round-off at first (same particles: the draws are keyed by cell), then only
@@ -38,10 +36,10 @@ Usage (from the worktree, PYTHONPATH set as for wind.py):
     python3 tests/functional/hybrid_open/wind_matrix.py --tag m1 --ranks 2 --fields bz by --winds sub
     python3 tests/functional/hybrid_open/wind_matrix.py --tag m1 --summary-only            # table from what exists
     python3 tests/functional/hybrid_open/wind_matrix.py --tag m2 --fields oblique --winds rest --cells-y 20 40
-    final pass: see FINAL_PASS below (--faces open_r0.5 --sub-seeds 2 --with-memory0 bz:sub)
+    final pass: see FINAL_PASS below (--sub-seeds 2)
     Alfven pass, the B_n != 0 rows only (ALFVEN_PASS):
     python3 tests/functional/hybrid_open/wind_matrix.py --tag a1 --ranks 2 --fields bx oblique lobe --winds sub rest \
-        --faces open_r0.5 --sub-seeds 2
+        --sub-seeds 2
 """
 
 import argparse
@@ -70,14 +68,12 @@ FIELDS = {
     "lobe": ["--bx", "1", "--uy", "0.2"],
 }
 WINDS = {"sub": "0.5", "super": "2.5", "rest": "0"}
-# open: the reference read inside the box (wind.py's default); the two others: the settings of before
-FACES = {"open": ["--upper", "open"],
-         "open_r0": ["--upper", "open", "--reference-inside", "0", "--stiffness", "0", "--wave-memory", "0"],
-         "open_r0.5": ["--upper", "open", "--reference-inside", "0", "--stiffness", "0.5"]}
+# open: the reference read inside the box (wind.py's default)
+FACES = {"open": ["--upper", "open"]}
 AGREE = 1e-9  # relative difference still called round-off
-FINAL_PASS = ["--faces", "open_r0.5", "--sub-seeds", "2", "--with-memory0", "bz:sub"]
+FINAL_PASS = ["--sub-seeds", "2"]
 # the rows where B crosses the face (the Alfven closure): sub and rest, two seeds for sub
-ALFVEN_PASS = ["--fields", "bx", "oblique", "lobe", "--winds", "sub", "rest", "--faces", "open_r0.5", "--sub-seeds", "2"]
+ALFVEN_PASS = ["--fields", "bx", "oblique", "lobe", "--winds", "sub", "rest", "--sub-seeds", "2"]
 REFERENCE_TEXT = {"s1": "s1 run (known wind at the face)", "periodic": "periodic box at rest",
                   "wind": "the wind itself (run's own noise)"}
 
@@ -105,13 +101,8 @@ def parse():
     parser.add_argument("--cells-y", nargs="+", type=int, default=[wind_script.CELLS_Y],
                         help="cells along the face, one case per value (reference and faces alike): a pattern "
                              "along the face picks its wavelength from it")
-    parser.add_argument("--wave-memory", default=None,
-                        help="open face key wave_memory for every open face (default: wind.py's, 4 L / c_f of each "
-                             "case; 0: the faces of before, whose run directories have no _wm in their names)")
     parser.add_argument("--seed", default="12334")
     parser.add_argument("--sub-seeds", nargs="*", default=[], help="more seeds for the sub-fast cases")
-    parser.add_argument("--with-memory0", nargs="*", default=[], metavar="FIELD:WIND",
-                        help="cases that also get the open face r 0.5 at wave_memory 0")
     parser.add_argument("--vth", default="0.3")
     parser.add_argument("--te", default="0.1")
     parser.add_argument("--ppc", default="100")
@@ -160,7 +151,6 @@ def common_args(args, field, wind, cells_y=wind_script.CELLS_Y, seed=None):
     return (["--velocity", WINDS[wind]] + FIELDS[field] + ["--seed", seed or args.seed]
             + ["--vth", args.vth, "--te", args.te, "--ppc", args.ppc, "--final-time", args.final_time]
             + (["--cells-y", str(cells_y)] if cells_y != wind_script.CELLS_Y else [])
-            + (["--wave-memory", args.wave_memory] if args.wave_memory is not None else [])
             + shlex.split(args.extra))
 
 
@@ -191,12 +181,10 @@ def plan(args):
             runs.append(reference)
             compare = ["--ref", str(reference.directory / "profiles.npz"), "--ref-mode", "direct"]
         faces = [(face, FACES[face]) for face in args.faces]
-        if f"{field}:{wind}" in args.with_memory0:
-            faces.append(("open_r0.5 wm0", FACES["open_r0.5"] + ["--wave-memory", "0"]))
         for label, face_args in faces:
             runs.append(Run(f"{name} {label}", base + face_args + compare + tag, args.ranks, REFERENCE_TEXT[kind]))
     checks = {}
-    base = common_args(args, "bz", "sub") + FACES["open_r0"]
+    base = common_args(args, "bz", "sub") + FACES["open"]
     if "layout" in args.checks:
         checks["layout"] = (Run("layout: one patch along the face", base + ["--cells-y", "20", "--tag", f"_{args.tag}"],
                                 args.ranks),
@@ -266,8 +254,6 @@ def case_row(run):
             f"{numbers['flux_out_minus_in']:+.2f}", f"{numbers['mass_trend_per_period']:+.3f}",
             f"{numbers['face_structure']:.1f}" if "face_structure" in numbers else "-"]
     verdict = "PASS" if result["passed"] else "FAIL"
-    memory = float(result["args"].get("wave_memory") or 0.0)
-    keys.append(f"{memory:.0f}")
     return f"| {run.label} | {run.reference} | {verdict} | " + " | ".join(cells + keys) + " |"
 
 
@@ -301,12 +287,11 @@ def write_summary(args, runs, checks):
         "",
         f"Plasma vth {args.vth}, T_e {args.te}, ppc {args.ppc}, T {args.final_time}, {args.ranks} ranks"
         + (f", extra `{args.extra}`" if args.extra else "")
-        + ", wave_memory " + (args.wave_memory if args.wave_memory is not None else "4 L / c_f of each case (column)")
         + ". Gates of PLAN_v4 section 4, against the reference of each row (column 'reference'). Numbers in % (face = x-upper face node; V_x absolute at rest).",
         "",
         f"| case | reference | verdict | {header_gates} | face n | face V_x | E_t bias | flux out-in "
-        "| mass trend / period | structure (x inside) | wave_memory |",
-        "|" + "---|" * (len(GATE_COLUMNS) + 10),
+        "| mass trend / period | structure (x inside) |",
+        "|" + "---|" * (len(GATE_COLUMNS) + 9),
     ]
     lines += [case_row(run) for run in runs if not is_reference(run)]
     lines += ["", "## References (s1: the known wind drawn at the face; periodic: the box alone, at rest), their own numbers in %", "",
@@ -322,7 +307,7 @@ def write_summary(args, runs, checks):
                 lines.append(f"| {run.label} | {numbers['face_n']:+.2f} | {numbers['face_Vx']:+.2f} | "
                              f"{numbers['mass_trend_per_period']:+.3f} | {structure} |")
     if checks:
-        lines += ["", "## Layout and rank independence (open, stiffness 0, B_z, V 0.5)", "",
+        lines += ["", "## Layout and rank independence (open, B_z, V 0.5)", "",
                   f"| check | agree to {AGREE:g} until t = | late difference (sigma) | verdict |", "|---|---|---|---|"]
         for name, (first, second) in checks.items():
             compared = compare_profiles(first, second)

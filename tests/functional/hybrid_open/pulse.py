@@ -16,7 +16,8 @@ splits in two halves that travel to the two x faces. What comes back is the refl
                    polarisation, speed B0 cos A / sqrt(n) along x). B_y, in the plane of B and n, belongs to
                    the fast and slow waves: the report says how much of it the face sends back.
 
-    faces: --faces s1 (known state at rest, mirror fields), open (--stiffness, 0 = neutral face), periodic
+    faces: --faces s1 (known state at rest, mirror fields), open (its reference read --reference-inside
+           cells inside the box), periodic
 
 How the reflection is measured: against a longer periodic box holding the same pulse in its
 middle (--faces periodic --cells 4 x). Until the pulse comes round, the middle window of that run
@@ -29,8 +30,6 @@ is what an unbounded plasma does. With d = this run minus the window of the refe
     after it has left                    energy(d) - floor = reflected energy
     reflected fraction                   over the energy of the pulse (reference window at t = 0,
                                          minus the noise of one run)
-
-Expected for the open face (continuum estimate of PLAN_v4, to be measured): amplitude -r / (2 + r).
 
 The energy gives the size of the reflection, not its sign. The SIGNED reflection coefficient R (density of
 the reflected wave over the density of the half pulse that reached the face) is a matched filter: a
@@ -87,15 +86,12 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from open_common import (  # noqa: E402
-    add_wave_memory_argument,
+    add_reference_inside_argument,
     alfven_characteristics,
     collect_profiles,
     fast_speed,
-    wave_memory_of,
     reference_options,
     reference_suffix,
-    stiffness_of,
-    wave_memory_suffix,
 )
 
 WORKTREE = Path(__file__).resolve().parents[3]
@@ -123,10 +119,8 @@ def parse():
     parser.add_argument("--vth", type=float, default=0.1)
     parser.add_argument("--te", type=float, default=0.5)
     parser.add_argument("--warm", action="store_true", help="the plasma of the wind matrix: vth 0.3, T_e 0.1")
-    parser.add_argument("--stiffness", type=float, default=None,
-                        help="r of the open faces (default: 0, or 0.5 with --reference-inside 0)")
     parser.add_argument("--max-amplitude", type=float, default=None, help="open face key max_amplitude")
-    add_wave_memory_argument(parser)
+    add_reference_inside_argument(parser)
     parser.add_argument("--layer-nu", type=float, default=0.0, help="nu_max of 10-cell damping layers (open faces)")
     parser.add_argument("--seed", type=int, default=12334)
     parser.add_argument("--ppc", type=int, default=DEFAULT_PPC)
@@ -146,9 +140,6 @@ def parse():
     args = parser.parse_args()
     if args.warm:
         args.vth, args.te = WARM_VTH, WARM_TE
-    # resolved here: the run name carries it (L / c of the short box, at the speed of the pulse)
-    args.stiffness = stiffness_of(args)
-    args.wave_memory = wave_memory_of(args, args.cells * args.dx, Pulse(args).speed)
     return args
 
 
@@ -173,7 +164,6 @@ class Pulse:
         reach = PULSE_HALF_EXTENT * self.width
         self.arrival = (0.5 * self.length - reach) / self.speed  # the front touches the faces
         self.exit = (0.5 * self.length + reach) / self.speed  # the tail has left
-        self.total_pressure = DENSITY * (args.vth**2 + args.te) + 0.5 * float(self.B @ self.B)
 
     def shape(self, x):
         return np.exp(-0.5 * ((x - self.centre) / self.width) ** 2)
@@ -187,12 +177,11 @@ def final_time(args, pulse):
 def out_dir(args):
     if args.out:
         return Path(args.out)
-    stiff = (f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
-             if args.faces == "open" else "")
+    open_setting = reference_suffix(args) if args.faces == "open" else ""
     plasma = "" if (args.vth, args.te) == (0.1, 0.5) else f"_vth{args.vth:g}_te{args.te:g}"
     pulse_part = ("" if args.eps == DEFAULT_EPS else f"_eps{args.eps:g}") + (f"_angle{args.angle:g}" if args.angle else "")
     sampling = "" if args.ppc == DEFAULT_PPC else f"_ppc{args.ppc}"
-    name = f"{args.kind}{plasma}{pulse_part}_{args.faces}{stiff}_cells{args.cells}{sampling}_seed{args.seed}{args.tag}"
+    name = f"{args.kind}{plasma}{pulse_part}_{args.faces}{open_setting}_cells{args.cells}{sampling}_seed{args.seed}{args.tag}"
     return WORKTREE / "build" / "runs" / "pulse" / name
 
 
@@ -206,15 +195,9 @@ def face(args, pulse):
             "fixed_B": False,
             "fixed_E": False,
         }
-    entry = {"type": "open", "stiffness": args.stiffness}
-    if args.stiffness > 0:
-        entry["total_pressure"] = pulse.total_pressure  # the background's; the C++ takes B_n^2 / 2 off
-    for key in ("max_amplitude",):
-        if getattr(args, key) is not None:
-            entry[key] = getattr(args, key)
-    if args.wave_memory > 0:
-        entry["wave_memory"] = float(args.wave_memory)
-    entry.update(reference_options(args))
+    entry = {"type": "open", **reference_options(args)}
+    if args.max_amplitude is not None:
+        entry["max_amplitude"] = args.max_amplitude
     if args.layer_nu > 0:
         entry["damping_layer"] = {"thickness": 10, "nu_max": args.layer_nu}
     return entry
@@ -548,10 +531,6 @@ def analyse(args, pulse, out):
             lines.append(f"    {face_name}: R = {R:+.3f} +- {R_sigma:.3f}   R_u = {R_u:+.3f} +- {R_u_sigma:.3f}")
         if pulse_energy < 5 * floor_sigma:
             lines.append("WARNING: the pulse is not above the noise: raise --eps or --ppc")
-        if args.faces == "open":
-            r = args.stiffness
-            lines.append(f"continuum estimate for stiffness {r:g}: amplitude {100 * r / (2 + r):.1f} %, "
-                         f"energy {100 * (r / (2 + r)) ** 2:.2f} %")
     text = "\n".join(lines)
     print("\n" + text)
     (out / "report.txt").write_text(text + "\n")

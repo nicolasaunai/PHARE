@@ -268,9 +268,9 @@ private:
      *                       ghost state comes in
      *      scalars      ->  None (the particles give the moments)
      *
-     *  Options, from the dict (defaults in brackets): "stiffness" [0, the mirror],
-     *  "total_pressure" [0, required > 0 when stiffness > 0], "max_amplitude" [0.2],
-     *  "wave_memory" [0, the face holds its total pressure at once].
+     *  Options, from the dict (defaults in brackets): "max_amplitude" [0.2],
+     *  "reference_inside" [8, the cells between the face and the inside band, where the face
+     *  reads the references of its incoming waves].
      */
     static void register_hybrid_open_face_(boundary_ptr_type& boundary,
                                            initializer::PHAREDict const& data,
@@ -319,19 +319,19 @@ private:
 
     static OpenFaceOptions open_face_options_(initializer::PHAREDict const& data)
     {
+        constexpr OpenFaceOptions defaults{};
         OpenFaceOptions const options{
-            .stiffness        = cppdict::get_value(data, "stiffness", 0.),
-            .totalPressureRef = cppdict::get_value(data, "total_pressure", 0.),
-            .maxAmplitude     = cppdict::get_value(data, "max_amplitude", 0.2),
-            .waveMemory       = cppdict::get_value(data, "wave_memory", 0.),
-            .insideBandOffset = cppdict::get_value(data, "reference_inside", 0)};
+            .maxAmplitude = cppdict::get_value(data, "max_amplitude", defaults.maxAmplitude),
+            .insideBandOffset
+            = cppdict::get_value(data, "reference_inside", defaults.insideBandOffset)};
         refuse_meaningless_open_face_options_(options);
         return options;
     }
 
     /** @brief pyphare refuses these too, but a dict written by hand reaches this point
-     *  directly: a negative stiffness pushes the box away from the reference, an amplitude of 1
-     *  or more gives a negative ghost density, and a NaN reaches every ghost of the face. */
+     *  directly: an amplitude of 1 or more gives a negative ghost density, a NaN reaches every
+     *  ghost of the face, and an inside band closer than faceSumBandDepth cells overlaps the
+     *  band of the fit. */
     static void refuse_meaningless_open_face_options_(OpenFaceOptions const& options)
     {
         auto const refuse = [](std::string const& what, double const value) {
@@ -339,31 +339,17 @@ private:
             message << "BoundaryFactory: open face: " << what << ", got " << value << ".";
             throw std::runtime_error(message.str());
         };
-        auto const isFiniteAndNotNegative
-            = [](double const value) { return std::isfinite(value) and value >= 0.; };
         auto const isStrictlyBetweenZeroAndOne
             = [](double const value) { return value > 0. and value < 1.; }; // false for a NaN
 
-        if (!isFiniteAndNotNegative(options.stiffness))
-            refuse("'stiffness' must be a finite number >= 0", options.stiffness);
-        if (!std::isfinite(options.totalPressureRef))
-            refuse("'total_pressure' must be finite", options.totalPressureRef);
         if (!isStrictlyBetweenZeroAndOne(options.maxAmplitude))
             refuse("'max_amplitude' must be > 0 and < 1", options.maxAmplitude);
-        if (!isFiniteAndNotNegative(options.waveMemory))
-            refuse("'wave_memory' must be a finite number >= 0", options.waveMemory);
-
-        if (options.insideBandOffset < 0)
-            refuse("'reference_inside' must be a number of cells >= 0", options.insideBandOffset);
-        if (options.readsItsReferenceInside() and options.remembersTheWaves())
-            refuse("'wave_memory' > 0 is for a face that remembers its references "
-                   "('reference_inside' = 0), not for one that reads them inside the box",
-                   options.waveMemory);
-
-        if (options.pullsTowardsAReference() and !(options.totalPressureRef > 0.))
-            refuse("'stiffness' > 0 pulls the face towards 'total_pressure', which must then be "
-                   "given and > 0",
-                   options.totalPressureRef);
+        // closer, the inside band would overlap the band of the fit and see the same plasma
+        if (options.insideBandOffset < faceSumBandDepth)
+            refuse("'reference_inside' must be a number of cells >= "
+                       + std::to_string(faceSumBandDepth)
+                       + " (the inside band starts beyond the band of the fit)",
+                   options.insideBandOffset);
     }
 
     /** @brief Register boundary conditions to make a super-magnetofast inflow boundary.

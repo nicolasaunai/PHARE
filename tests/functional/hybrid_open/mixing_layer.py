@@ -53,14 +53,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from open_common import (  # noqa: E402
-    add_wave_memory_argument,
-    face_wave_speed,
+    add_reference_inside_argument,
     fast_speed,
-    wave_memory_of,
     reference_options,
     reference_suffix,
-    stiffness_of,
-    wave_memory_suffix,
 )
 from swept_out import kept_cells, read_maps, timestamps_of  # noqa: E402
 
@@ -86,9 +82,7 @@ def parse(argv=None):
     parser.add_argument("--cells", type=int, nargs=2, default=(320, 64), metavar=("NX", "NY"))
     parser.add_argument("--window", type=int, default=None, metavar="CELLS",
                         help="keep the first CELLS cells along x only: a longer box read as the reference")
-    parser.add_argument("--stiffness", type=float, default=None,
-                        help="r of the open face (default: 0, or 0.5 with --reference-inside 0)")
-    add_wave_memory_argument(parser)
+    add_reference_inside_argument(parser)
     parser.add_argument("--seed", type=int, default=12334)
     parser.add_argument("--ppc", type=int, default=100)
     parser.add_argument("--dx", type=float, default=0.5)
@@ -105,11 +99,6 @@ def parse(argv=None):
     args.cells = tuple(args.cells)
     if args.wavelength is None:
         args.wavelength = 2.0 * np.pi * args.half_width / FASTEST_MODE
-    # the memory of the face is that of the short box, also in the longer reference: the run name carries it
-    kept_length = kept_cells(args)[0] * args.dx
-    field = np.array([0.0, 0.0, args.bz])
-    args.stiffness = stiffness_of(args)
-    args.wave_memory = wave_memory_of(args, kept_length, face_wave_speed(DENSITY, args.vth, args.te, field))
     return args
 
 
@@ -127,7 +116,6 @@ class Streams:
         self.layers = (0.25 * length_y, 0.75 * length_y)
         self.B = np.array([0.0, 0.0, args.bz])
         self.fast_wave = fast_speed(DENSITY, args.vth, args.te, self.B)
-        self.total_pressure = DENSITY * (args.vth**2 + args.te) + 0.5 * args.bz**2
 
     def streams_vx(self, x, y):
         lower, upper = self.layers
@@ -153,8 +141,8 @@ class Streams:
 
 
 def run_name(args):
-    face = f"_r{args.stiffness:g}{wave_memory_suffix(args.wave_memory)}{reference_suffix(args)}"
-    return f"streams_{args.slow:g}_{args.fast:g}_seed{args.seed_amplitude:g}_c{args.cells[0]}x{args.cells[1]}{face}{args.tag}"
+    return (f"streams_{args.slow:g}_{args.fast:g}_seed{args.seed_amplitude:g}_c{args.cells[0]}x{args.cells[1]}"
+            f"{reference_suffix(args)}{args.tag}")
 
 
 def out_dir(args):
@@ -173,12 +161,7 @@ def boundaries(args, streams):
         "B": [float(b) for b in streams.B],
         "populations": {"protons": {"density": DENSITY, "vth": [args.vth] * 3}},
     }
-    open_face = {"type": "open", "stiffness": args.stiffness}
-    if args.stiffness > 0:
-        open_face["total_pressure"] = streams.total_pressure
-    if args.wave_memory > 0:
-        open_face["wave_memory"] = float(args.wave_memory)
-    open_face.update(reference_options(args))
+    open_face = {"type": "open", **reference_options(args)}
     return {"xlower": inflow, "xupper": open_face}
 
 
@@ -421,8 +404,7 @@ def analyse(args, streams, out):
     say(f"{out.name}: streams {streams.slow:g} and {streams.fast_stream:g} (c_f = {streams.fast_wave:.3f}), layers "
         f"of half-width {streams.half_width:g} at y = {streams.layers[0]:g} and {streams.layers[1]:g}")
     say(f"shaking at the inflow: V_y = {streams.seed:g}, wavelength {args.wavelength:.2f}, carried at "
-        f"{streams.mean_speed:g}; open face: reference {args.reference_inside} cells inside, stiffness {args.stiffness:g}, "
-        f"wave memory {args.wave_memory:.4g}; "
+        f"{streams.mean_speed:g}; open face: reference {args.reference_inside} cells inside; "
         f"box {args.cells[0]} x {args.cells[1]} cells, kept {kept_cells(args)[0]}")
     say("")
     y_nodes, mean_vx, asked = report_inflow(say, maps, late, args, streams)

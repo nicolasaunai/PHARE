@@ -37,8 +37,8 @@
  *     outside   |  cell 0 |  cell 1 |  cell 2 |   inside ...       (lower face; mirrored on
  *                 face cell  deeper band cells                       an upper one)
  *
- * A face that reads its wave references inside the box (OpenFaceOptions::insideBandOffset) has a
- * second band, the inside band (insideBandLayers): as many layers, that many cells inside,
+ * A face reads the references of its waves inside the box, in a second band, the inside band
+ * (insideBandLayers, OpenFaceOptions::insideBandOffset): as many layers, that many cells inside,
  * measured the same way, B and P_e on its first layer as if the face were there. The layers
  * between the two bands are not recorded.
  *
@@ -92,8 +92,8 @@ struct OpenFaceBandOnPatch
 {
     using Point = std::array<int, dim>;
 
-    /** @param insideBandOfTheFace the inside band of a face that reads its references inside the
-     *  box (insideBandLayers): the patch then records its cells too. */
+    /** @param insideBandOfTheFace the inside band of the face (insideBandLayers), whose cells the
+     *  patch records too; none for a band that is only fitted (a refined patch's own band). */
     OpenFaceBandOnPatch(BoundaryLocation const location, Box<int, dim> const& domainCells,
                         Box<int, dim> const& patchCells,
                         std::optional<BandLayers> const insideBandOfTheFace = std::nullopt)
@@ -109,10 +109,10 @@ struct OpenFaceBandOnPatch
     }
 
     std::size_t normal;
-    int outward;                            //!< +1 on an upper face, -1 on a lower face
-    int faceCellLayer;                      //!< index along the normal of the face cells
-    int faceNode;                           //!< index along the normal of the face nodes
-    std::optional<BandLayers> insideBand;   //!< none for a face that reads no reference inside
+    int outward;                          //!< +1 on an upper face, -1 on a lower face
+    int faceCellLayer;                    //!< index along the normal of the face cells
+    int faceNode;                         //!< index along the normal of the face nodes
+    std::optional<BandLayers> insideBand; //!< none for a band that is only fitted
     //! the cells of the patch among the layers the face measures (measuredBandDepth)
     std::optional<Box<int, dim>> heldCells;
 
@@ -366,9 +366,9 @@ electronPressureOfFaceCell(FieldT const* Pe, GridLayoutT const& layout,
 
 
 /**
- * @brief What this patch measures in the band of one open face (and in its inside band, for a
- * face that reads its reference there): one record per band cell it holds, for the face table
- * (OpenFaceState::rebuild). Nothing if it holds none.
+ * @brief What this patch measures in the band of one open face and in its inside band: one
+ * record per band cell it holds, for the face table (OpenFaceState::rebuild). Nothing if it holds
+ * none.
  *
  * @param populations the domain particles of every population on the patch, in the ions' order:
  * the sums of a record keep it. They must hold every particle once (the particle exchange done).

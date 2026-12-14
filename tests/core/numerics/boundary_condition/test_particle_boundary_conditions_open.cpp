@@ -52,7 +52,7 @@ template<std::size_t dim>
 std::shared_ptr<OpenFaceState<dim>> uniformState(daughton::Moments const& ghost,
                                                  Box<int, dim> const& faceCells)
 {
-    OpenFaceOptions const options{.stiffness = 0., .totalPressureRef = 0., .maxAmplitude = 0.2};
+    OpenFaceOptions const options{.maxAmplitude = 0.2};
     auto state = std::make_shared<OpenFaceState<dim>>(options, xNormal);
     for_each_point(faceCells, [&](auto const& cell) {
         state->set(0, cell.toArray(), FaceCellGhost{.a = 0., .cf = 0., .populations = {ghost}});
@@ -1335,8 +1335,7 @@ TEST_F(FineFaceState2D, theWaveIsTheOneOfTheLevel0CellThatContainsTheFineCell)
     // the box
     double const cf = 0.5;
     auto const aOf  = [](int const fineRow) { return (fineRow >> 1) <= 5 ? 0.1 : 0.2; };
-    auto state      = std::make_shared<OpenFaceState<2>>(
-        OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, xNormal);
+    auto state      = std::make_shared<OpenFaceState<2>>(OpenFaceOptions{}, xNormal);
     for (int coarseRow = -4; coarseRow <= 12; ++coarseRow)
         state->set(0, {0, coarseRow},
                    FaceCellGhost{.a           = aOf(2 * coarseRow),
@@ -1419,8 +1418,7 @@ TEST_F(FineFaceState2D, aPopulationTheWaveTakesUnderTheFloorTakesTheTableState)
     // the own band holds 1.05 openFaceDensityMin: drawable. The wave (a = -0.1) takes it to 0.945
     // of the floor: the ghost would draw nothing, the table's state is drawn instead
     double const cf  = 0.5;
-    auto const state = std::make_shared<OpenFaceState<2>>(
-        OpenFaceOptions{.stiffness = 0., .totalPressureRef = 0.}, xNormal);
+    auto const state = std::make_shared<OpenFaceState<2>>(OpenFaceOptions{}, xNormal);
     for (int coarseRow = -4; coarseRow <= 12; ++coarseRow)
         state->set(0, {0, coarseRow},
                    FaceCellGhost{.a = -0.1, .cf = cf, .populations = {maxwellianGhost(n, V, vth)}});

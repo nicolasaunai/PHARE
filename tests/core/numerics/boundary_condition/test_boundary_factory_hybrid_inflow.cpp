@@ -640,11 +640,8 @@ TEST(DaughtonOpenFactory, refusesAFaceWithoutPopulations)
 //     fields      rho -> None, B -> DivergenceFreeTransverseNeumann without the state (plain
 //                 mirror), E -> OpenFaceE
 //     particles   every population -> Open with the state
-//     options     stiffness (default 0), total_pressure (required > 0 when stiffness > 0),
-//                 max_amplitude (default 0.2, in (0, 1)),
-//                 wave_memory (default 0, >= 0),
-//                 reference_inside (an int; default 0 here, pyphare gives its own; cells, >= 0;
-//                 not with wave_memory > 0)
+//     options     max_amplitude (default 0.2, in (0, 1)),
+//                 reference_inside (an int, cells; default 8, >= 3)
 
 namespace
 {
@@ -673,51 +670,30 @@ TEST(HybridOpenFaceFactory, theBoundaryHoldsAGhostStateWithTheFaceNormalAndTheDe
     auto const state = boundary->openFaceState();
     ASSERT_NE(state, nullptr);
     EXPECT_EQ(0u, state->normal()); // x-lower
-    EXPECT_DOUBLE_EQ(0., state->options().stiffness);
-    EXPECT_DOUBLE_EQ(0., state->options().totalPressureRef);
     EXPECT_DOUBLE_EQ(0.2, state->options().maxAmplitude);
-    EXPECT_DOUBLE_EQ(0., state->options().waveMemory);
-    EXPECT_EQ(0, state->options().insideBandOffset);
-    EXPECT_FALSE(state->options().readsItsReferenceInside());
-}
-
-
-TEST(HybridOpenFaceFactory, aFaceCanReadItsReferencesInsideTheBox)
-{
-    auto const state = create(openDictWith("reference_inside", 8))->openFaceState();
-    ASSERT_NE(state, nullptr);
     EXPECT_EQ(8, state->options().insideBandOffset);
-    EXPECT_TRUE(state->options().readsItsReferenceInside());
-    EXPECT_TRUE(state->options().holdsTheIncomingAlfvenWave());
-
-    EXPECT_THROW(create(openDictWith("reference_inside", -1)), std::runtime_error);
-
-    // a remembered reference and one read inside are two different faces
-    auto rememberingToo           = openDictWith("reference_inside", 8);
-    rememberingToo["wave_memory"] = 4.;
-    EXPECT_THROW(create(rememberingToo), std::runtime_error);
-
-    // the pull towards a total pressure adds to the reference read inside
-    auto pulledToo              = openDictWith("reference_inside", 8);
-    pulledToo["stiffness"]      = 0.5;
-    pulledToo["total_pressure"] = 1.7;
-    EXPECT_NO_THROW(create(pulledToo));
 }
 
 
 TEST(HybridOpenFaceFactory, theOptionsOfTheDictReachTheState)
 {
-    auto dict              = openDict();
-    dict["stiffness"]      = 0.5;
-    dict["total_pressure"] = 1.7;
-    dict["max_amplitude"]  = 0.1;
-    dict["wave_memory"]    = 8.0;
-    auto const state       = create(dict)->openFaceState();
+    auto dict                = openDict();
+    dict["max_amplitude"]    = 0.1;
+    dict["reference_inside"] = 5;
+    auto const state         = create(dict)->openFaceState();
     ASSERT_NE(state, nullptr);
-    EXPECT_DOUBLE_EQ(0.5, state->options().stiffness);
-    EXPECT_DOUBLE_EQ(1.7, state->options().totalPressureRef);
     EXPECT_DOUBLE_EQ(0.1, state->options().maxAmplitude);
-    EXPECT_DOUBLE_EQ(8.0, state->options().waveMemory);
+    EXPECT_EQ(5, state->options().insideBandOffset);
+}
+
+
+TEST(HybridOpenFaceFactory, theInsideBandStartsBeyondTheBandOfTheFit)
+{
+    // closer, the two bands would overlap and see the same plasma
+    for (int const offset : {faceSumBandDepth - 1, 0, -1})
+        EXPECT_THROW(create(openDictWith("reference_inside", offset)), std::runtime_error)
+            << offset;
+    EXPECT_NO_THROW(create(openDictWith("reference_inside", faceSumBandDepth)));
 }
 
 
@@ -793,31 +769,12 @@ TEST(HybridOpenFaceFactory, refusesMeaninglessOptions)
         std::string key;
         double value;
     };
-    for (auto const& bad :
-         {Bad{"stiffness", -0.1}, Bad{"stiffness", nan}, Bad{"max_amplitude", 1.0},
-          Bad{"max_amplitude", 1.5}, Bad{"max_amplitude", 0.0}, Bad{"max_amplitude", nan},
-          Bad{"wave_memory", -1.0}, Bad{"wave_memory", nan}, Bad{"total_pressure", nan}})
+    for (auto const& bad : {Bad{"max_amplitude", 1.0}, Bad{"max_amplitude", 1.5},
+                            Bad{"max_amplitude", 0.0}, Bad{"max_amplitude", nan}})
     {
         EXPECT_THROW(create(openDictWith(bad.key, bad.value)), std::runtime_error)
             << bad.key << " = " << bad.value;
     }
-}
-
-
-TEST(HybridOpenFaceFactory, aStiffFaceNeedsAPositiveTotalPressure)
-{
-    EXPECT_THROW(create(openDictWith("stiffness", 0.5)), std::runtime_error);
-
-    auto negativePressure              = openDictWith("stiffness", 0.5);
-    negativePressure["total_pressure"] = -1.0;
-    EXPECT_THROW(create(negativePressure), std::runtime_error);
-
-    auto withPressure              = openDictWith("stiffness", 0.5);
-    withPressure["total_pressure"] = 1.0;
-    EXPECT_NO_THROW(create(withPressure));
-
-    // stiffness 0 is the mirror: no reference to pull to
-    EXPECT_NO_THROW(create(openDictWith("stiffness", 0.)));
 }
 
 

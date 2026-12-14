@@ -17,7 +17,7 @@ near x-upper:
                        box gets: level 1 next to the face, never in contact, never regridded
     --refine none      no level 1 (control)
 
-    --upper open       the open face, stiffness 0 (ghost state = fit, mirror-like fields)
+    --upper open       the open face, its default setting (pyphare reference_inside 8)
     --upper s1         prescribed-hybrid-face, both flags False (mirror fields, known wind drawn)
     --upper periodic   no face at all (control: Ewan says this one runs)
 
