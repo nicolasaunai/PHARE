@@ -13,7 +13,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -27,6 +29,37 @@ namespace PHARE::core
 {
 //! layers of cells next to a face whose particles a face cell's fit sums (open_face_fit.hpp)
 inline constexpr int faceSumBandDepth = 3;
+
+//! layers of cells along the normal of a face, counted from it (0: the layer of the face cells)
+struct BandLayers
+{
+    int first;
+    int count;
+
+    bool hold(int const depth) const { return depth >= first and depth < first + count; }
+    //! which layer of the band the cells @p depth inside the face are: 0 for its first
+    int layerOf(int const depth) const { return depth - first; }
+};
+
+//! the band of the fit: the faceSumBandDepth layers next to the face
+inline constexpr BandLayers fitBandLayers{.first = 0, .count = faceSumBandDepth};
+
+//! the inside band of a face that reads its references inside the box (as many layers as the
+//! band of the fit, measured the same way); none for another face
+inline std::optional<BandLayers> insideBandLayers(OpenFaceOptions const& options)
+{
+    if (!options.readsItsReferenceInside())
+        return std::nullopt;
+    return BandLayers{.first = options.insideBandOffset, .count = faceSumBandDepth};
+}
+
+//! layers of cells next to an open face that its table needs a record of: down to the last
+//! layer of its deepest band
+inline int measuredBandDepth(std::optional<BandLayers> const& insideBand)
+{
+    auto const& deepestBand = insideBand.value_or(fitBandLayers);
+    return deepestBand.first + deepestBand.count;
+}
 
 
 /**
@@ -43,9 +76,10 @@ struct BandCellRecord
     std::array<int, dim> cell;        //!< AMR index of the level-0 cell
     std::vector<daughton::Sums> sums; //!< per population, in the ions' order: the plain sums of
                                       //!< its domain particles in the cell
-    //! B of a face cell; NaN for a deeper cell
+    //! B of the first cell of a band (a face cell, the first cell of the inside band); NaN for
+    //! another cell
     std::array<double, 3> B = BNotMeasuredHere;
-    double Pe = notMeasuredHere; //!< P_e of a face cell; NaN deeper, or not computed yet
+    double Pe = notMeasuredHere; //!< P_e of the same cells; NaN elsewhere, or not computed yet
 };
 
 
@@ -80,6 +114,9 @@ struct FaceExtent
     //! the last level-0 face cell along each tangent; along the normal, the same layer
     std::array<int, dim> upperCell;
     std::array<bool, dim> periodic; //!< true where the domain is periodic along that tangent
+    //! the size of a level-0 cell along the normal; none: not known (enough for a face that
+    //! reads no reference inside the box; rebuild refuses it for one that does)
+    std::optional<double> cellSizeAlongNormal{};
 };
 
 
@@ -205,6 +242,149 @@ unpackedBandCellRecords(std::span<double const> const flat, std::size_t const nb
 }
 
 
+//! what the incoming waves read of the plasma of an inside band, each where it is known
+struct InsidePlasma
+{
+    std::optional<NormalState> normalState{};         //!< for the fast wave
+    std::optional<AlfvenReference> alfvenReference{}; //!< for the Alfvén wave
+};
+
+
+namespace open_face_table_detail
+{
+    //! the mean of the values added that were known
+    template<typename Value>
+    struct MeanOfKnown
+    {
+        Value sum{};
+        int count = 0;
+
+        void add(std::optional<Value> const& value)
+        {
+            if (value)
+            {
+                sum += *value;
+                ++count;
+            }
+        }
+
+        std::optional<Value> mean() const
+        {
+            return count > 0 ? std::optional{(1. / count) * sum} : std::nullopt;
+        }
+    };
+} // namespace open_face_table_detail
+
+
+/**
+ * @brief The plasmas of the inside band of one face cell, kept for as long as a reference can
+ * be read back in them: oldest first, about plasmasKeptPerLongestDelay of them, not one per
+ * time step.
+ *
+ * A kept plasma is the mean of the rebuilds since the one before: the plasma of one time step,
+ * held until the next one is kept, would send its noise into the box as a wave.
+ */
+class InsideHistory
+{
+public:
+    static constexpr double plasmasKeptPerLongestDelay = 64.;
+
+    /**
+     * @brief Add the plasma the inside band has at @p time (not before the last one added).
+     * @param longestDelay the longest delay a reference is read with in that plasma: what is
+     * older is forgotten.
+     */
+    void add(double const time, InsidePlasma const& plasma, double const longestDelay)
+    {
+        sinceTheLastKept_.add(time, plasma);
+        if (lastKeptIsNotAfter_(time - longestDelay / plasmasKeptPerLongestDelay))
+            keepTheMeanSinceTheLastKept_();
+        forgetWhatNoDelayReads_(time - longestDelay);
+    }
+
+    /**
+     * @brief What the band had of @p part (a member of InsidePlasma) at @p time: the last one
+     * known that was kept at or before that time; the oldest known if none is that old (the
+     * first time steps: the reference is then the plasma the run started with); nothing if none
+     * is known.
+     */
+    template<typename Part>
+    std::optional<Part> partAsItWasAt(double const time,
+                                      std::optional<Part> InsidePlasma::* const part) const
+    {
+        auto const partOf  = [&](AtTime const& atTime) { return atTime.plasma.*part; };
+        auto const isKnown = [&](AtTime const& atTime) { return partOf(atTime).has_value(); };
+
+        auto const firstLater = std::ranges::upper_bound(kept_, time, {}, &AtTime::time);
+        auto const lastKnownBefore
+            = std::find_if(std::make_reverse_iterator(firstLater), kept_.rend(), isKnown);
+        if (lastKnownBefore != kept_.rend())
+            return partOf(*lastKnownBefore);
+
+        auto const oldestKnown = std::ranges::find_if(firstLater, kept_.end(), isKnown);
+        return oldestKnown != kept_.end() ? partOf(*oldestKnown) : std::nullopt;
+    }
+
+private:
+    struct AtTime
+    {
+        double time;
+        InsidePlasma plasma;
+    };
+
+    //! the plasmas added since the last one kept, for their mean (each part over the rebuilds
+    //! where it was known, at their mean time)
+    struct SinceTheLastKept
+    {
+        double timeSum   = 0.;
+        int rebuildCount = 0;
+        open_face_table_detail::MeanOfKnown<NormalState> normalState{};
+        open_face_table_detail::MeanOfKnown<AlfvenReference> alfvenReference{};
+
+        void add(double const time, InsidePlasma const& plasma)
+        {
+            timeSum += time;
+            ++rebuildCount;
+            normalState.add(plasma.normalState);
+            alfvenReference.add(plasma.alfvenReference);
+        }
+
+        //! requires a plasma added
+        AtTime mean() const
+        {
+            return {.time   = timeSum / rebuildCount,
+                    .plasma = {.normalState     = normalState.mean(),
+                               .alfvenReference = alfvenReference.mean()}};
+        }
+    };
+
+    //! true too when nothing is kept yet
+    bool lastKeptIsNotAfter_(double const time) const
+    {
+        return kept_.empty() or kept_.back().time <= time;
+    }
+
+    void keepTheMeanSinceTheLastKept_()
+    {
+        kept_.push_back(sinceTheLastKept_.mean());
+        sinceTheLastKept_ = {};
+    }
+
+    //! the newest of the plasmas older than @p oldestTimeRead stays: it is what a read at the
+    //! longest delay gets
+    void forgetWhatNoDelayReads_(double const oldestTimeRead)
+    {
+        auto const secondOldestIsOlderToo
+            = [&] { return kept_.size() > 1 and kept_[1].time < oldestTimeRead; };
+        while (secondOldestIsOlderToo())
+            kept_.pop_front();
+    }
+
+    std::deque<AtTime> kept_{}; //!< oldest first
+    SinceTheLastKept sinceTheLastKept_{};
+};
+
+
 /**
  * @brief The face table of one open face: the ghost state of every level-0 face cell, the same
  * on every rank, shared by the particle conditions of the face on every level (IMPL_SPEC_AMR_v1
@@ -260,7 +440,9 @@ public:
     /**
      * @brief The table from the records of every rank, in any order and however split.
      *
-     * Every cell of the band (faceSumBandDepth layers) must have a record. Then:
+     * Every cell of the band (faceSumBandDepth layers) must have a record; for a face that reads
+     * its references inside the box, every cell of its inside band too (insideBandLayers).
+     * Then:
      * - each face cell's slab: the sums of its band's cells added in the order of their cells
      *   (so the result does not depend on the order of the records, nor on the patches that
      *   sent them), divided by faceSumBandDepth: per band cell, so s0 is the band's mean
@@ -276,6 +458,10 @@ public:
      *   where B or the bulk velocity is not known;
      * - the amplitude a of each cell from its own fitted state (faceCellWave, against W where
      *   waveMemory > 0), a = 0 where P_e is not known (NaN);
+     * - for a face that reads its references inside the box, instead of the three items above:
+     *   the plasma of each cell's inside band is added to its history (InsideHistory), and
+     *   a and the Alfvén references are those of the band as it was when the plasma now at the
+     *   face was there (insideReferenceDelay, from extent.cellSizeAlongNormal); no W is kept;
      * - a smoothed along each tangent in turn, (1/4, 1/2, 1/4) over the cells, wrapping along a
      *   periodic tangent, repeating the end cell beyond another end; a cell with no wave (P_e not
      *   known, cf = 0) gives 0 to its neighbours and keeps a = 0;
@@ -296,10 +482,18 @@ public:
                                      "OpenFaceState from its BoundaryLocation");
         auto const tableExtent = checked_(extent);
         throwIfMisplaced_(records, tableExtent, populationMasses.size());
-        auto const measured = bandMeansOf_(inCellOrder_(std::move(records)), tableExtent);
-        throwIfIncomplete_(measured, tableExtent);
+        auto const sorted   = inCellOrder_(std::move(records));
+        auto const measured = bandMeansOf_(sorted, tableExtent, fitBandLayers);
+        throwIfIncomplete_(measured, tableExtent, "band");
+        double const insideBandDistance = insideBandDistance_(tableExtent);
+        advanceClock_(dt);
+        // kept before the fit: on the first rebuild the history must hold a plasma for
+        // fittedCells_ to read
+        if (auto const insideBand = insideBandLayers(options_))
+            keepInsidePlasmas_(completeInsideBandMeansOf_(sorted, tableExtent, *insideBand),
+                               populationMasses, insideBandDistance);
 
-        auto fitted  = fittedCells_(measured, populationMasses, dt);
+        auto fitted  = fittedCells_(measured, populationMasses, insideBandDistance, dt);
         auto const a = smoothedAlongTheFace_(amplitudesOf_(measured, fitted), tableExtent);
         // replaced only now: fittedCells_ reads the W of the last rebuild in it
         table_  = tableOf_(measured, std::move(fitted), a);
@@ -310,6 +504,7 @@ public:
     //! empties the table: tests, and whatever must start the wave reference afresh
     void forget()
     {
+        insideHistories_.clear();
         table_.clear();
         extent_ = FaceExtent<dim>{};
     }
@@ -380,8 +575,9 @@ public:
 
     /**
      * @brief The references of the incoming Alfvén wave of the level-0 face cell that contains
-     * the level-@p level cell @p faceCell (open_face_alfven.hpp); none without wave memory, or
-     * before the cell had B and a bulk velocity.
+     * the level-@p level cell @p faceCell (open_face_alfven.hpp); none for a face that neither
+     * remembers its references nor reads them inside the box, or before the cell had B and a
+     * bulk velocity.
      *
      * @throws std::runtime_error if the table is empty, as cellGhost.
      */
@@ -412,38 +608,42 @@ public:
 
 
 private:
-    //! one level-0 face cell: the slow references of its incoming waves, and its ghost state
+    //! one level-0 face cell: the references of its incoming waves, and its ghost state
     struct FaceCellState
     {
-        std::optional<double> W; //!< none for a cell set directly, or never known
-        //! none without wave memory, for a cell set directly, or never known
+        //! none for a cell set directly, never known, or of a face that reads it inside the box
+        std::optional<double> W;
+        //! none for a face with no reference (remembered, or read inside), for a cell set
+        //! directly, or never known
         std::optional<AlfvenReference> alfvenReference;
         FaceCellGhost ghost;
     };
     using Table = std::map<Point, FaceCellState>; //!< keyed by the face cell, normal entry 0
 
-    //! what the band of one face cell measured, its layers added
+    //! what one band of a face cell measured, its layers added
     struct MeasuredCell
     {
         std::vector<daughton::Sums> meanSumsPerBandCell; //!< per population
         std::array<double, 3> B = BandCellRecord<dim>::BNotMeasuredHere;
         double Pe               = BandCellRecord<dim>::notMeasuredHere;
-        std::array<bool, faceSumBandDepth> layersHeld{}; //!< by depth: a record was added
+        //! by layer of the band: a record was added (both bands have faceSumBandDepth layers)
+        std::array<bool, faceSumBandDepth> layersHeld{};
 
         /**
-         * @brief Add the record of the band cell @p depth cells inside the face. B and P_e come
-         * from the first face record only: the records come in cell-then-value order
-         * (inCellOrder_), so the choice does not depend on the ranks.
+         * @brief Add the record of the cell of the band's layer @p layerOfBand (0: its first
+         * layer, the nearest to the face). B and P_e come from the first record of the first
+         * layer only: the records come in cell-then-value order (inCellOrder_), so the choice
+         * does not depend on the ranks.
          */
-        void add(BandCellRecord<dim> const& record, int const depth)
+        void add(BandCellRecord<dim> const& record, int const layerOfBand)
         {
             meanSumsPerBandCell.resize(record.sums.size());
             for (std::size_t population = 0; population < record.sums.size(); ++population)
                 meanSumsPerBandCell[population] += record.sums[population];
 
-            auto const layer             = static_cast<std::size_t>(depth);
-            bool const isFirstFaceRecord = layer == 0 and !layersHeld[0];
-            if (isFirstFaceRecord)
+            auto const layer                     = static_cast<std::size_t>(layerOfBand);
+            bool const isFirstRecordOfFirstLayer = layer == 0 and !layersHeld[0];
+            if (isFirstRecordOfFirstLayer)
             {
                 B  = record.B;
                 Pe = record.Pe;
@@ -472,7 +672,15 @@ private:
         FaceCellWave wave; //!< from the cell's own state, before a is smoothed
     };
     using FittedCells = std::map<Point, FittedCell>;
-    using Amplitudes  = std::map<Point, std::optional<double>>; //!< none: the cell has no wave
+
+    //! the references of the incoming waves of a cell and its wave, during rebuild
+    struct ReferencesAndWave
+    {
+        std::optional<double> W;
+        std::optional<AlfvenReference> alfvenReference;
+        FaceCellWave wave;
+    };
+    using Amplitudes = std::map<Point, std::optional<double>>; //!< none: the cell has no wave
 
 
     //! the directions along the face, in its first dim - 1 entries
@@ -578,15 +786,18 @@ private:
         return *side_ == Side::Lower ? cell[normal_] - faceLayer : faceLayer - cell[normal_];
     }
 
-    bool isInTheBand_(Point const& cell, FaceExtent<dim> const& extent) const
+    //! is @p cell where the table may get a record from: down to its deepest band (the layers
+    //! between two bands are accepted, and not read)
+    bool isInTheMeasuredLayers_(Point const& cell, FaceExtent<dim> const& extent) const
     {
-        int const depth             = depthOf_(cell, extent);
-        bool const withinBandDepth  = depth >= 0 and depth < faceSumBandDepth;
+        int const depth = depthOf_(cell, extent);
+        bool const withinMeasuredDepth
+            = depth >= 0 and depth < measuredBandDepth(insideBandLayers(options_));
         bool const withinFaceExtent = std::ranges::all_of(tangents_(), [&](auto const tangent) {
             return cell[tangent] >= extent.lowerCell[tangent]
                    and cell[tangent] <= extent.upperCell[tangent];
         });
-        return withinBandDepth and withinFaceExtent;
+        return withinMeasuredDepth and withinFaceExtent;
     }
 
     void throwIfMisplaced_(std::vector<BandCellRecord<dim>> const& records,
@@ -594,9 +805,9 @@ private:
     {
         for (auto const& record : records)
         {
-            if (!isInTheBand_(record.cell, extent))
+            if (!isInTheMeasuredLayers_(record.cell, extent))
                 throw std::runtime_error("open face: a record at " + describe_(record.cell)
-                                         + " is not in the band of the face");
+                                         + " is not in the layers of cells the face measures");
             if (record.sums.size() != nbrPopulations)
                 throw std::runtime_error("open face: a record does not hold one sum per "
                                          "population");
@@ -604,18 +815,32 @@ private:
     }
 
     /**
-     * @brief Each face cell's band, its records added in the order of @p sorted (inCellOrder_),
-     * per band cell; B and P_e from the face cell's first record.
+     * @brief Each face cell's band over @p layers, its records added in the order of @p sorted
+     * (inCellOrder_), per band cell; B and P_e from the first record of the band's first layer.
      */
     Measured bandMeansOf_(std::vector<BandCellRecord<dim>> const& sorted,
-                          FaceExtent<dim> const& extent) const
+                          FaceExtent<dim> const& extent, BandLayers const& layers) const
     {
         Measured measured;
         for (auto const& record : sorted)
-            measured[projected_(record.cell)].add(record, depthOf_(record.cell, extent));
+            if (int const depth = depthOf_(record.cell, extent); layers.hold(depth))
+                measured[projected_(record.cell)].add(record, layers.layerOf(depth));
         for (auto& [faceCell, band] : measured)
             band.scaleToOneBandCell();
         return measured;
+    }
+
+    //! the inside band of each face cell; throws if the records miss a cell of one of them
+    Measured completeInsideBandMeansOf_(std::vector<BandCellRecord<dim>> const& sorted,
+                                        FaceExtent<dim> const& extent,
+                                        BandLayers const& insideBand) const
+    {
+        auto inside = bandMeansOf_(sorted, extent, insideBand);
+        throwIfIncomplete_(inside, extent,
+                           "inside band (" + std::to_string(insideBand.first)
+                               + " cells inside the box: the domain must hold it along the "
+                                 "normal of the face)");
+        return inside;
     }
 
     std::size_t faceCellCount_(FaceExtent<dim> const& extent) const
@@ -626,38 +851,66 @@ private:
         return count;
     }
 
-    void throwIfIncomplete_(Measured const& measured, FaceExtent<dim> const& extent) const
+    //! @param bandName "band", or what says which band it is: for the message
+    void throwIfIncomplete_(Measured const& measured, FaceExtent<dim> const& extent,
+                            std::string const& bandName) const
     {
         auto const expected = faceCellCount_(extent);
         if (measured.size() != expected)
-            throw std::runtime_error("open face: the records cover "
+            throw std::runtime_error("open face: the records of the " + bandName + " cover "
                                      + std::to_string(measured.size()) + " of the "
                                      + std::to_string(expected) + " face cells");
 
         for (auto const& [faceCell, band] : measured)
             if (!band.holdsEveryLayer())
-                throw std::runtime_error("open face: the band of the face cell "
+                throw std::runtime_error("open face: the " + bandName + " of the face cell "
                                          + describe_(faceCell) + " misses some of its "
                                          + std::to_string(faceSumBandDepth) + " cells");
     }
 
     //! each cell from its own sums: fits, the wave references, and a before the smoothing
     FittedCells fittedCells_(Measured const& measured, std::vector<double> const& populationMasses,
-                             double const dt) const
+                             double const insideBandDistance, double const dt) const
     {
         FittedCells fitted;
         for (auto const& [faceCell, band] : measured)
         {
-            auto fits                      = fitsOf_(band.meanSumsPerBandCell, populationMasses);
-            auto const input               = inputOf_(fits, band);
-            auto const& previous = previousStateOf_(faceCell);
-            auto const W = relaxedToward_(previous.W, waveReferenceTargetOf_(input, band), dt);
-            auto const alfvenReference = relaxedToward_(previous.alfvenReference,
-                                                        alfvenReferenceTargetOf_(fits, band), dt);
-            auto const wave = waveOf_(input, band, W);
+            auto fits        = fitsOf_(band.meanSumsPerBandCell, populationMasses);
+            auto const input = inputOf_(fits, band);
+            auto const [W, alfvenReference, wave]
+                = options_.readsItsReferenceInside()
+                      ? referencesAndWaveReadInside_(faceCell, input, band, insideBandDistance)
+                      : referencesAndWaveRemembered_(faceCell, fits, input, band, dt);
             fitted.emplace(faceCell, FittedCell{std::move(fits), W, alfvenReference, wave});
         }
         return fitted;
+    }
+
+    //! for a cell of a face that remembers its references (or has none)
+    ReferencesAndWave referencesAndWaveRemembered_(Point const& faceCell,
+                                                   std::vector<PopulationFit> const& fits,
+                                                   FaceCellInput const& input,
+                                                   MeasuredCell const& band, double const dt) const
+    {
+        auto const& previous = previousStateOf_(faceCell);
+        auto const W         = relaxedToward_(previous.W, waveReferenceTargetOf_(input, band), dt);
+        auto const alfvenReference
+            = relaxedToward_(previous.alfvenReference, alfvenReferenceTargetOf_(fits, band), dt);
+        return {.W = W, .alfvenReference = alfvenReference, .wave = waveOf_(input, band, W)};
+    }
+
+    //! for a cell of a face that reads its references in its inside band, as the band was when
+    //! the plasma now at the face was there; no W is kept
+    ReferencesAndWave referencesAndWaveReadInside_(Point const& faceCell,
+                                                   FaceCellInput const& input,
+                                                   MeasuredCell const& band,
+                                                   double const insideBandDistance) const
+    {
+        double const delay           = insideReferenceDelay(input, options_, insideBandDistance);
+        auto const insideNormalState = insidePartOf_(faceCell, delay, &InsidePlasma::normalState);
+        return {.W               = std::nullopt,
+                .alfvenReference = insidePartOf_(faceCell, delay, &InsidePlasma::alfvenReference),
+                .wave            = waveAgainstInside_(input, band, insideNormalState)};
     }
 
     //! the cell's state of the last rebuild; for a cell met for the first time, one with no
@@ -688,14 +941,26 @@ private:
     }
 
     /**
-     * @brief The current values the Alfvén references relax to: the bulk velocity of the fit and
-     * B. None without wave memory (no reference at all, as no W), nor where B or the bulk
-     * velocity is not known (they keep their last value: a value not finite would stay for good).
+     * @brief The current values the Alfvén references relax to (alfvenStateOf_). None without
+     * wave memory: no reference at all, as no W.
      */
     std::optional<AlfvenReference> alfvenReferenceTargetOf_(std::vector<PopulationFit> const& fits,
                                                             MeasuredCell const& band) const
     {
-        if (!options_.remembersTheWaves() or !magneticFieldKnown_(band))
+        if (!options_.remembersTheWaves())
+            return std::nullopt;
+        return alfvenStateOf_(fits, band);
+    }
+
+    /**
+     * @brief What the incoming Alfvén wave reads of the plasma of a band: the bulk velocity of
+     * its fit and its B. None where B or the bulk velocity is not known (a reference keeps its
+     * last value: a value not finite would stay for good).
+     */
+    std::optional<AlfvenReference> alfvenStateOf_(std::vector<PopulationFit> const& fits,
+                                                  MeasuredCell const& band) const
+    {
+        if (!magneticFieldKnown_(band))
             return std::nullopt;
         auto const bulk
             = open_face_detail::bulkOf(open_face_detail::populationStatesOf(fits), normal_);
@@ -748,10 +1013,76 @@ private:
                          std::optional<double> const W) const
     {
         if (!electronPressureKnown_(band))
-            return faceCellWave(input, open_face_detail::withoutWave(options_));
+            return noWaveOf_(input);
         // without memory, or with W not known yet, W is W_target: the overload without W
         bool const remembersTheWave = options_.remembersTheWaves() and W.has_value();
         return remembersTheWave ? faceCellWave(input, options_, *W) : faceCellWave(input, options_);
+    }
+
+    //! the cell with no incoming wave: where what a wave is computed from is not known
+    FaceCellWave noWaveOf_(FaceCellInput const& input) const
+    {
+        return faceCellWave(input, open_face_detail::withoutWave(options_));
+    }
+
+    //! dt <= 0 is the first fit: the clock does not move
+    void advanceClock_(double const dt) { time_ += std::max(dt, 0.); }
+
+    //! how far inside the box the inside band is: 0 for a face with none. One that has an
+    //! inside band needs the cell size: the delay its band is read with comes from it
+    double insideBandDistance_(FaceExtent<dim> const& extent) const
+    {
+        if (!options_.readsItsReferenceInside())
+            return 0.;
+        if (!extent.cellSizeAlongNormal)
+            throw std::runtime_error("open face: a face that reads its references inside the box "
+                                     "needs the cell size along its normal (FaceExtent)");
+        return options_.insideBandOffset * *extent.cellSizeAlongNormal;
+    }
+
+    //! add the plasma each face cell has in its inside band now to its history
+    void keepInsidePlasmas_(Measured const& inside, std::vector<double> const& populationMasses,
+                            double const insideBandDistance)
+    {
+        for (auto const& [faceCell, band] : inside)
+        {
+            auto const fits  = fitsOf_(band.meanSumsPerBandCell, populationMasses);
+            auto const input = inputOf_(fits, band);
+            double const longestDelay
+                = longestInsideReferenceDelay(input, options_, insideBandDistance);
+            insideHistories_[faceCell].add(time_, insidePlasmaOf_(fits, input, band), longestDelay);
+        }
+    }
+
+    //! what the incoming waves read of the plasma of an inside band. No normal state where P_e
+    //! is not known: its stress would miss it
+    InsidePlasma insidePlasmaOf_(std::vector<PopulationFit> const& fits, FaceCellInput const& input,
+                                 MeasuredCell const& band) const
+    {
+        return {.normalState = electronPressureKnown_(band) ? normalStateOf(input) : std::nullopt,
+                .alfvenReference = alfvenStateOf_(fits, band)};
+    }
+
+    //! what the inside band of @p faceCell had of @p part (a member of InsidePlasma) @p delay
+    //! ago (InsideHistory::partAsItWasAt); nothing for a cell with no history
+    template<typename Part>
+    std::optional<Part> insidePartOf_(Point const& faceCell, double const delay,
+                                      std::optional<Part> InsidePlasma::* const part) const
+    {
+        auto const found = insideHistories_.find(faceCell);
+        if (found == insideHistories_.end())
+            return std::nullopt;
+        return found->second.partAsItWasAt(time_ - delay, part);
+    }
+
+    //! the wave of a cell against the normal state its inside band had; none where P_e is not
+    //! known at the face, or that state is not
+    FaceCellWave waveAgainstInside_(FaceCellInput const& input, MeasuredCell const& band,
+                                    std::optional<NormalState> const& insideNormalState) const
+    {
+        if (!electronPressureKnown_(band) or !insideNormalState)
+            return noWaveOf_(input);
+        return faceCellWaveAgainstInside(input, *insideNormalState, options_);
     }
 
     //! a cell with no wave of its own must not get one from its neighbours
@@ -854,6 +1185,9 @@ private:
     std::optional<Side> side_{};
     FaceExtent<dim> extent_{};
     Table table_{};
+
+    double time_ = 0.; //!< the table's clock: the time steps of its rebuilds, added
+    std::map<Point, InsideHistory> insideHistories_{}; //!< by face cell
 };
 
 } // namespace PHARE::core

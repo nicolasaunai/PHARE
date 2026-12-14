@@ -128,13 +128,33 @@ def _checked_number(where, key, val, rule, holds):
     return float(val)
 
 
+def _checked_cell_count(where, key, val):
+    """val as an int if it is a whole number >= 0 (not a bool); otherwise a ValueError."""
+    is_a_cell_count = (
+        not isinstance(val, bool)
+        and isinstance(val, numbers.Real)
+        and math.isfinite(val)
+        and val >= 0
+        and val == int(val)
+    )
+    if not is_a_cell_count:
+        raise ValueError(
+            f"'{key}' at {where} must be a whole number of cells >= 0, got {val!r}"
+        )
+    return int(val)
+
+
 @dataclass
 class OpenBoundary(Boundary):
     """Open face. MHD: zero-gradient.
 
     Hybrid: particles leave, and a reservoir drawn from ONE ghost state per face node comes in
     (IMPL_SPEC_v1). The ghost state is the plasma fitted inside plus one incoming fast wave of
-    amplitude a, which pulls the normal stress at the face towards a reference. The particles
+    amplitude a. The outside is not known: the wave is what the plasma itself brings to the
+    face. It is measured against the plasma 'reference_inside' cells inside the box, as it was
+    when the plasma now at the face was there: a wave on its way out changes nothing there, and
+    what the flow carries out (a shock, vortices, a compression) is in the reference before it
+    is at the face. No key is needed. The particles
     alone carry the wave: the ghost B is a plain mirror (scaling it by 1 + a with B_n != 0 puts
     a current sheet on the face whose Hall field rotates B_t, unstable); the wave's B forms
     inside, from E. The outside sends no stream in: where the plasma just inside moves toward the
@@ -142,13 +162,20 @@ class OpenBoundary(Boundary):
     with the same temperature (open_face_ghost_state.hpp, withoutStreamTowardsTheBox, says why).
     Keys:
 
-        stiffness       r >= 0 (default 0): how fast the box is pulled to the reference;
-                        0 = no wave, the ghost state is the fit (neutral face)
+        reference_inside  whole number of level-0 cells >= 0 (default 8): where the reference
+                        of the incoming waves (the fast one, and the Alfvén one when B crosses
+                        the face) is read. The domain must hold reference_inside + 3 cells
+                        along the normal of the face. 0: the faces of before, which the three
+                        keys below set (no wave at all without them).
+        stiffness       r >= 0 (default 0): how fast the normal stress at the face is pulled
+                        to total_pressure, for a face told the pressure outside
         total_pressure  P_tot,ref > 0, required when stiffness > 0; the normal stress
                         reference is P_tot,ref - B_n^2 / 2
         max_amplitude   0 < a_max < 1 (default 0.2): clamp of |a| (the formula is linear, and
                         a >= 1 would give a negative ghost density)
-        wave_memory     >= 0 (default 0): time over which the face forgets the incoming wave
+        wave_memory     >= 0 (default 0), with reference_inside = 0 only: the reference is
+                        remembered at the face instead, and this is the time over which the
+                        face forgets the incoming wave
                         it keeps out. 0: the face holds its total pressure at once (reflects
                         a pulse, inverted). A few fast crossing times of the box (4 L / c_f is
                         the usual choice): pulses leave, the box still relaxes to
@@ -157,7 +184,7 @@ class OpenBoundary(Boundary):
                         the face, and the slow part is carried by this reference. wave_memory
                         also holds the incoming Alfvén wave when B crosses the face (0: none).
 
-    Optional damping layer (see normalize_damping_layer). The layer and the four keys above
+    Optional damping layer (see normalize_damping_layer). The layer and the five keys above
     are taken by hybrid open faces only: a run without a hybrid model refuses them, and in a
     mixed hybrid/MHD run the MHD levels ignore them. Inflow, daughton-open and reflective
     faces refuse the keys."""
@@ -168,6 +195,7 @@ class OpenBoundary(Boundary):
     total_pressure: object = None
     max_amplitude: object = 0.2
     wave_memory: object = 0.0
+    reference_inside: object = 8
     location: InitVar[str] = None
     ndim: InitVar[int] = None
 
@@ -177,6 +205,7 @@ class OpenBoundary(Boundary):
         "total_pressure",
         "max_amplitude",
         "wave_memory",
+        "reference_inside",
     )
 
     def __post_init__(self, location, ndim):
@@ -202,6 +231,16 @@ class OpenBoundary(Boundary):
             self.total_pressure = _checked_number(
                 where, "total_pressure", self.total_pressure, "> 0", lambda p: p > 0
             )
+        self.reference_inside = _checked_cell_count(
+            where, "reference_inside", self.reference_inside
+        )
+        reads_its_reference_inside = self.reference_inside > 0
+        if reads_its_reference_inside and self.wave_memory > 0:
+            raise ValueError(
+                f"'wave_memory' > 0 at {where} is for a face that remembers its reference: "
+                f"give 'reference_inside' = 0 with it (the default reads the reference "
+                f"{self.reference_inside} cells inside the box, and remembers none)"
+            )
         pulls_towards_a_reference = self.stiffness > 0
         if pulls_towards_a_reference and self.total_pressure is None:
             raise ValueError(
@@ -222,6 +261,7 @@ class OpenBoundary(Boundary):
         dp.add_double(f"{bc_path}/stiffness", self.stiffness)
         dp.add_double(f"{bc_path}/max_amplitude", self.max_amplitude)
         dp.add_double(f"{bc_path}/wave_memory", self.wave_memory)
+        dp.add_int(f"{bc_path}/reference_inside", self.reference_inside)
         if self.total_pressure is not None:
             dp.add_double(f"{bc_path}/total_pressure", self.total_pressure)
 

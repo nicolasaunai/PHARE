@@ -37,6 +37,11 @@
  *     outside   |  cell 0 |  cell 1 |  cell 2 |   inside ...       (lower face; mirrored on
  *                 face cell  deeper band cells                       an upper one)
  *
+ * A face that reads its wave references inside the box (OpenFaceOptions::insideBandOffset) has a
+ * second band, the inside band (insideBandLayers): as many layers, that many cells inside,
+ * measured the same way, B and P_e on its first layer as if the face were there. The layers
+ * between the two bands are not recorded.
+ *
  * Why per cell, from the particles of the cell: a fit through a shape function along the face
  * (sums deposited on the nodes with the order-1 hat, then a cell taking the mean of its two
  * nodes) is a smoothed copy of the inside, and every exchange between the reservoir and the
@@ -52,19 +57,20 @@
 namespace PHARE::core
 {
 /**
- * @brief The cells next to a face whose particles a fit sums: the faceSumBandDepth layers next to
- * the face, along the whole of @p patchCells and @p overhang cells beyond it along the face. The
- * open faces take it on the domain without overhang; the Daughton faces on a patch, with the
- * ghost overhang (the cells in front of a neighbour: this patch holds the particles in transit
- * there).
+ * @brief The cells next to a face whose particles a fit sums: the @p depth layers next to the
+ * face (the band of the fit, unless told deeper), along the whole of @p patchCells and @p overhang
+ * cells beyond it along the face. The open faces take it on the domain without overhang; the
+ * Daughton faces on a patch, with the ghost overhang (the cells in front of a neighbour: this patch
+ * holds the particles in transit there).
  */
 template<std::size_t dim>
 NO_DISCARD Box<int, dim> faceSumBand(Box<int, dim> const& patchCells,
-                                     BoundaryLocation const location, int const overhang)
+                                     BoundaryLocation const location, int const overhang,
+                                     int const depth = faceSumBandDepth)
 {
     auto const normal      = static_cast<std::size_t>(getDirection(location));
     bool const onLowerFace = getSide(location) == Side::Lower;
-    int const deepest      = faceSumBandDepth - 1;
+    int const deepest      = depth - 1;
 
     auto band = grow(patchCells, overhang);
     band.lower[normal]
@@ -86,13 +92,19 @@ struct OpenFaceBandOnPatch
 {
     using Point = std::array<int, dim>;
 
+    /** @param insideBandOfTheFace the inside band of a face that reads its references inside the
+     *  box (insideBandLayers): the patch then records its cells too. */
     OpenFaceBandOnPatch(BoundaryLocation const location, Box<int, dim> const& domainCells,
-                        Box<int, dim> const& patchCells)
+                        Box<int, dim> const& patchCells,
+                        std::optional<BandLayers> const insideBandOfTheFace = std::nullopt)
         : normal{static_cast<std::size_t>(getDirection(location))}
         , outward{getSide(location) == Side::Upper ? 1 : -1}
         , faceCellLayer{outward > 0 ? domainCells.upper[normal] : domainCells.lower[normal]}
         , faceNode{outward > 0 ? faceCellLayer + 1 : faceCellLayer}
-        , heldCells{patchCells * faceSumBand(domainCells, location, noOverhang)}
+        , insideBand{insideBandOfTheFace}
+        , heldCells{patchCells
+                    * faceSumBand(domainCells, location, noOverhang,
+                                  measuredBandDepth(insideBandOfTheFace))}
     {
     }
 
@@ -100,15 +112,43 @@ struct OpenFaceBandOnPatch
     int outward;                            //!< +1 on an upper face, -1 on a lower face
     int faceCellLayer;                      //!< index along the normal of the face cells
     int faceNode;                           //!< index along the normal of the face nodes
-    std::optional<Box<int, dim>> heldCells; //!< the band cells of the patch
+    std::optional<BandLayers> insideBand;   //!< none for a face that reads no reference inside
+    //! the cells of the patch among the layers the face measures (measuredBandDepth)
+    std::optional<Box<int, dim>> heldCells;
 
     NO_DISCARD bool isFaceCell(Point const& cell) const { return cell[normal] == faceCellLayer; }
 
-    //! where a quantity is read at the face, along the normal: the face node where it is primal
-    //! there, the face cell (half a cell inside) where it is dual
-    NO_DISCARD int faceIndexFor(QtyCentering const centeringAlongNormal) const
+    //! how many cells inside the face @p cell is: 0 for a face cell
+    NO_DISCARD int depthOf(Point const& cell) const
     {
-        return centeringAlongNormal == QtyCentering::primal ? faceNode : faceCellLayer;
+        return outward * (faceCellLayer - cell[normal]);
+    }
+
+    //! is @p cell in the band of the fit or in the inside band? Between the two, the layers
+    //! that nothing reads
+    NO_DISCARD bool isInABand(Point const& cell) const
+    {
+        int const depth = depthOf(cell);
+        return fitBandLayers.hold(depth) or (insideBand and insideBand->hold(depth));
+    }
+
+    //! is @p cell in the first layer of the band of the fit, or of the inside band: the cells
+    //! whose record holds B and P_e
+    NO_DISCARD bool startsABand(Point const& cell) const
+    {
+        int const depth = depthOf(cell);
+        return depth == fitBandLayers.first or (insideBand and depth == insideBand->first);
+    }
+
+    //! where a quantity is read at the face, along the normal: the face node where it is primal
+    //! there, the face cell (half a cell inside) where it is dual. With @p bandStartDepth: the
+    //! same that many cells deeper, as if the face were at the first layer of a band there
+    NO_DISCARD int faceIndexFor(QtyCentering const centeringAlongNormal,
+                                int const bandStartDepth = 0) const
+    {
+        int const atTheFace
+            = centeringAlongNormal == QtyCentering::primal ? faceNode : faceCellLayer;
+        return atTheFace - outward * bandStartDepth;
     }
 
     //! index along the normal of the node @p depth nodes inside the face
@@ -121,11 +161,15 @@ struct OpenFaceBandOnPatch
         return faceCell;
     }
 
-    //! the layers of the band the patch holds, from the face: all of them, unless the patch is
-    //! thinner than the band (a patch that touches the face holds at least one)
-    NO_DISCARD int layersHeld() const
+    //! the layers of the band of the fit the patch holds, from the face: all of them, unless the
+    //! patch is thinner than that band (a patch that touches the face holds at least one); none
+    //! for a patch that does not touch the face
+    NO_DISCARD int fitLayersHeld() const
     {
-        return heldCells ? heldCells->upper[normal] - heldCells->lower[normal] + 1 : 0;
+        if (!holdsTheFaceLayer())
+            return 0;
+        int const layersFromTheFace = heldCells->upper[normal] - heldCells->lower[normal] + 1;
+        return std::min(layersFromTheFace, faceSumBandDepth);
     }
 
     //! does the patch touch the face (it holds the face cells in front of its cells)?
@@ -195,7 +239,7 @@ NO_DISCARD daughton::Sums cellSums(ParticleArrayT const& particles,
 
 /**
  * @brief The plain sums per band cell of the face cell @p faceCell, from the particles of one
- * patch alone: the layers of the band it holds (OpenFaceBandOnPatch::layersHeld, at least one:
+ * patch alone: the layers of the band it holds (OpenFaceBandOnPatch::fitLayersHeld, at least one:
  * the patch touches the face), divided by their number. A patch thinner than the band uses fewer
  * layers: its fit then depends on the patch layout, though it is statistically equivalent.
  */
@@ -204,7 +248,7 @@ NO_DISCARD daughton::Sums heldBandMean(ParticleArrayT const& particles,
                                        OpenFaceBandOnPatch<dim> const& band,
                                        std::array<int, dim> const& faceCell)
 {
-    int const layersHeld = band.layersHeld();
+    int const layersHeld = band.fitLayersHeld();
     daughton::Sums total;
     for (int depth = 0; depth < layersHeld; ++depth)
         total += cellSums(particles, band.bandCellAt(faceCell, depth));
@@ -273,42 +317,48 @@ namespace open_face_fit_detail
 
 
 /**
- * @brief B at a face cell: each component at the face along the normal (faceIndexFor), its mean
- * over the cell along the face (meanOverFaceCell).
+ * @brief B at the first cell of a band (@p bandStartCell: a face cell, or the first cell of the
+ * inside band): each component at the face along the normal (faceIndexFor), as if the face were
+ * at that cell, its mean over the cell along the face (meanOverFaceCell).
  */
 template<std::size_t dim, typename VecFieldT, typename GridLayoutT>
-NO_DISCARD std::array<double, 3>
-magneticFieldOfFaceCell(VecFieldT const& B, GridLayoutT const& layout,
-                        OpenFaceBandOnPatch<dim> const& band, std::array<int, dim> const& faceCell)
+NO_DISCARD std::array<double, 3> magneticFieldOfFaceCell(VecFieldT const& B,
+                                                         GridLayoutT const& layout,
+                                                         OpenFaceBandOnPatch<dim> const& band,
+                                                         std::array<int, dim> const& bandStartCell)
 {
+    int const bandStartDepth = band.depthOf(bandStartCell);
     std::array<double, 3> Bcell;
     for (std::size_t component = 0; component < 3; ++component)
     {
         auto const& Bcomponent = B[component];
         auto const centering   = GridLayoutT::centering(Bcomponent.physicalQuantity());
         Bcell[component]       = open_face_fit_detail::meanOverFaceCell(
-            Bcomponent, layout, band.normal, faceCell, band.faceIndexFor(centering[band.normal]));
+            Bcomponent, layout, band.normal, bandStartCell,
+            band.faceIndexFor(centering[band.normal], bandStartDepth));
     }
     return Bcell;
 }
 
 
 /**
- * @brief P_e at a face cell: its mean over the cell along the face, at node 1 inside the face.
+ * @brief P_e at the first cell of a band (@p bandStartCell, as magneticFieldOfFaceCell): its mean
+ * over the cell along the face, at node 1 inside the face, as if the face were at that cell.
  * Nothing if @p Pe is null (not computed yet: a level being created) or not finite there (never
  * computed on this patch data: the first step after a level-0 rebalance, which does not move P_e).
  */
 template<std::size_t dim, typename FieldT, typename GridLayoutT>
-NO_DISCARD std::optional<double> electronPressureOfFaceCell(FieldT const* Pe,
-                                                            GridLayoutT const& layout,
-                                                            OpenFaceBandOnPatch<dim> const& band,
-                                                            std::array<int, dim> const& faceCell)
+NO_DISCARD std::optional<double>
+electronPressureOfFaceCell(FieldT const* Pe, GridLayoutT const& layout,
+                           OpenFaceBandOnPatch<dim> const& band,
+                           std::array<int, dim> const& bandStartCell)
 {
     if (Pe == nullptr)
         return std::nullopt;
     constexpr int firstNodeInside = 1;
-    double const value = open_face_fit_detail::meanOverFaceCell(*Pe, layout, band.normal, faceCell,
-                                                                band.nodeInside(firstNodeInside));
+    double const value            = open_face_fit_detail::meanOverFaceCell(
+        *Pe, layout, band.normal, bandStartCell,
+        band.nodeInside(firstNodeInside + band.depthOf(bandStartCell)));
     if (!std::isfinite(value))
         return std::nullopt;
     return value;
@@ -316,8 +366,9 @@ NO_DISCARD std::optional<double> electronPressureOfFaceCell(FieldT const* Pe,
 
 
 /**
- * @brief What this patch measures in the band of one open face: one record per band cell it
- * holds, for the face table (OpenFaceState::rebuild). Nothing if it holds none.
+ * @brief What this patch measures in the band of one open face (and in its inside band, for a
+ * face that reads its reference there): one record per band cell it holds, for the face table
+ * (OpenFaceState::rebuild). Nothing if it holds none.
  *
  * @param populations the domain particles of every population on the patch, in the ions' order:
  * the sums of a record keep it. They must hold every particle once (the particle exchange done).
@@ -339,9 +390,11 @@ bandCellRecords(OpenFaceBandOnPatch<dim> const& band,
     records.reserve(band.heldCells->size());
     for_each_point(*band.heldCells, [&](auto const& point) {
         auto const cell = point.toArray();
+        if (!band.isInABand(cell))
+            return;
         BandCellRecord<dim> record{
             .cell = cell, .sums = open_face_fit_detail::sumsOfEachPopulation(populations, cell)};
-        if (band.isFaceCell(cell))
+        if (band.startsABand(cell))
         {
             record.B  = magneticFieldOfFaceCell(B, layout, band, cell);
             record.Pe = electronPressureOfFaceCell(Pe, layout, band, cell)

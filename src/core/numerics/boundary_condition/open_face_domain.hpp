@@ -20,12 +20,12 @@ namespace PHARE::core
 /**
  * @brief The level-0 face cells of the face at @p location: along each tangent the cells of the
  * domain, and which directions are periodic; along the normal, the layer of cells just inside the
- * face.
+ * face, and the size of one cell (@p cellSizeAlongNormal).
  */
 template<std::size_t dim>
-NO_DISCARD FaceExtent<dim> faceExtentOf(Box<int, dim> const& domainCells,
-                                        BoundaryLocation const location,
-                                        std::array<bool, dim> const& periodic)
+NO_DISCARD FaceExtent<dim>
+faceExtentOf(Box<int, dim> const& domainCells, BoundaryLocation const location,
+             std::array<bool, dim> const& periodic, double const cellSizeAlongNormal)
 {
     auto const normal      = static_cast<std::size_t>(getDirection(location));
     bool const onLowerFace = getSide(location) == Side::Lower;
@@ -40,6 +40,7 @@ NO_DISCARD FaceExtent<dim> faceExtentOf(Box<int, dim> const& domainCells,
     extent.lowerCell[normal] = faceCellLayer;
     extent.upperCell[normal] = faceCellLayer;
     extent.periodic          = periodic;
+    extent.cellSizeAlongNormal = cellSizeAlongNormal;
     return extent;
 }
 

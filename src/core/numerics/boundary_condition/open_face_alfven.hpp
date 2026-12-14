@@ -30,9 +30,10 @@
  *     chargeFlux_t += Ne share P (V*_t - u_t)               chargeFlux_n untouched
  *
  * rho is the ion mass density, Ne the ion charge density, u the ion bulk velocity (mass
- * weighted), B the field at the node. Uref and Bref are slow references of u and B
- * (OpenFaceState, relaxed over wave_memory like W): the geometry of the field (s, P, the share)
- * is the slow one, the instantaneous B enters only in B_t - Bref_t.
+ * weighted), B the field at the node. Uref and Bref are references of u and B (OpenFaceState):
+ * slow ones, relaxed over wave_memory like W, or the plasma of the inside band, for a face that
+ * reads its references inside the box. The geometry of the field (s, P, the share) is the one
+ * of the reference, the instantaneous B enters only in B_t - Bref_t.
  *
  * Nothing comes in against a super-Alfvénic outflow, and the share fades where B barely crosses
  * the face: with B nearly along it and noisy, s would flip from node to node and an inflow would

@@ -159,7 +159,7 @@ struct OpenFaceFit2D : testing::Test
     //! the x face at @p location of the whole domain, not periodic: its ends are physical
     FaceExtent<2> xFace(BoundaryLocation const location) const
     {
-        return faceExtentOf(domain, location, std::array{false, false});
+        return faceExtentOf(domain, location, std::array{false, false}, dx);
     }
 
     //! the records of @p location on @p patch, whose populations' domain particles are given
@@ -508,6 +508,98 @@ TEST_F(OpenFaceFit2D, beyondAPhysicalEndOfTheFaceTheStateIsThatOfTheEndCell)
 
     // and that state is the plasma with the end cell's wave: n_g = (1 + a) n, n exact here
     EXPECT_NEAR((1. + endAmplitude) * density, endCell.n, 1e-12 * density);
+}
+
+// ---------------------------------------------------------------- the inside band
+
+TEST_F(OpenFaceFit2D, aFaceThatReadsInsideRecordsItsTwoBandsWithBAndPeWhereEachStarts)
+{
+    // the inside band starts 5 cells inside: layers 0 to 2 and 5 to 7 are recorded, not 3 and 4
+    constexpr int insideOffset = 5;
+    OpenFaceOptions const readingInside{
+        .stiffness = 0., .totalPressureRef = 0., .insideBandOffset = insideOffset};
+    auto const insideBand = insideBandLayers(readingInside);
+    ASSERT_GE(nX, measuredBandDepth(insideBand));
+
+    Patch patch{domain};
+    setUniformFields(patch);
+    auto const particles = particlesIn(domain, plasma);
+    for (auto const location : {BoundaryLocation::XLower, BoundaryLocation::XUpper})
+    {
+        OpenFaceBandOnPatch<2> const band{location, domain, domain, insideBand};
+        std::vector<ParticleArrayT const*> const populations{&particles};
+        auto const records = bandCellRecords(band, populations, patch.B, &patch.Pe, patch.layout);
+
+        ASSERT_EQ(static_cast<std::size_t>(2 * faceSumBandDepth * nY), records.size());
+        for (auto const& record : records)
+        {
+            int const layer = band.depthOf(record.cell);
+            EXPECT_TRUE(layer < faceSumBandDepth or layer >= insideOffset) << "layer " << layer;
+            bool const startsABand = layer == 0 or layer == insideOffset;
+            EXPECT_EQ(startsABand, std::isfinite(record.B[1])) << "layer " << layer;
+            EXPECT_EQ(startsABand, std::isfinite(record.Pe)) << "layer " << layer;
+            EXPECT_EQ(cellSums(plasma, record.cell).s0, record.sums[0].s0);
+        }
+    }
+}
+
+TEST_F(OpenFaceFit2D, BAndPeOfTheInsideBandAreReadAsIfTheFaceWereAtItsFirstCell)
+{
+    // the fields of BIsTakenAtTheLastInsideValues and electronPressureIsReadAtNode1, read 5 cells
+    // deeper: Bx at node 5 (nX - 5 from the upper face), By in cell 5 (nX - 6), P_e at node 6
+    // (nX - 6)
+    constexpr int depth = 5;
+    Patch patch{domain};
+    setByAMRIndex(patch.B[0], patch.layout,
+                  [](auto const& index) { return 100. + index[0] + index[1]; });
+    setByAMRIndex(patch.B[1], patch.layout,
+                  [](auto const& index) { return 1. + index[0] + 10. * index[1]; });
+    setByAMRIndex(patch.B[2], patch.layout, [](auto const& index) { return 1. * index[1]; });
+    setByAMRIndex(patch.Pe, patch.layout,
+                  [](auto const& index) { return 10. * index[0] + index[1]; });
+
+    OpenFaceBandOnPatch<2> const lower{BoundaryLocation::XLower, domain, domain};
+    OpenFaceBandOnPatch<2> const upper{BoundaryLocation::XUpper, domain, domain};
+    int const j = 3;
+
+    auto const atLower = magneticFieldOfFaceCell(patch.B, patch.layout, lower, {depth, j});
+    EXPECT_DOUBLE_EQ(100. + depth + j, atLower[0]);
+    EXPECT_DOUBLE_EQ(1. + depth + 10. * j + 5., atLower[1]);
+    EXPECT_DOUBLE_EQ(1. * j, atLower[2]);
+
+    int const upperCell = nX - 1 - depth;
+    auto const atUpper  = magneticFieldOfFaceCell(patch.B, patch.layout, upper, {upperCell, j});
+    EXPECT_DOUBLE_EQ(100. + (nX - depth) + j, atUpper[0]);
+    EXPECT_DOUBLE_EQ(1. + upperCell + 10. * j + 5., atUpper[1]);
+    EXPECT_DOUBLE_EQ(1. * j, atUpper[2]);
+
+    Field2D const* const computed = &patch.Pe;
+    EXPECT_DOUBLE_EQ(10. * (1 + depth) + 3.5,
+                     *electronPressureOfFaceCell(computed, patch.layout, lower, {depth, j}));
+    EXPECT_DOUBLE_EQ(10. * (nX - 1 - depth) + 3.5,
+                     *electronPressureOfFaceCell(computed, patch.layout, upper, {upperCell, j}));
+}
+
+TEST_F(OpenFaceFit2D, aUniformPlasmaGivesNoWaveToAFaceThatReadsInside)
+{
+    // the two bands hold the same plasma up to its noise: a = k (W - w) / (rho cf^2) is small,
+    // where the fixed reference of a wrong P_tot,ref would give a wave of its full offset
+    OpenFaceOptions const readingInside{
+        .stiffness = 0., .totalPressureRef = 0., .insideBandOffset = 5};
+    auto const insideBand = insideBandLayers(readingInside);
+    Patch patch{domain};
+    setUniformFields(patch);
+    auto const particles = particlesIn(domain, plasma);
+    std::vector<ParticleArrayT const*> const populations{&particles};
+    for (auto const location : {BoundaryLocation::XLower, BoundaryLocation::XUpper})
+    {
+        OpenFaceState<2> state{readingInside, location};
+        state.rebuild(bandCellRecords(OpenFaceBandOnPatch<2>{location, domain, domain, insideBand},
+                                      populations, patch.B, &patch.Pe, patch.layout),
+                      oneMass, xFace(location), 0.);
+        for (int j = 0; j < nY; ++j)
+            EXPECT_NEAR(0., state.amplitudeOfCell({faceCellOf(location), j}), 0.05) << "row " << j;
+    }
 }
 
 TEST_F(OpenFaceFit2D, aTableNeedsTheWholeBandOfEveryFaceCell)

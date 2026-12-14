@@ -984,6 +984,9 @@ class _Recorder:
     def add_bool(self, path, val):
         self.values[path] = val
 
+    def add_int(self, path, val):
+        self.values[path] = val
+
 
 class TestOpenFaceGhostState(unittest.TestCase):
     """The ghost state options of a hybrid open face (IMPL_SPEC_v1, task T9):
@@ -991,7 +994,8 @@ class TestOpenFaceGhostState(unittest.TestCase):
     stiffness       >= 0, default 0 (the fit alone, no wave)
     total_pressure  > 0, required when stiffness > 0
     max_amplitude   0 < a_max < 1, default 0.2
-    wave_memory     >= 0, default 0
+    wave_memory     >= 0, default 0; only with reference_inside = 0
+    reference_inside  whole number of cells >= 0, default 8
     (fit_memory is gone: the fitted plasma has no time filter)
     """
 
@@ -1012,6 +1016,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
         self.assertIsNone(bc.total_pressure)
         self.assertEqual(0.2, bc.max_amplitude)
         self.assertEqual(0.0, bc.wave_memory)
+        self.assertEqual(8, bc.reference_inside)
 
     def test_given_values_are_kept_as_floats(self):
         bc = self._resolve(
@@ -1019,6 +1024,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
             total_pressure=2,
             max_amplitude=0.1,
             wave_memory=4,
+            reference_inside=0,
         )
         self.assertEqual(
             (1.0, 2.0, 0.1, 4.0),
@@ -1031,6 +1037,26 @@ class TestOpenFaceGhostState(unittest.TestCase):
         )
         self.assertIsInstance(bc.stiffness, float)
         self.assertIsInstance(bc.wave_memory, float)
+
+    def test_the_reference_is_read_a_whole_number_of_cells_inside(self):
+        self.assertEqual(4, self._resolve(reference_inside=4).reference_inside)
+        self.assertIsInstance(self._resolve(reference_inside=4.0).reference_inside, int)
+        for bad in (-1, 2.5, True, "8", float("nan"), float("inf")):
+            with (
+                self.subTest(reference_inside=bad),
+                self.assertRaisesRegex(ValueError, "reference_inside"),
+            ):
+                self._resolve(reference_inside=bad)
+
+    def test_a_remembered_reference_is_not_read_inside(self):
+        with self.assertRaisesRegex(ValueError, "reference_inside"):
+            self._resolve(wave_memory=4.0)  # the default reads the reference inside
+        self.assertEqual(
+            4.0, self._resolve(wave_memory=4.0, reference_inside=0).wave_memory
+        )
+        # the pull towards a total pressure goes with both
+        self._resolve(stiffness=0.5, total_pressure=1.5)
+        self._resolve(stiffness=0.5, total_pressure=1.5, reference_inside=0)
 
     def test_bad_values_rejected(self):
         nan, inf = float("nan"), float("inf")
@@ -1076,7 +1102,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
     def test_populate_dict_writes_what_cpp_reads(self):
         dp = _Recorder()
         self._resolve(
-            stiffness=0.5, total_pressure=1.5, wave_memory=8.0
+            stiffness=0.5, total_pressure=1.5, wave_memory=8.0, reference_inside=0
         ).populate_dict(dp, "bc", 2)
         self.assertEqual(
             {
@@ -1085,6 +1111,7 @@ class TestOpenFaceGhostState(unittest.TestCase):
                 "bc/total_pressure": 1.5,
                 "bc/max_amplitude": 0.2,
                 "bc/wave_memory": 8.0,
+                "bc/reference_inside": 0,
             },
             dp.values,
         )
@@ -1095,6 +1122,8 @@ class TestOpenFaceGhostState(unittest.TestCase):
         self.assertNotIn("bc/total_pressure", dp.values)
         self.assertEqual(0.0, dp.values["bc/stiffness"])
         self.assertEqual(0.0, dp.values["bc/wave_memory"])
+        self.assertEqual(8, dp.values["bc/reference_inside"])
+        self.assertIsInstance(dp.values["bc/reference_inside"], int)
 
     def test_the_damping_layer_is_still_taken(self):
         bc = self._resolve(
@@ -1113,7 +1142,8 @@ class TestOpenFaceGhostState(unittest.TestCase):
         for keys in (
             {"stiffness": 0.5, "total_pressure": 1.5},
             {"max_amplitude": 0.1},
-            {"wave_memory": 1.0},
+            {"wave_memory": 1.0, "reference_inside": 0},
+            {"reference_inside": 4},
             {"total_pressure": 1.5},
         ):
             with (

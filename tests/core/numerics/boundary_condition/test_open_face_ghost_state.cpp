@@ -576,6 +576,116 @@ TEST(OpenFaceGhostState, WithoutStiffnessAReferenceGivesKTimesItsGapToTheInvaria
 }
 
 
+// ------------------------------------------------------------------------- the reference inside
+//
+//     W = Pi_inside - rho cf un_inside (rho cf of the face cell),  a = k (W - w) / (rho cf^2)
+
+TEST(OpenFaceInsideReference, APlasmaInsideAlikeTheOneAtTheFaceGivesNoWave)
+{
+    std::vector<PopulationFit> const atRest{referenceFit()};
+    auto const wave = faceCellWaveAgainstInside(referenceInput(atRest, Side::Upper),
+                                                NormalState{.Pi = 3., .un = 0.}, options(0.));
+    EXPECT_NEAR(wave.a, 0., tolerance);
+    EXPECT_NEAR(wave.cf, std::sqrt(6.), tolerance);
+}
+
+
+TEST(OpenFaceInsideReference, AFastWaveOnItsWayOutGivesNoWave)
+{
+    // the pulse has reached the face and not the inside (or the reverse): Pe from 1 to 1.1,
+    // Pi = 3.1, cf^2 = 6.1, un = (Pi - 3) / (rho cf), which keeps w = 3 = the W of the plasma at
+    // rest
+    std::vector<PopulationFit> const atRest{referenceFit()};
+    std::vector<PopulationFit> const inThePulse{referenceFit((3.1 - 3.) / std::sqrt(6.1))};
+    NormalState const plasmaAtRest{.Pi = 3., .un = 0.};
+    NormalState const plasmaInThePulse{.Pi = 3.1, .un = (3.1 - 3.) / std::sqrt(6.)};
+
+    auto const pulseAtTheFace = faceCellWaveAgainstInside(
+        referenceInput(inThePulse, Side::Upper, 1.1), plasmaAtRest, options(0.));
+    EXPECT_NEAR(pulseAtTheFace.a, 0., tolerance);
+
+    // seen from the face at rest, the pulse inside is written with the face's rho cf = sqrt(6)
+    auto const pulseInside = faceCellWaveAgainstInside(referenceInput(atRest, Side::Upper),
+                                                       plasmaInThePulse, options(0.));
+    EXPECT_NEAR(pulseInside.a, 0., tolerance);
+}
+
+
+TEST(OpenFaceInsideReference, TheWaveIsKTimesTheGapBetweenTheTwoInvariants)
+{
+    // the face at rest: w = 3, rho cf = sqrt(6), rho cf^2 = 6
+    std::vector<PopulationFit> const atRest{referenceFit()};
+    auto const input = referenceInput(atRest, Side::Upper);
+
+    // a higher stress inside: a = k (3.6 - 3) / 6
+    EXPECT_NEAR(faceCellWaveAgainstInside(input, {.Pi = 3.6, .un = 0.}, options(0.)).a, 0.05,
+                tolerance);
+    // the inside moves outward at 0.1 (the face is being left behind): W = 3 - sqrt(6) 0.1
+    EXPECT_NEAR(faceCellWaveAgainstInside(input, {.Pi = 3., .un = 0.1}, options(0.)).a,
+                -openFaceWaveGain * 0.1 / std::sqrt(6.), tolerance);
+    // on a lower face the outward velocity of the face cell is -U_x
+    std::vector<PopulationFit> const movingAlongX{referenceFit(0.1)};
+    EXPECT_NEAR(faceCellWaveAgainstInside(referenceInput(movingAlongX, Side::Lower),
+                                          {.Pi = 3., .un = 0.}, options(0.))
+                    .a,
+                -openFaceWaveGain * 0.1 / std::sqrt(6.), tolerance);
+}
+
+
+TEST(OpenFaceInsideReference, TheWaveIsClampedReducedByTheMachNumberAndNoneWithoutPlasma)
+{
+    std::vector<PopulationFit> const atRest{referenceFit()};
+    EXPECT_NEAR(faceCellWaveAgainstInside(referenceInput(atRest, Side::Upper),
+                                          {.Pi = 30., .un = 0.}, options(0.))
+                    .a,
+                0.2, tolerance);
+
+    // un = 1: Mn^2 = 1 / 6, w = 3 - sqrt(6); the inside alike but with Pi = 3.6
+    std::vector<PopulationFit> const leaving{referenceFit(1.)};
+    EXPECT_NEAR(faceCellWaveAgainstInside(referenceInput(leaving, Side::Upper),
+                                          {.Pi = 3.6, .un = 1.}, options(0.))
+                    .a,
+                0.05 * (1. - 1. / 6.), tolerance);
+
+    std::vector<PopulationFit> const noPlasma{{maxwellian(0., {0., 0., 0.}, 0.), 1.}};
+    auto const none = faceCellWaveAgainstInside(referenceInput(noPlasma, Side::Upper),
+                                                {.Pi = 3.6, .un = 0.}, options(0.));
+    EXPECT_EQ(none.a, 0.);
+    EXPECT_EQ(none.cf, 0.);
+}
+
+
+TEST(OpenFaceInsideReference, TheInsideIsReadAsLongAgoAsTheFlowNeedsToBringItToTheFace)
+{
+    // cf = sqrt(6); the band 4 inside
+    double const distance = 4.;
+    double const slowest  = openFaceCarryingMach * std::sqrt(6.);
+
+    // un = 1 > 0.3 cf: the flow carries the plasma to the face in 4
+    std::vector<PopulationFit> const leaving{referenceFit(1.)};
+    EXPECT_NEAR(insideReferenceDelay(referenceInput(leaving, Side::Upper), options(0.), distance),
+                4., tolerance);
+
+    // at rest, or moving toward the box: as if it moved at 0.3 cf, the longest delay
+    for (double const un : {0., 0.1, -1.})
+    {
+        std::vector<PopulationFit> const slow{referenceFit(un)};
+        auto const input = referenceInput(slow, Side::Upper);
+        EXPECT_NEAR(insideReferenceDelay(input, options(0.), distance), distance / slowest,
+                    tolerance)
+            << "un " << un;
+        EXPECT_NEAR(longestInsideReferenceDelay(input, options(0.), distance), distance / slowest,
+                    tolerance);
+    }
+
+    // a distance that is not known: the same instant; no plasma: no delay
+    EXPECT_EQ(insideReferenceDelay(referenceInput(leaving, Side::Upper), options(0.), 0.), 0.);
+    std::vector<PopulationFit> const noPlasma{{maxwellian(0., {0., 0., 0.}, 0.), 1.}};
+    EXPECT_EQ(insideReferenceDelay(referenceInput(noPlasma, Side::Upper), options(0.), distance),
+              0.);
+}
+
+
 // ------------------------------------------------------------------------- drawableState
 
 TEST(OpenFaceDrawableState, AThinOrBrokenPopulationHasNone)
@@ -1347,6 +1457,213 @@ TEST(OpenFaceTable, InThreeDimensionsAFineCellReadsTheLevel0CellAlongBothTangent
     EXPECT_EQ(densityOf(2, 3), face.cellGhost(1, {0, 5, 7}, 0).n);
     EXPECT_EQ(densityOf(3, 4), face.cellGhost(1, {0, 6, 9}, 0).n);
     EXPECT_EQ(densityOf(3, 3), face.cellGhost(2, {0, 15, 12}, 0).n);
+}
+
+
+// ------------------------------------------------------------------------- the inside band
+
+namespace
+{
+constexpr int insideOffset = 4;
+
+OpenFaceOptions readingInside()
+{
+    auto reading             = options(0.);
+    reading.insideBandOffset = insideOffset;
+    return reading;
+}
+
+// the cells of the face cell j a face that reads its reference insideOffset cells inside needs:
+// the band of the fit (x = 0, 1, 2) of density nFace, the inside band (x = 4, 5, 6) of density
+// nInside, as bandOf; B and P_e of the reference setup on the first cell of each
+std::vector<BandCellRecord<2>> bothBandsOf(int const j, double const nFace, double const nInside)
+{
+    std::vector<BandCellRecord<2>> bands;
+    auto const add = [&](int const firstLayer, double const n) {
+        for (int layer = firstLayer; layer < firstLayer + faceSumBandDepth; ++layer)
+            bands.push_back({.cell = {layer, j},
+                             .sums = {daughton::maxwellianSums(n, {0., 0., 0.}, {1., 1., 1.})}});
+        auto& firstCell = bands[bands.size() - faceSumBandDepth];
+        firstCell.B     = {0., 1., 1.};
+        firstCell.Pe    = 1.;
+    };
+    add(0, nFace);
+    add(insideOffset, nInside);
+    return bands;
+}
+
+std::vector<BandCellRecord<2>> bothBandsOfFourCells(double const nFace, double const nInside)
+{
+    std::vector<BandCellRecord<2>> records;
+    for (int j = 0; j <= 3; ++j)
+    {
+        auto const bands = bothBandsOf(j, nFace, nInside);
+        records.insert(records.end(), bands.begin(), bands.end());
+    }
+    return records;
+}
+
+// the extent of the uniform periodic face of rebuildUniform, with the cell size a face that
+// reads its references inside needs
+FaceExtent<2> fourCellsOfSize(double const cellSize)
+{
+    auto extent                = alongY(0, 3, true);
+    extent.cellSizeAlongNormal = cellSize;
+    return extent;
+}
+
+// that face, with an inside band
+void rebuildWithInside(OpenFaceState<2>& table, double const nFace, double const nInside,
+                       double const dt, double const cellSize = 1.)
+{
+    table.rebuild(bothBandsOfFourCells(nFace, nInside), oneMass, fourCellsOfSize(cellSize), dt);
+}
+
+// the amplitude of that face at its first fit: its inside band has no past, it is read as it is
+double amplitudeAtFirstFit(double const nFace, double const nInside)
+{
+    OpenFaceState<2> table{readingInside(), BoundaryLocation::XLower};
+    rebuildWithInside(table, nFace, nInside, 0.);
+    return uniformAmplitude(table);
+}
+} // namespace
+
+
+TEST(OpenFaceTable, AFaceThatReadsInsideNeedsTheRecordsOfItsInsideBand)
+{
+    EXPECT_FALSE(insideBandLayers(options(0.)));
+    EXPECT_EQ(measuredBandDepth(insideBandLayers(options(0.))), faceSumBandDepth);
+    EXPECT_EQ(measuredBandDepth(insideBandLayers(readingInside())),
+              insideOffset + faceSumBandDepth);
+
+    OpenFaceState<2> table{readingInside(), BoundaryLocation::XLower};
+    EXPECT_THROW(rebuildUniform(table, 1., 0.), std::runtime_error);
+
+    auto missingOneInsideCell = bothBandsOfFourCells(1., 1.);
+    std::erase_if(missingOneInsideCell,
+                  [](auto const& record) { return record.cell == std::array{5, 2}; });
+    EXPECT_THROW(table.rebuild(missingOneInsideCell, oneMass, fourCellsOfSize(1.), 0.),
+                 std::runtime_error);
+
+    // the delay comes from the cell size: an extent without it is refused
+    EXPECT_THROW(table.rebuild(bothBandsOfFourCells(1., 1.), oneMass, alongY(0, 3, true), 0.),
+                 std::runtime_error);
+
+    // a record of the layer between the two bands is accepted, and not read
+    auto withTheLayerBetween = bothBandsOfFourCells(1., 1.);
+    withTheLayerBetween.push_back(
+        {.cell = {3, 1}, .sums = {daughton::maxwellianSums(7., {0., 0., 0.}, {1., 1., 1.})}});
+    EXPECT_NO_THROW(table.rebuild(withTheLayerBetween, oneMass, fourCellsOfSize(1.), 0.));
+    EXPECT_NEAR(uniformAmplitude(table), 0., tolerance);
+}
+
+
+TEST(OpenFaceTable, TheWaveBringsTheFaceToTheInvariantOfItsInsideBand)
+{
+    // at rest w = Pi = n + 2 and rho cf^2 = 3 n + 3 (rebuildUniform)
+    EXPECT_NEAR(amplitudeAtFirstFit(1., 1.), 0., tolerance);
+    EXPECT_NEAR(amplitudeAtFirstFit(1., 1.2), 0.1 / 6., tolerance);   // a = k (3.2 - 3) / 6
+    EXPECT_NEAR(amplitudeAtFirstFit(1.2, 1.), -0.1 / 6.6, tolerance); // a = k (3 - 3.2) / 6.6
+
+    OpenFaceState<2> table{readingInside(), BoundaryLocation::XLower};
+    rebuildWithInside(table, 1., 1.2, 0.);
+    EXPECT_NEAR(table.cellGhost(0, {0, 1}, 0).n, 1. + 0.1 / 6., tolerance);
+}
+
+
+TEST(OpenFaceTable, WithoutElectronPressureInOneOfTheTwoBandsThereIsNoWave)
+{
+    for (int const firstLayerWithoutPe : {0, insideOffset})
+    {
+        auto records = bothBandsOfFourCells(1., 1.2);
+        for (auto& record : records)
+            if (record.cell[0] == firstLayerWithoutPe)
+                record.Pe = notFinite;
+        OpenFaceState<2> table{readingInside(), BoundaryLocation::XLower};
+        table.rebuild(records, oneMass, fourCellsOfSize(1.), 0.);
+        EXPECT_EQ(uniformAmplitude(table), 0.) << "layer " << firstLayerWithoutPe;
+    }
+}
+
+
+TEST(OpenFaceTable, TheInsideBandIsReadAsItWasWhenThePlasmaNowAtTheFaceWasThere)
+{
+    // the face at rest (n = 1, cf = sqrt(6)): the inside band is read with the longest delay,
+    // (insideOffset cellSize) / (0.3 cf) = 1 for this cell size
+    double const cellSize               = openFaceCarryingMach * std::sqrt(6.) / insideOffset;
+    double const dt                     = 0.6;
+    double const againstTheDenserInside = 0.1 / 6.; // a = k (3.2 - 3) / 6
+
+    OpenFaceState<2> table{readingInside(), BoundaryLocation::XLower};
+    rebuildWithInside(table, 1., 1.2, 0., cellSize); // t = 0, the first state kept
+    EXPECT_NEAR(uniformAmplitude(table), againstTheDenserInside, tolerance);
+
+    // from now on the inside is as the face. t = 0.6 and 1.2: the state of t - 1 is the one
+    // of t = 0, the oldest kept and then the last one kept before t = 0.2
+    for (int step = 0; step < 2; ++step)
+    {
+        rebuildWithInside(table, 1., 1., dt, cellSize);
+        EXPECT_NEAR(uniformAmplitude(table), againstTheDenserInside, tolerance) << step;
+    }
+    // t = 1.8: the state of t = 0.8 is the one kept at t = 0.6
+    rebuildWithInside(table, 1., 1., dt, cellSize);
+    EXPECT_NEAR(uniformAmplitude(table), 0., tolerance);
+}
+
+
+TEST(OpenFaceTable, BeforeTheInsideBandHasAPastItsOldestKnownPlasmaIsTheReference)
+{
+    // the first fit comes before P_e is computed (no normal stress known in either band), the
+    // second with it: the reference is then that plasma, not the one of the first fit, although
+    // it is not as old as the delay (1)
+    double const cellSize = openFaceCarryingMach * std::sqrt(6.) / insideOffset;
+    auto withoutPe        = bothBandsOfFourCells(1., 1.2);
+    for (auto& record : withoutPe)
+        record.Pe = notFinite;
+
+    OpenFaceState<2> table{readingInside(), BoundaryLocation::XLower};
+    table.rebuild(withoutPe, oneMass, fourCellsOfSize(cellSize), 0.);
+    EXPECT_EQ(uniformAmplitude(table), 0.);
+    rebuildWithInside(table, 1., 1.2, 0.1, cellSize);
+    EXPECT_NEAR(uniformAmplitude(table), 0.1 / 6., tolerance);
+}
+
+
+TEST(OpenFaceTable, ForgetForgetsTheInsideBandOfThePast)
+{
+    double const cellSize = openFaceCarryingMach * std::sqrt(6.) / insideOffset; // delay 1
+    OpenFaceState<2> table{readingInside(), BoundaryLocation::XLower};
+    rebuildWithInside(table, 1., 1.2, 0., cellSize);
+    table.forget();
+    rebuildWithInside(table, 1., 1., 0.6, cellSize); // the only state kept is this one
+    EXPECT_NEAR(uniformAmplitude(table), 0., tolerance);
+}
+
+
+TEST(OpenFaceTable, AFaceThatReadsInsideHoldsTheAlfvenWaveAtThePlasmaOfItsInsideBand)
+{
+    // without wave memory nor inside band: no reference at all
+    OpenFaceState<2> noReference{options(0.), BoundaryLocation::XLower};
+    rebuildUniform(noReference, 1., 0.);
+    EXPECT_FALSE(noReference.alfvenReferenceOfCell(0, {0, 1}));
+    EXPECT_FALSE(options(0.).holdsTheIncomingAlfvenWave());
+    EXPECT_TRUE(readingInside().holdsTheIncomingAlfvenWave());
+    EXPECT_TRUE(withWaveMemory(0., 1.).holdsTheIncomingAlfvenWave());
+
+    // B of the inside band differs from the one at the face: the reference is the inside one,
+    // with the bulk velocity of the inside band (at rest)
+    auto records = bothBandsOfFourCells(1., 1.2);
+    for (auto& record : records)
+        if (record.cell[0] == insideOffset)
+            record.B = {0.5, 1., -1.};
+    OpenFaceState<2> table{readingInside(), BoundaryLocation::XLower};
+    table.rebuild(records, oneMass, fourCellsOfSize(1.), 0.);
+
+    auto const reference = table.alfvenReferenceOfCell(0, {0, 1});
+    ASSERT_TRUE(reference);
+    EXPECT_EQ(reference->B, (std::array{0.5, 1., -1.}));
+    for (double const component : reference->U)
+        EXPECT_NEAR(component, 0., tolerance);
 }
 
 

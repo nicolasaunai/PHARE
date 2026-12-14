@@ -38,6 +38,7 @@
 #include "amr/data/particles/particle_boundary_patch_strategy.hpp"
 #include "amr/utilities/box/amr_box.hpp"
 
+#include <SAMRAI/geom/CartesianGridGeometry.h>
 #include <SAMRAI/hier/BlockId.h>
 #include <SAMRAI/hier/IntVector.h>
 #include <SAMRAI/hier/Patch.h>
@@ -1099,8 +1100,9 @@ namespace amr
                 auto const populations = domainParticlesOnSetPatch_(ions);
                 for (auto const location : openFaces)
                 {
-                    core::OpenFaceBandOnPatch<dimension> const band{location, domainCells,
-                                                                    layout.AMRBox()};
+                    core::OpenFaceBandOnPatch<dimension> const band{
+                        location, domainCells, layout.AMRBox(),
+                        core::insideBandLayers(openFaceStateAt_(location)->options())};
                     auto bandRecords = core::bandCellRecords(band, populations, B, Pe, layout);
                     std::ranges::move(bandRecords, std::back_inserter(records[indexOf_(location)]));
                 }
@@ -1144,7 +1146,17 @@ namespace amr
             std::array<bool, dimension> periodic;
             for (std::size_t direction = 0; direction < dimension; ++direction)
                 periodic[direction] = period[static_cast<unsigned int>(direction)] != 0;
-            return core::faceExtentOf(domainCells_(level), location, periodic);
+            return core::faceExtentOf(domainCells_(level), location, periodic,
+                                      rootCellSizeAlongNormal_(level, location));
+        }
+
+        //! the size of a level-0 cell along the normal of the face at @p location
+        double rootCellSizeAlongNormal_(level_t const& level,
+                                        core::BoundaryLocation const location) const
+        {
+            auto const geometry = std::dynamic_pointer_cast<SAMRAI::geom::CartesianGridGeometry>(
+                level.getGridGeometry());
+            return geometry->getDx()[static_cast<int>(core::getDirection(location))];
         }
 
         //! the populations' masses, in the ions' order

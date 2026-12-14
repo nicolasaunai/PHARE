@@ -323,7 +323,8 @@ private:
             .stiffness        = cppdict::get_value(data, "stiffness", 0.),
             .totalPressureRef = cppdict::get_value(data, "total_pressure", 0.),
             .maxAmplitude     = cppdict::get_value(data, "max_amplitude", 0.2),
-            .waveMemory       = cppdict::get_value(data, "wave_memory", 0.)};
+            .waveMemory       = cppdict::get_value(data, "wave_memory", 0.),
+            .insideBandOffset = cppdict::get_value(data, "reference_inside", 0)};
         refuse_meaningless_open_face_options_(options);
         return options;
     }
@@ -351,6 +352,13 @@ private:
             refuse("'max_amplitude' must be > 0 and < 1", options.maxAmplitude);
         if (!isFiniteAndNotNegative(options.waveMemory))
             refuse("'wave_memory' must be a finite number >= 0", options.waveMemory);
+
+        if (options.insideBandOffset < 0)
+            refuse("'reference_inside' must be a number of cells >= 0", options.insideBandOffset);
+        if (options.readsItsReferenceInside() and options.remembersTheWaves())
+            refuse("'wave_memory' > 0 is for a face that remembers its references "
+                   "('reference_inside' = 0), not for one that reads them inside the box",
+                   options.waveMemory);
 
         if (options.pullsTowardsAReference() and !(options.totalPressureRef > 0.))
             refuse("'stiffness' > 0 pulls the face towards 'total_pressure', which must then be "
