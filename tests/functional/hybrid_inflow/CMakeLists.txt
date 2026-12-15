@@ -33,6 +33,14 @@ if(HighFive AND testMPI)
   phare_mpi_python3_exec(11 4 hybrid_inflow_amr_2d inflow_amr_2d.py ${dir})
   phare_mpi_python3_exec(11 4 hybrid_inflow_amr_2d_static inflow_amr_2d.py ${dir} --static)
 
+  # a face given as functions: n(y), Bz(y) along the face, a density pulse in time, with level 1
+  # and with the mask layer
+  foreach(case yprofile pulse amr mask mask_amr)
+    phare_mpi_python3_exec(11 4 hybrid_inflow_profile_2d_${case} inflow_profile_2d.py ${dir} --case ${case})
+  endforeach()
+  phare_mpi_python3_exec(11 4 hybrid_inflow_profile_2d_yprofile_o2 inflow_profile_2d.py ${dir} --case yprofile --order 2)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_profile_2d_yprofile_o3 inflow_profile_2d.py ${dir} --case yprofile --order 3)
+
   # known gaps: right physics, red today
   phare_mpi_python3_exec(11 4 hybrid_inflow_known_gaps_corner inflow_known_gaps_2d.py ${dir} --case corner)
   phare_test_labels(hybrid_inflow_known_gaps_corner inflow_known_gaps)
