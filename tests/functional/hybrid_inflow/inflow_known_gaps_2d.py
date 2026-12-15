@@ -14,14 +14,17 @@ the wind, flowing along y, parallel to the walls: a steady state.
              box   │  y-lower    │  box
 
     The cells beyond both faces (the corner box) belong to ONE face: the boundary manager picks
-    the master by direction (x first), so here the reflective face. The inflow stock is not
-    drawn there, and the corner node misses that share of density.
+    the face of the higher direction (PriorityPolicy::ByDirection: y before x), so here the
+    inflow face. It draws its stock in the corner box too, with its own velocities: not the
+    mirror, across the wall, of its stock beyond the face.
     Measured: n at the corner nodes, against what the two faces give apart:
         expected n(corner) = n(wall, far from the inflow face) x n(inflow face, far from walls)
     Each factor is about 1; their product removes the effect of each face alone.
-    NOT INTERPRETABLE YET (kaa, 2026-11-23): on this branch the particle part of the
-    reflective rule is not written, so the walls are sinks (n = 0.33 at the wall node) and the
-    corner has no right answer to compare with. Rerun once reflective particles exist.
+    NOT INTERPRETABLE YET (kaa, 2026-11-23, again 2026-12-15): on this branch the particle part
+    of the reflective rule is not written, so the walls are sinks (n = 0.33 at the wall node)
+    while the corner node keeps the inflow stock of the corner box: +122 % over the product,
+    which has no meaning here. Rerun once reflective particles exist (reflective branch: the
+    corner node is right to < 1e-3 in the normal flux, zero on average).
 
 (C8, a refined level at the inflow face, passes since 2026-12-14: moved to inflow_amr_2d.py)
 
@@ -140,7 +143,7 @@ def corner_check(timestamps, diag_dir, cells):
         f"[measured] B9 corner (inflow y-lower, reflective x): worst relative deficit at the "
         f"corner nodes {100 * worst:.1f} %, target 0 +- {100 * tolerance:.0f} %"
     )
-    assert worst <= tolerance, "the corner nodes of the inflow face miss density"
+    assert worst <= tolerance, "the corner nodes of the inflow face differ from wall x face"
 
 
 def main():
