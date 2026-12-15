@@ -47,6 +47,8 @@ def _populate_mask_layers(dp, sim):
         return
     path = "simulation/algo/mask_layers"
     dp.add_size_t(f"{path}/count", len(layers))
+    # the strength is per level-0 step: a level of step dt applies F^(dt / time_step)
+    dp.add_double(f"{path}/time_step", getattr(sim.time_stepper, "time_step", 0.0))
     for i, layer in enumerate(layers):
         dp.add_int(f"{path}/{i}/direction", layer["direction"])
         dp.add_bool(f"{path}/{i}/lower", layer["lower"])

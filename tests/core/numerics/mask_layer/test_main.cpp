@@ -183,6 +183,19 @@ TEST(MaskLayer, repeatedStepsFadeTheWaveAtTheFace)
 }
 
 
+TEST(MaskLayer, twoHalfStepsMaskLikeOneFullStep)
+{
+    // a level-1 step is half a level-0 step: F^(1/2) twice must equal F once
+    Fixture<1> f;
+    MaskLayers masks{{lowerX(0.04)}};
+    masks.timeStep = 0.01;
+    EXPECT_DOUBLE_EQ(0.5, masks.steps(0.005));
+    masks(f.layout, f.B, masks.steps(0.005));
+    masks(f.layout, f.B, masks.steps(0.005));
+    f.expectMasked([&](auto const& x) { return lowerX(0.04).factor(x[0]); });
+}
+
+
 TEST(MaskLayer, aPatchFarFromTheLayerIsUntouched)
 {
     // a patch at AMR cells [100, 149] (x in [10, 15]): the layer [0, 1) does not reach it
@@ -227,6 +240,9 @@ TEST(MaskLayer, readFromTheDict)
     EXPECT_EQ(1.0, m.thickness);
     EXPECT_EQ(0.02, m.strength);
     EXPECT_EQ(B0, m.B0);
+    EXPECT_EQ(1.0, masks.steps(0.3)); // no time_step: F once per call
+    algo["mask_layers"]["time_step"] = 0.01;
+    EXPECT_DOUBLE_EQ(0.5, MaskLayers::FROM(algo).steps(0.005));
 
     l["strength"] = 0.0;
     EXPECT_THROW(MaskLayers::FROM(algo), std::runtime_error);

@@ -404,6 +404,14 @@ void SolverPPC<HybridModel, AMR_Types>::reflux(IPhysicalModel_t& model, level_t&
 
     Faraday_t{level, hybridModel}(Bold_, Eavg, B, dt);
 
+    // the reflux redoes B from Bold over the whole level: the mask of this step is redone too
+    if (!maskLayers_.empty())
+    {
+        auto& rm = *hybridModel.resourcesManager;
+        for (auto& patch : rm.enumerate(level, B))
+            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), B, maskLayers_.steps(dt));
+    }
+
     hybridMessenger.fillMagneticGhosts(B, level, time);
 }
 
@@ -491,7 +499,8 @@ void SolverPPC<HybridModel, AMR_Types>::advanceLevel(hierarchy_t const& hierarch
         PHARE_LOG_SCOPE(1, "SolverPPC::advanceLevel.mask_ions");
         auto& rm = *model.resourcesManager;
         for (auto& patch : rm.enumerate(level, model.state.ions))
-            maskLayers_.maskIons(amr::layoutFromPatch<GridLayout>(*patch), model.state.ions);
+            maskLayers_.maskIons(amr::layoutFromPatch<GridLayout>(*patch), model.state.ions,
+                                 maskLayers_.steps(newTime - currentTime));
     }
 
     moveIons_(level, model, fromCoarser, currentTime, newTime, core::UpdaterMode::all);
@@ -607,7 +616,8 @@ void SolverPPC<HybridModel, AMR_Types>::corrector_(level_t& level, HybridModel& 
         PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.mask_layers");
         auto& rm = *model.resourcesManager;
         for (auto& patch : rm.enumerate(level, electromag.B))
-            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), electromag.B);
+            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), electromag.B,
+                        maskLayers_.steps(newTime - currentTime));
     }
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.faraday::schedules");
