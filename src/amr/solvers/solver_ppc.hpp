@@ -102,7 +102,7 @@ private:
 
     core::OhmInfo ohm_info;
     //! mask layers of the hybrid inflow faces (none: B is never masked)
-    core::MaskLayers maskLayers_;
+    core::MaskLayers<dimension> maskLayers_;
     IonUpdater_t ionUpdater_;
 
 
@@ -116,7 +116,7 @@ public:
     explicit SolverPPC(PHARE::initializer::PHAREDict const& dict)
         : ISolver<AMR_Types>{"PPC"}
         , ohm_info{core::OhmInfo::FROM(dict["ohm"])}
-        , maskLayers_{core::MaskLayers::FROM(dict)}
+        , maskLayers_{core::MaskLayers<dimension>::FROM(dict)}
         , ionUpdater_{dict["ion_updater"]}
 
     {
@@ -409,7 +409,7 @@ void SolverPPC<HybridModel, AMR_Types>::reflux(IPhysicalModel_t& model, level_t&
     {
         auto& rm = *hybridModel.resourcesManager;
         for (auto& patch : rm.enumerate(level, B))
-            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), B, maskLayers_.steps(dt));
+            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), B, maskLayers_.steps(dt), time);
     }
 
     hybridMessenger.fillMagneticGhosts(B, level, time);
@@ -500,7 +500,7 @@ void SolverPPC<HybridModel, AMR_Types>::advanceLevel(hierarchy_t const& hierarch
         auto& rm = *model.resourcesManager;
         for (auto& patch : rm.enumerate(level, model.state.ions))
             maskLayers_.maskIons(amr::layoutFromPatch<GridLayout>(*patch), model.state.ions,
-                                 maskLayers_.steps(newTime - currentTime));
+                                 maskLayers_.steps(newTime - currentTime), currentTime);
     }
 
     moveIons_(level, model, fromCoarser, currentTime, newTime, core::UpdaterMode::all);
@@ -617,7 +617,7 @@ void SolverPPC<HybridModel, AMR_Types>::corrector_(level_t& level, HybridModel& 
         auto& rm = *model.resourcesManager;
         for (auto& patch : rm.enumerate(level, electromag.B))
             maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), electromag.B,
-                        maskLayers_.steps(newTime - currentTime));
+                        maskLayers_.steps(newTime - currentTime), newTime);
     }
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.faraday::schedules");
@@ -749,9 +749,9 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     // particle boundary conditions, after every deposit (an outflow face scales a cut node with
     // its level ghost part, refined levels) and before the border sums: only the faces that act
     // at each moment do something
-    std::span<Stage const> const stages
-        = mode == core::UpdaterMode::domain_only ? std::span<Stage const>{afterCopyPush}
-                                                 : std::span<Stage const>{afterRealPush};
+    std::span<Stage const> const stages = mode == core::UpdaterMode::domain_only
+                                              ? std::span<Stage const>{afterCopyPush}
+                                              : std::span<Stage const>{afterRealPush};
     for (auto const stage : stages)
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::particleBC");
