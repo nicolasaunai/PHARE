@@ -892,6 +892,31 @@ class TestMaskLayer(unittest.TestCase):
             layer["winds"],
         )
 
+    def test_a_face_given_as_functions_gives_its_functions_to_the_mask(self):
+        import numpy as np
+
+        resolved = boundary.resolve_boundaries(
+            2,
+            domain_boundaries={
+                "xlower": {
+                    "type": "super-magnetofast-hybrid-inflow",
+                    "velocity": 0.5,
+                    "B": [1.0, lambda x, y: 0.2 + y, 0.0],
+                    "populations": {
+                        "protons": {"density": lambda x, y, t: 1.0 + t, "vth": [0.3] * 3}
+                    },
+                    "mask_layer": {"thickness": 5, "ions": True},
+                },
+                "xupper": {"type": "open"},
+            },
+            model_options=["HybridModel"],
+        )[1]
+        (layer,) = boundary.mask_layers(_sim(resolved))
+        x, y = np.zeros(2), np.array([0.5, 1.0])
+        np.testing.assert_allclose([0.7, 1.2], layer["B0"][1](x, y, 3.0))
+        self.assertEqual(1.0, layer["B0"][0])
+        np.testing.assert_allclose([4.0, 4.0], layer["winds"]["protons"]["density"](x, y, 3.0))
+
     def test_layer_thicker_than_the_domain_rejected(self):
         resolved = self._resolve({"thickness": 50})
         sim = _sim(resolved)

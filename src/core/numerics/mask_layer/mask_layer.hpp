@@ -3,6 +3,7 @@
 
 
 #include "core/data/grid/gridlayoutdefs.hpp"
+#include "core/numerics/boundary_condition/face_profile.hpp"
 #include "core/utilities/point/point.hpp"
 
 #include "initializer/data_provider.hpp"
@@ -33,6 +34,9 @@ namespace PHARE::core
  *          └──────────┼────┼──► x
  *               inner edge  face
  *
+ * B0 (and the wind n0, V0 of the ion mask) are those of the face: numbers, or functions
+ * f(x, y[, z], t) read at the masked point and time (FaceProfile).
+ *
  * d is the distance of a B point to the face, L the thickness (lengths measured from the AMR
  * index 0, like GridLayout::fieldNodeCoordinates, so every level sees the same layer). Li 2022
  * uses strength = r^2 = 0.01 and L = 5 d_i. The wind brings B1 = 0, so the mask leaves the wind
@@ -46,24 +50,26 @@ namespace PHARE::core
  * (F - 1) ∂_t B1_t to div B, at most `strength` times the tangential gradient per step.
  */
 //! the wind of one ion population at a masked face (n0, V0), for the ion mask
+template<std::size_t dim>
 struct MaskWind
 {
     std::string population;
-    double density;
-    std::array<double, 3> velocity;
+    FaceProfile<dim> density;
+    std::array<FaceProfile<dim>, 3> velocity;
 };
 
 
+template<std::size_t dim>
 struct MaskLayer
 {
-    std::size_t direction;    //!< 0, 1, 2: normal of the face
-    bool lower;               //!< the lower face of the direction, else the upper one
-    double face;              //!< position of the face along the direction
-    double thickness;         //!< L, > 0
-    double strength;          //!< 1 - F at the face, in (0, 1]
-    std::array<double, 3> B0; //!< field of the wind (the face's B)
+    std::size_t direction;              //!< 0, 1, 2: normal of the face
+    bool lower;                         //!< the lower face of the direction, else the upper one
+    double face;                        //!< position of the face along the direction
+    double thickness;                   //!< L, > 0
+    double strength;                    //!< 1 - F at the face, in (0, 1]
+    std::array<FaceProfile<dim>, 3> B0; //!< field of the wind (the face's B)
     //! wind populations whose ions are masked too; empty: B only
-    std::vector<MaskWind> winds{};
+    std::vector<MaskWind<dim>> winds{};
 
     //! F at a position along the normal: 1 beyond the inner edge, 1 - strength at and beyond
     //! the face
@@ -82,8 +88,7 @@ struct MaskLayer
     {
         auto const lo = (box.lower[direction] - 1) * dl[direction];
         auto const up = (box.upper[direction] + 2) * dl[direction];
-        return lower ? lo < face + thickness and up >= face
-                     : up > face - thickness and lo <= face;
+        return lower ? lo < face + thickness and up >= face : up > face - thickness and lo <= face;
     }
 
     MaskLayer static FROM(initializer::PHAREDict const& dict)
@@ -100,11 +105,7 @@ struct MaskLayer
         if (!(strength > 0. and strength <= 1.))
             throw std::runtime_error("MaskLayer: strength must be in (0, 1], got "
                                      + std::to_string(strength));
-        auto const xyz = [](auto const& v) {
-            return std::array{v["x"].template to<double>(), v["y"].template to<double>(),
-                              v["z"].template to<double>()};
-        };
-        std::vector<MaskWind> winds;
+        std::vector<MaskWind<dim>> winds;
         if (dict.contains("winds"))
         {
             auto const& all = dict["winds"];
@@ -113,7 +114,7 @@ struct MaskLayer
             {
                 auto const& w = all[std::to_string(i)];
                 winds.push_back({w["population"].template to<std::string>(),
-                                 w["density"].template to<double>(), xyz(w["velocity"])});
+                                 faceProfile<dim>(w["density"]), faceProfiles<dim>(w, "velocity")});
             }
         }
         return {static_cast<std::size_t>(direction),
@@ -121,15 +122,16 @@ struct MaskLayer
                 dict["face"].template to<double>(),
                 thickness,
                 strength,
-                xyz(dict["B0"]),
+                faceProfiles<dim>(dict, "B0"),
                 std::move(winds)};
     }
 };
 
 
+template<std::size_t dim>
 struct MaskLayers
 {
-    std::vector<MaskLayer> layers{};
+    std::vector<MaskLayer<dim>> layers{};
     double timeStep = 0.; //!< dt0, the level-0 step; 0: F is applied once per call
 
     //! the exponent of F for a step of @p dt: dt / dt0 (1 without dt0)
@@ -153,7 +155,7 @@ struct MaskLayers
         auto const& all = algo["mask_layers"];
         auto const nbr  = all["count"].template to<std::size_t>();
         for (std::size_t i = 0; i < nbr; ++i)
-            out.layers.push_back(MaskLayer::FROM(all[std::to_string(i)]));
+            out.layers.push_back(MaskLayer<dim>::FROM(all[std::to_string(i)]));
         if (all.contains("time_step"))
             out.timeStep = all["time_step"].template to<double>();
         return out;
@@ -161,10 +163,13 @@ struct MaskLayers
 
     /** @brief masks the tangential B1 of @p B on the domain nodes of @p layout's patch (ghosts are
      *  refilled by the caller). Layers of two faces multiply at a corner. A patch far from every
-     *  layer is left untouched. @p steps: the exponent of F (see steps()). */
+     *  layer is left untouched. @p steps: the exponent of F (see steps()); @p time: the time
+     *  B0 is read at. */
     template<typename GridLayout, typename VecField>
-    void operator()(GridLayout const& layout, VecField& B, double const steps = 1.) const
+    void operator()(GridLayout const& layout, VecField& B, double const steps = 1.,
+                    double const time = 0.) const
     {
+        static_assert(GridLayout::dimension == dim);
         constexpr auto dimension = GridLayout::dimension;
         auto const box           = layout.AMRBox();
         auto const dl            = layout.meshSize();
@@ -185,13 +190,40 @@ struct MaskLayers
                 if (ic == d)
                     continue; // the normal component is never masked
                 auto& Bc       = B(c);
-                auto const b0c = layer.B0[ic];
-                layout.evalOnBox(Bc, [&](auto const&... ijk) {
-                    auto const x = layout.fieldNodeCoordinates(
+                auto const& b0 = layer.B0[ic];
+                auto const xOf = [&](auto const&... ijk) {
+                    return layout.fieldNodeCoordinates(
                         Bc, layout.localToAMR(Point{ijk...}.as_signed()));
-                    auto const F = std::pow(layer.factor(x[d]), steps);
-                    if (F < 1.)
-                        Bc(ijk...) = b0c + F * (Bc(ijk...) - b0c);
+                };
+                if (b0.isUniform())
+                {
+                    auto const b0c = b0.uniformValue();
+                    layout.evalOnBox(Bc, [&](auto const&... ijk) {
+                        auto const F = std::pow(layer.factor(xOf(ijk...)[d]), steps);
+                        if (F < 1.)
+                            Bc(ijk...) = b0c + F * (Bc(ijk...) - b0c);
+                    });
+                    continue;
+                }
+                // B0 a function: read it once at the masked nodes, then mask them in the same order
+                typename FaceProfile<dim>::points_type points;
+                layout.evalOnBox(Bc, [&](auto const&... ijk) {
+                    auto const x = xOf(ijk...);
+                    if (layer.factor(x[d]) < 1.)
+                        for (std::size_t k = 0; k < dim; ++k)
+                            points[k].push_back(x[k]);
+                });
+                if (points[0].empty())
+                    continue;
+                auto const b0Values = b0.at(points, time);
+                std::size_t node    = 0;
+                layout.evalOnBox(Bc, [&](auto const&... ijk) {
+                    auto const f = layer.factor(xOf(ijk...)[d]);
+                    if (!(f < 1.))
+                        return;
+                    auto const F   = std::pow(f, steps);
+                    auto const b0c = b0Values[node++];
+                    Bc(ijk...)     = b0c + F * (Bc(ijk...) - b0c);
                 });
             }
         }
@@ -207,10 +239,12 @@ struct MaskLayers
      *  interpolation of the primal moments), n0, V0 the wind of the face: the bulk departure
      *  from the wind is damped by F, the thermal spread is kept. Called before the final push of
      *  a step, which then deposits moments that agree with the masked particles. @p steps: the
-     *  exponent of F (see steps()). */
+     *  exponent of F (see steps()); @p time: the time n0 and V0 are read at. */
     template<typename GridLayout, typename Ions>
-    void maskIons(GridLayout const& layout, Ions& ions, double const steps = 1.) const
+    void maskIons(GridLayout const& layout, Ions& ions, double const steps = 1.,
+                  double const time = 0.) const
     {
+        static_assert(GridLayout::dimension == dim);
         constexpr auto dimension = GridLayout::dimension;
         auto const box           = layout.AMRBox();
         auto const dl            = layout.meshSize();
@@ -247,7 +281,7 @@ struct MaskLayers
 
             for (auto& pop : ions)
             {
-                MaskWind const* wind = nullptr;
+                MaskWind<dim> const* wind = nullptr;
                 for (auto const& w : layer.winds)
                     if (w.population == pop.name())
                         wind = &w;
@@ -259,12 +293,30 @@ struct MaskLayers
                 auto const& Fy = pop.flux()(Component::Y);
                 auto const& Fz = pop.flux()(Component::Z);
 
+                auto const xOf = [&](auto const& particle, std::size_t const k) {
+                    return (particle.iCell[k] + particle.delta[k]) * dl[k];
+                };
+                // the wind at the masked particles, read once, in the order they are visited
+                typename FaceProfile<dim>::points_type points;
+                for (auto const& particle : pop.domainParticles())
+                    if (layer.factor(xOf(particle, d)) < 1.)
+                        for (std::size_t k = 0; k < dim; ++k)
+                            points[k].push_back(xOf(particle, k));
+                if (points[0].empty())
+                    continue;
+                auto const n0 = wind->density.at(points, time);
+                std::array<std::vector<double>, 3> V0;
+                for (std::size_t c = 0; c < 3; ++c)
+                    V0[c] = wind->velocity[c].at(points, time);
+
+                std::size_t iMasked = 0;
                 for (auto& particle : pop.domainParticles())
                 {
-                    double const x = (particle.iCell[d] + particle.delta[d]) * dl[d];
-                    double const F = std::pow(layer.factor(x), steps);
-                    if (!(F < 1.))
+                    double const f = layer.factor(xOf(particle, d));
+                    if (!(f < 1.))
                         continue;
+                    auto const i    = iMasked++;
+                    double const F  = std::pow(f, steps);
                     double const np = atParticle(n, particle);
                     if (!(np > 0.))
                         continue;
@@ -272,8 +324,8 @@ struct MaskLayers
                                                   atParticle(Fy, particle) / np,
                                                   atParticle(Fz, particle) / np};
                     for (std::size_t c = 0; c < 3; ++c)
-                        particle.v[c] -= (1. - F) * (V[c] - wind->velocity[c]);
-                    particle.weight *= (wind->density + F * (np - wind->density)) / np;
+                        particle.v[c] -= (1. - F) * (V[c] - V0[c][i]);
+                    particle.weight *= (n0[i] + F * (np - n0[i])) / np;
                 }
             }
         }

@@ -1,5 +1,5 @@
+from ..boundary import _add_face_quantity, _add_face_vector, damping_layers, mask_layers
 from .dict_populator import DictPopulator
-from ..boundary import damping_layers, mask_layers
 
 
 def populateDict(sim):
@@ -54,15 +54,14 @@ def _populate_mask_layers(dp, sim):
         dp.add_bool(f"{path}/{i}/lower", layer["lower"])
         for key in ("face", "thickness", "strength"):
             dp.add_double(f"{path}/{i}/{key}", layer[key])
-        for axis, b in zip("xyz", layer["B0"], strict=True):
-            dp.add_double(f"{path}/{i}/B0/{axis}", b)
+        # B0 and the wind: numbers, or functions read at the masked point and time
+        _add_face_vector(dp, f"{path}/{i}", "B0", layer["B0"], sim.ndim)
         winds = layer.get("winds", {})
         dp.add_size_t(f"{path}/{i}/winds/count", len(winds))
         for j, (name, wind) in enumerate(winds.items()):
             dp.add_string(f"{path}/{i}/winds/{j}/population", name)
-            dp.add_double(f"{path}/{i}/winds/{j}/density", wind["density"])
-            for axis, v in zip("xyz", wind["velocity"], strict=True):
-                dp.add_double(f"{path}/{i}/winds/{j}/velocity/{axis}", v)
+            _add_face_quantity(dp, f"{path}/{i}/winds/{j}/density", wind["density"], sim.ndim)
+            _add_face_vector(dp, f"{path}/{i}/winds/{j}", "velocity", wind["velocity"], sim.ndim)
 
 
 def _populate_populations(dp, sim):

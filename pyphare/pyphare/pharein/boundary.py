@@ -864,16 +864,6 @@ def mask_layers(sim):
     layers = []
     for location, bc, layer in _layers(sim.domain_boundaries, "mask_layer"):
         _check_layer_fits(location, "mask layer", layer["thickness"], sim.cells)
-        wind_values = [*bc.B] + [
-            v
-            for pop in bc.populations.values()
-            for v in (pop["density"], *pop["velocity"])
-        ]
-        if any(callable(v) for v in wind_values):
-            raise ValueError(
-                f"mask_layer at '{location}': the face B or wind is given as a function, "
-                f"the mask takes numbers only for now"
-            )
         winds = {
             name: {"density": pop["density"], "velocity": tuple(pop["velocity"])}
             for name, pop in bc.populations.items()
