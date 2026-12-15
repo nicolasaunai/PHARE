@@ -3,6 +3,7 @@
 
 #include "amr/data/field/field_data_traits.hpp"
 #include "amr/data/tensorfield/tensor_field_data_traits.hpp"
+#include "amr/resources_manager/amr_utils.hpp"
 #include "amr/utilities/boundary/physical_boundary_boxes.hpp"
 
 #include "core/boundary/boundary_defs.hpp"
@@ -102,7 +103,10 @@ public:
     void setPhysicalBoundaryConditions(SAMRAI::hier::Patch& patch, double const fill_time,
                                        SAMRAI::hier::IntVector const& ghost_width_to_fill) override
     {
-        gridlayout_type const& gridLayout = ScalarOrTensorFieldDataT::getLayout(patch, data_id_);
+        // from the patch, not the layout kept in the data: after a restart that one has dx = 1 and
+        // origin 0 (the data is made before the patch has its geometry), and a face given as a
+        // function of the position would be read at the wrong places
+        auto const gridLayout = layoutFromPatch<gridlayout_type>(patch);
 
         assert(ghost_width_to_fill <= SAMRAI::hier::IntVector(
                    static_cast<SAMRAI::tbox::Dimension>(static_cast<int>(dimension)),
