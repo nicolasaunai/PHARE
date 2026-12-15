@@ -249,15 +249,15 @@ private:
         // loop never looks at the position.
         // D = eta G is a friction: there is none without resistivity
         Constexprifier{isResistive, isHyperResistive, hasLayers(), isResistive and G != nullptr}(
-            [&]<bool withResistivity, bool withHyperResistivity, bool withLayers, bool withDrift>() {
+            [&]<bool withResistivity, bool withHyperResistivity, bool withLayers,
+                bool withDrift>() {
                 solve_<withResistivity, withHyperResistivity, withLayers, withDrift>(
                     n, Ve, pressureTerm, B, J, G, Enew);
             });
     }
 
     template<bool withResistivity, bool withHyperResistivity, bool withLayers, bool withDrift,
-             typename VecField,
-             typename Field>
+             typename VecField, typename Field>
     void solve_(Field const& n, VecField const& Ve, VecField const& pressureTerm, VecField const& B,
                 VecField const& J, VecField const* G, VecField& Enew) const
     {
@@ -293,9 +293,7 @@ private:
 
 
     template<auto Tag, bool withResistivity, bool withHyperResistivity, bool withLayers,
-             bool withDrift,
-             typename OhmPack,
-             typename PressureTerm, typename... IDXs>
+             bool withDrift, typename OhmPack, typename PressureTerm, typename... IDXs>
     void E_Eq_(OhmPack&& pack, PressureTerm const& pressureTerm, IDXs const&... ijk) const
     {
         auto const& [E, n, Ve, B, J, G] = pack;
@@ -415,8 +413,7 @@ private:
 
     // D = eta G, G (moment nodes) projected on the E point
     template<auto component, typename VecField>
-    auto drift_(VecField const& G, double const etaX,
-                MeshIndex<VecField::dimension> index) const
+    auto drift_(VecField const& G, double const etaX, MeshIndex<VecField::dimension> index) const
     {
         auto const& Gc = G(component);
 
