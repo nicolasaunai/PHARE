@@ -55,7 +55,9 @@ TEST(BoxMinus, givesTheCellsOutsideTheHoleOnce)
         EXPECT_FALSE(part * hole); // no cell of the hole
         for (auto const& other : parts)
             if (&other != &part)
+            {
                 EXPECT_FALSE(part * other); // no cell twice
+            }
     }
     EXPECT_EQ(box.size() - hole.size(), cells);
 }
