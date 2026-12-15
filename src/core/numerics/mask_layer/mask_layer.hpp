@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -36,6 +37,9 @@ namespace PHARE::core
  * index 0, like GridLayout::fieldNodeCoordinates, so every level sees the same layer). Li 2022
  * uses strength = r^2 = 0.01 and L = 5 d_i. The wind brings B1 = 0, so the mask leaves the wind
  * alone and eats the waves that go back toward the face.
+ *
+ * Time: `strength` is per level-0 step. A level advancing by dt applies F^(dt / dt0), so every
+ * level is masked at the same rate per unit time (a level-1 step is half a level-0 step).
  *
  * div B: the normal component is not masked. In 1D (or for waves at normal incidence) nothing
  * tangential varies along the face, so div B is unchanged. Otherwise the mask adds
@@ -126,6 +130,10 @@ struct MaskLayer
 struct MaskLayers
 {
     std::vector<MaskLayer> layers{};
+    double timeStep = 0.; //!< dt0, the level-0 step; 0: F is applied once per call
+
+    //! the exponent of F for a step of @p dt: dt / dt0 (1 without dt0)
+    double steps(double const dt) const { return timeStep > 0. ? dt / timeStep : 1.; }
 
     bool empty() const { return layers.empty(); }
 
@@ -146,14 +154,16 @@ struct MaskLayers
         auto const nbr  = all["count"].template to<std::size_t>();
         for (std::size_t i = 0; i < nbr; ++i)
             out.layers.push_back(MaskLayer::FROM(all[std::to_string(i)]));
+        if (all.contains("time_step"))
+            out.timeStep = all["time_step"].template to<double>();
         return out;
     }
 
     /** @brief masks the tangential B1 of @p B on the domain nodes of @p layout's patch (ghosts are
      *  refilled by the caller). Layers of two faces multiply at a corner. A patch far from every
-     *  layer is left untouched. */
+     *  layer is left untouched. @p steps: the exponent of F (see steps()). */
     template<typename GridLayout, typename VecField>
-    void operator()(GridLayout const& layout, VecField& B) const
+    void operator()(GridLayout const& layout, VecField& B, double const steps = 1.) const
     {
         constexpr auto dimension = GridLayout::dimension;
         auto const box           = layout.AMRBox();
@@ -179,7 +189,7 @@ struct MaskLayers
                 layout.evalOnBox(Bc, [&](auto const&... ijk) {
                     auto const x = layout.fieldNodeCoordinates(
                         Bc, layout.localToAMR(Point{ijk...}.as_signed()));
-                    auto const F = layer.factor(x[d]);
+                    auto const F = std::pow(layer.factor(x[d]), steps);
                     if (F < 1.)
                         Bc(ijk...) = b0c + F * (Bc(ijk...) - b0c);
                 });
@@ -196,9 +206,10 @@ struct MaskLayers
      *  with n = particle density and V = flux / n of its population at the particle (linear
      *  interpolation of the primal moments), n0, V0 the wind of the face: the bulk departure
      *  from the wind is damped by F, the thermal spread is kept. Called before the final push of
-     *  a step, which then deposits moments that agree with the masked particles. */
+     *  a step, which then deposits moments that agree with the masked particles. @p steps: the
+     *  exponent of F (see steps()). */
     template<typename GridLayout, typename Ions>
-    void maskIons(GridLayout const& layout, Ions& ions) const
+    void maskIons(GridLayout const& layout, Ions& ions, double const steps = 1.) const
     {
         constexpr auto dimension = GridLayout::dimension;
         auto const box           = layout.AMRBox();
@@ -251,7 +262,7 @@ struct MaskLayers
                 for (auto& particle : pop.domainParticles())
                 {
                     double const x = (particle.iCell[d] + particle.delta[d]) * dl[d];
-                    double const F = layer.factor(x);
+                    double const F = std::pow(layer.factor(x), steps);
                     if (!(F < 1.))
                         continue;
                     double const np = atParticle(n, particle);
