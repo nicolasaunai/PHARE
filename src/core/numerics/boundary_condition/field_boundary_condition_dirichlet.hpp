@@ -4,11 +4,15 @@
 #include "core/boundary/boundary_defs.hpp"
 #include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/utilities/box/box_spans.hpp"
+#include "core/utilities/point/point.hpp"
+#include "core/numerics/boundary_condition/face_profile.hpp"
 #include "core/numerics/boundary_condition/field_boundary_condition.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
+#include <vector>
 
 namespace PHARE::core
 {
@@ -18,8 +22,9 @@ enum class DirichletExtrapolation : std::uint8_t { Constant = 0, Linear = 1 };
  * @brief Dirichlet boundary condition for scalar and vector fields.
  *
  * Impose a value on the boundary by extrapolating the (tensor) field in the ghost cells, either
- * linearly through the boundary value or as a constant equal to it. The imposed value is a
- * constant, per component for a tensor field.
+ * linearly through the boundary value or as a constant equal to it. The imposed value is, per
+ * component for a tensor field, a number or values that depend on the position and the time
+ * (FaceProfile, evaluated at the ghost nodes at the time the condition is applied at).
  *
  * @tparam ScalarOrTensorFieldT Type of the field or tensor field.
  * @tparam GridLayoutT Grid layout configuration.
@@ -39,17 +44,38 @@ public:
     static constexpr std::size_t N         = Super::N;
     static constexpr bool is_scalar        = Super::is_scalar;
 
+    using profile_type = FaceProfile<dimension>;
+
     FieldBoundaryConditionDirichlet() = default;
 
     FieldBoundaryConditionDirichlet(value_type value, DirichletExtrapolation extrapolation)
         requires(is_scalar)
-        : value_{value}
+        : value_{profile_type{value}}
         , extrapolation_{extrapolation} {};
 
     FieldBoundaryConditionDirichlet(std::array<value_type, N> const& value,
                                     DirichletExtrapolation extrapolation)
+        : FieldBoundaryConditionDirichlet{uniformProfiles<dimension>(value), extrapolation}
+    {
+    }
+
+    FieldBoundaryConditionDirichlet(profile_type const& value, DirichletExtrapolation extrapolation)
+        requires(is_scalar)
+        : FieldBoundaryConditionDirichlet{std::array<profile_type, N>{value}, extrapolation}
+    {
+    }
+
+    FieldBoundaryConditionDirichlet(std::array<profile_type, N> const& value,
+                                    DirichletExtrapolation extrapolation)
         : value_{value}
-        , extrapolation_{extrapolation} {};
+        , extrapolation_{extrapolation}
+    {
+        // a value that varies is evaluated at the ghost nodes; the linear extrapolation needs it
+        // on the boundary itself
+        if (extrapolation_ == DirichletExtrapolation::Linear and !areUniform(value_))
+            throw std::runtime_error("Dirichlet boundary condition: a value that depends on the "
+                                     "position or the time takes the constant extrapolation.");
+    }
 
     FieldBoundaryConditionDirichlet(FieldBoundaryConditionDirichlet const&)            = default;
     FieldBoundaryConditionDirichlet& operator=(FieldBoundaryConditionDirichlet const&) = default;
@@ -63,7 +89,7 @@ public:
 
     void apply(ScalarOrTensorFieldT& scalarOrTensorField, BoundaryLocation const boundaryLocation,
                Box<std::uint32_t, dimension> const& localGhostBox, GridLayoutT const& gridLayout,
-               [[maybe_unused]] double const time) override
+               double const time) override
     {
         Direction const direction = getDirection(boundaryLocation);
         Side const side           = getSide(boundaryLocation);
@@ -86,12 +112,36 @@ public:
                                    : 2.0 * v - field(mirrorIndex);
             };
 
-            for_each_point(fieldBox, [&](auto const& index) { extrapolate(index, value_[i]); });
+            auto const& imposedProfile = value_[i];
+            if (imposedProfile.isUniform())
+            {
+                value_type const value = imposedProfile.uniformValue();
+                for_each_point(fieldBox, [&](auto const& index) { extrapolate(index, value); });
+            }
+            else
+            {
+                // one value per node, read back in the order nodesOf_ listed the nodes
+                auto const values = imposedProfile.at(nodesOf_(field, fieldBox, gridLayout), time);
+                std::size_t node  = 0;
+                for_each_point(fieldBox,
+                               [&](auto const& index) { extrapolate(index, values[node++]); });
+            }
         });
     }
 
 private:
-    std::array<value_type, N> value_{0};
+    //! where the nodes of @p field in @p localFieldBox are, in the order for_each_point visits
+    //! them
+    static typename profile_type::points_type
+    nodesOf_(field_type const& field, Box<std::uint32_t, dimension> const& localFieldBox,
+             GridLayoutT const& gridLayout)
+    {
+        return pointsOf(localFieldBox, [&](auto const& localIndex) {
+            return gridLayout.fieldNodeCoordinates(field, gridLayout.localToAMR(Point{localIndex}));
+        });
+    }
+
+    std::array<profile_type, N> value_{};
     DirichletExtrapolation extrapolation_{DirichletExtrapolation::Linear};
 
 }; // class FieldBoundaryConditionDirichlet

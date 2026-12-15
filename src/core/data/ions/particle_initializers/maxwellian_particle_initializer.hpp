@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
+#include <vector>
 
 #include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
@@ -46,6 +47,33 @@ void maxwellianVelocity(std::array<double, 3> const& V, std::array<double, 3> co
 
 
 /**
+ * @brief Draw @p nbrParticlesPerCell particles in the cell @p iCell, from a Maxwellian (density
+ * @p n, bulk velocity @p V, thermal velocity @p Vth), with the random generator of @p cellKey,
+ * and add them to @p particles.
+ */
+template<typename ParticleArray, std::size_t dim>
+void loadMaxwellianInCell(ParticleArray& particles, std::array<int, dim> const& iCell,
+                          double const n, std::array<double, 3> const& V,
+                          std::array<double, 3> const& Vth, std::uint32_t const nbrParticlesPerCell,
+                          std::uint64_t const cellKey)
+{
+    using Particle = typename ParticleArray::value_type;
+
+    double const weight = n / nbrParticlesPerCell;
+    SplitMix64 randGen{cellKey};
+    ParticleDeltaDistribution<double> deltaDistrib;
+    std::array<double, 3> velocity;
+
+    for (std::uint32_t ipart = 0; ipart < nbrParticlesPerCell; ++ipart)
+    {
+        maxwellianVelocity(V, Vth, randGen, velocity);
+        auto const delta = for_N_make_array<dim>([&](auto) { return deltaDistrib(randGen); });
+        particles.emplace_back(Particle{weight, iCell, delta, velocity});
+    }
+}
+
+
+/**
  * @brief Draw @p nbrParticlesPerCell particles in each cell of @p box, from one uniform
  * Maxwellian (density @p n, bulk velocity @p V, thermal velocity @p Vth), and add them to
  * @p particles.
@@ -65,26 +93,51 @@ void loadMaxwellianInBox(ParticleArray& particles, Box<int, dim> const& box, dou
                          std::uint32_t const nbrParticlesPerCell, std::uint64_t const seed,
                          std::uint64_t const populationKey, int const level)
 {
-    using Particle = typename ParticleArray::value_type;
-
-    double const weight = n / nbrParticlesPerCell;
     particles.reserve(particles.size() + box.size() * nbrParticlesPerCell);
 
     for_each_point(box, [&](auto const& point) {
-        std::array<int, dim> iCell;
-        for (std::size_t i = 0; i < dim; ++i)
-            iCell[i] = point[i];
+        auto const iCell = for_N_make_array<dim>([&](auto i) { return point[i]; });
+        loadMaxwellianInCell(particles, iCell, n, V, Vth, nbrParticlesPerCell,
+                             cell_key(seed, populationKey, level, iCell));
+    });
+}
 
-        SplitMix64 randGen{cell_key(seed, populationKey, level, iCell)};
-        ParticleDeltaDistribution<double> deltaDistrib;
-        std::array<double, 3> velocity;
 
-        for (std::uint32_t ipart = 0; ipart < nbrParticlesPerCell; ++ipart)
-        {
-            maxwellianVelocity(V, Vth, randGen, velocity);
-            auto const delta = for_N_make_array<dim>([&](auto) { return deltaDistrib(randGen); });
-            particles.emplace_back(Particle{weight, iCell, delta, velocity});
-        }
+/** @brief The Maxwellian of each cell of a box: one value per cell, in the order for_each_point
+ *  visits the box. */
+struct MaxwellianPerCell
+{
+    std::vector<double> n;
+    std::array<std::vector<double>, 3> V;
+    std::array<std::vector<double>, 3> Vth;
+};
+
+/**
+ * @brief Like the loadMaxwellianInBox of one uniform Maxwellian, with the Maxwellian of each cell
+ * given by @p maxwellians. A cell gets the same random numbers in both: with the same values in
+ * every cell, the particles are the same, bit for bit. A cell with no density draws nothing.
+ */
+template<typename ParticleArray, std::size_t dim>
+void loadMaxwellianInBox(ParticleArray& particles, Box<int, dim> const& box,
+                         MaxwellianPerCell const& maxwellians,
+                         std::uint32_t const nbrParticlesPerCell, std::uint64_t const seed,
+                         std::uint64_t const populationKey, int const level)
+{
+    auto const& [n, V, Vth] = maxwellians;
+    auto const vectorOfCell = [](auto const& components, std::size_t const flatCellIdx) {
+        return std::array<double, 3>{components[0][flatCellIdx], components[1][flatCellIdx],
+                                     components[2][flatCellIdx]};
+    };
+    particles.reserve(particles.size() + box.size() * nbrParticlesPerCell);
+
+    std::size_t flatCellIdx = 0; // the place of the cell in the order for_each_point visits
+    for_each_point(box, [&](auto const& point) {
+        auto const iCell = for_N_make_array<dim>([&](auto i) { return point[i]; });
+        if (n[flatCellIdx] > 0.)
+            loadMaxwellianInCell(particles, iCell, n[flatCellIdx], vectorOfCell(V, flatCellIdx),
+                                 vectorOfCell(Vth, flatCellIdx), nbrParticlesPerCell,
+                                 cell_key(seed, populationKey, level, iCell));
+        ++flatCellIdx;
     });
 }
 

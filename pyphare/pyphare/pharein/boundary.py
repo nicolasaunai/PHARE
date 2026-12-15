@@ -17,6 +17,7 @@ pipeline; it returns the per-direction periodicity flags, stored as Simulation.p
 a dict[location] -> Boundary stored as Simulation.domain_boundaries.
 """
 
+import inspect
 import math
 import numbers
 from abc import ABC
@@ -169,8 +170,56 @@ class ReflectiveBoundary(Boundary):
 _BOUNDARY_NORMAL_INDEX = {"x": 0, "y": 1, "z": 2}
 
 
-def _normalize_inflow_scalar(location, key, val, positive=False):
-    """A prescribable inflow scalar: a finite float."""
+def _nbr_arguments_to_give(location, key, fn):
+    """The number of arguments a call must give to the function of a face quantity: its
+    positional parameters without a default. A parameter with a default keeps it (it is not
+    taken for a coordinate or the time), and *args is refused: it cannot say whether the
+    function takes the time."""
+    parameters = inspect.signature(fn).parameters.values()
+    if any(p.kind is p.VAR_POSITIONAL for p in parameters):
+        raise ValueError(
+            f"'{key}' at inflow boundary '{location}' is a function of *args: name its "
+            f"arguments, the coordinates optionally followed by the time"
+        )
+    return sum(
+        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty
+        for p in parameters
+    )
+
+
+def _as_function_of_space_and_time(location, key, fn, ndim):
+    """A face quantity given as a function, as the function of the coordinates and the time
+    that C++ calls with arrays of coordinates and one time.
+
+    The user function takes the coordinates, f(x[, y[, z]]), or the coordinates and the time,
+    f(x[, y[, z]], t). The returned function gives one float per point: a user function that
+    returns a number gives that number at every point."""
+    import numpy as np
+
+    nbr_arguments = _nbr_arguments_to_give(location, key, fn)
+    if nbr_arguments not in (ndim, ndim + 1):
+        raise ValueError(
+            f"'{key}' at inflow boundary '{location}' is a function of {nbr_arguments} "
+            f"argument(s); it must take the {ndim} coordinate(s), optionally followed by the time"
+        )
+
+    def values_at(*coordinates_and_time):
+        # a function of the coordinates only is not given the time, the last argument
+        values = fn(*coordinates_and_time[:nbr_arguments])
+        points_shape = np.shape(coordinates_and_time[0])
+        return np.broadcast_to(np.asarray(values, dtype=np.float64), points_shape).copy()
+
+    return values_at
+
+
+def _normalize_inflow_scalar(
+    location, key, val, ndim=None, positive=False, may_be_a_function=False
+):
+    """A prescribable inflow scalar: a finite float. With may_be_a_function (hybrid faces), also
+    a function of the coordinates, optionally followed by the time: it is returned as a function
+    of the coordinates and the time, and its values are checked when they are used (C++)."""
+    if may_be_a_function and callable(val):
+        return _as_function_of_space_and_time(location, key, val, ndim)
     if (
         not isinstance(val, numbers.Real)
         or not math.isfinite(val)
@@ -183,14 +232,15 @@ def _normalize_inflow_scalar(location, key, val, positive=False):
     return float(val)
 
 
-def _normalize_inflow_vector(location, key, vec):
-    """A prescribable inflow 3-vector of finite floats."""
+def _normalize_inflow_vector(location, key, vec, ndim=None, may_be_a_function=False):
+    """A prescribable inflow 3-vector of finite floats; with may_be_a_function, each component
+    is a float or a function (see _normalize_inflow_scalar)."""
     try:
         comps = list(vec)
     except TypeError:
         raise TypeError(
-            f"'{key}' at inflow boundary '{location}' must be a 3-vector of floats, "
-            f"got {vec!r}"
+            f"'{key}' at inflow boundary '{location}' must be a 3-vector of floats"
+            f"{' or functions' if may_be_a_function else ''}, got {vec!r}"
         )
     if len(comps) != 3:
         raise ValueError(
@@ -198,12 +248,16 @@ def _normalize_inflow_vector(location, key, vec):
             f"got a {len(comps)}-element sequence"
         )
     return tuple(
-        _normalize_inflow_scalar(location, f"{key}[{i}]", c)
+        _normalize_inflow_scalar(
+            location, f"{key}[{i}]", c, ndim, may_be_a_function=may_be_a_function
+        )
         for i, c in enumerate(comps)
     )
 
 
-def _normalize_inflow_velocity(location, velocity, thermal_source=False):
+def _normalize_inflow_velocity(
+    location, velocity, thermal_source=False, ndim=None, may_be_a_function=False
+):
     """Return velocity as a (vx, vy, vz) tuple of floats.
 
     A scalar constant is interpreted as the inward-normal speed: it is stored with a
@@ -214,6 +268,10 @@ def _normalize_inflow_velocity(location, velocity, thermal_source=False):
     (super-magnetofast-hybrid-inflow), a zero normal component is accepted too: only the
     thermal motion of the particles then carries them in. Only a velocity pointing out of the
     box is refused.
+
+    With may_be_a_function, a component of the vector may be a function (see
+    _normalize_inflow_scalar). The direction of a normal component given as a function is not
+    checked here but by check_function_winds_enter, which knows the face.
     """
     normal_idx = _BOUNDARY_NORMAL_INDEX[location[0]]
     side = location[1:]
@@ -223,7 +281,11 @@ def _normalize_inflow_velocity(location, velocity, thermal_source=False):
         v[normal_idx] = sign * float(velocity)
         v = tuple(v)
     else:
-        v = _normalize_inflow_vector(location, "velocity", velocity)
+        v = _normalize_inflow_vector(
+            location, "velocity", velocity, ndim, may_be_a_function
+        )
+    if callable(v[normal_idx]):
+        return v
     inward = sign * v[normal_idx]
     if thermal_source:
         if inward < 0:
@@ -286,21 +348,28 @@ def warn_if_particles_cross_the_ghost_layer(
     return True
 
 
-def check_ghost_layer_crossing(boundaries, time_step, dl, interp_order):
+def check_ghost_layer_crossing(boundaries, time_step, cells, dl, interp_order):
     """warn_if_particles_cross_the_ghost_layer for every population of every hybrid inflow
-    face. Nothing to check without a fixed time step (adaptive time stepping)."""
+    face.
+    A velocity or a thermal velocity given as a function is taken where it is largest on the
+    face at t = 0. Nothing to check without a fixed time step (adaptive time stepping)."""
+    import numpy as np
+
     if time_step is None:
         return
     for location, bc in boundaries.items():
         if not isinstance(bc, SuperMagnetofastHybridInflowBoundary):
             continue
         normal = _BOUNDARY_NORMAL_INDEX[location[0]]
+        face_centres = _face_cell_centres(location, cells, dl)
         for name, pop in bc.populations.items():
+            normal_speed = _values_at(pop["velocity"][normal], face_centres, time=0.0)
+            normal_vth = _values_at(pop["vth"][normal], face_centres, time=0.0)
             warn_if_particles_cross_the_ghost_layer(
                 location,
                 name,
-                pop["velocity"][normal],
-                pop["vth"][normal],
+                np.max(np.abs(normal_speed)),
+                np.max(normal_vth),
                 time_step,
                 dl[normal],
                 interp_order,
@@ -336,10 +405,37 @@ class SuperMagnetofastInflowBoundary(Boundary):
         _add_inflow_vector(dp, bc_path, "B", self.B)
 
 
-def _normalize_thermal_velocity(location, vth):
-    """Return the thermal velocity as a (vthx, vthy, vthz) tuple of non-negative floats."""
-    v = _normalize_inflow_vector(location, "vth", vth)
-    if any(c < 0 for c in v):
+def check_function_winds_enter(boundaries, cells, dl):
+    """The direction rule of _normalize_inflow_velocity for the normal velocities given as
+    functions (a number is checked when the face is declared): read at the cell centres of the
+    face at t = 0, they must not point out of the box (0 is a thermal source). Later
+    times are the user's to keep right. Raises ValueError."""
+    import numpy as np
+
+    for location, bc in boundaries.items():
+        if not isinstance(bc, SuperMagnetofastHybridInflowBoundary):
+            continue
+        normal = _BOUNDARY_NORMAL_INDEX[location[0]]
+        inward_sign = 1.0 if location[1:] == "lower" else -1.0
+        face_centres = _face_cell_centres(location, cells, dl)
+        for name, pop in bc.populations.items():
+            normal_velocity = pop["velocity"][normal]
+            if not callable(normal_velocity):
+                continue
+            inward = inward_sign * _values_at(normal_velocity, face_centres, time=0.0)
+            if np.any(inward < 0):
+                raise ValueError(
+                    f"'velocity' of population '{name}' at inflow boundary '{location}': the "
+                    f"wind must not point out of the box, and its {location[0]} component, a "
+                    f"function, does at t = 0 (as low as {inward_sign * np.min(inward):g})"
+                )
+
+
+def _normalize_thermal_velocity(location, vth, ndim):
+    """Return the thermal velocity as a (vthx, vthy, vthz) tuple, each component a non-negative
+    float or a function (see _normalize_inflow_scalar)."""
+    v = _normalize_inflow_vector(location, "vth", vth, ndim, may_be_a_function=True)
+    if any(c < 0 for c in v if not callable(c)):
         raise ValueError(
             f"'vth' at inflow boundary '{location}' must have non-negative components, "
             f"got {vth!r}"
@@ -347,7 +443,7 @@ def _normalize_thermal_velocity(location, vth):
     return v
 
 
-def _normalize_inflow_population(location, name, pop, face_velocity):
+def _normalize_inflow_population(location, name, pop, face_velocity, ndim=None):
     """Return the wind of one population as a dict {density, velocity, vth}.
 
     'density' and 'vth' are required. 'velocity' is the population's own velocity; without it,
@@ -379,12 +475,19 @@ def _normalize_inflow_population(location, name, pop, face_velocity):
     velocity = pop.get("velocity")
     return {
         "density": _normalize_inflow_scalar(
-            location, f"{name}/density", pop["density"], positive=True
+            location,
+            f"{name}/density",
+            pop["density"],
+            ndim,
+            positive=True,
+            may_be_a_function=True,
         ),
         "velocity": face_velocity
         if velocity is None
-        else _normalize_inflow_velocity(location, velocity, thermal_source=True),
-        "vth": _normalize_thermal_velocity(location, pop["vth"]),
+        else _normalize_inflow_velocity(
+            location, velocity, thermal_source=True, ndim=ndim, may_be_a_function=True
+        ),
+        "vth": _normalize_thermal_velocity(location, pop["vth"], ndim),
     }
 
 
@@ -404,6 +507,18 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
     B is imposed, and E = -V_q x B, with V_q = sum q n V / sum q n the charge-weighted velocity
     of the wind populations (computed in C++, where the charges are known): the electron
     velocity of Ohm's law in a uniform wind. With the face velocity, V_q is that velocity.
+
+    The plasma may vary along the face and in time: a 'density', and each component of a
+    'velocity', of a 'vth' and of 'B', is a number or a function of the coordinates, optionally
+    followed by the time: f(x, y) or f(x, y, t) in 2D, called with arrays. The particles of a
+    ghost cell are drawn from the plasma at the centre of that cell at the time of the draw;
+    B and E = -V_q x B are imposed node by node, at the time of each fill. The functions are
+    read beyond the face (x < 0 at 'xlower'): a pattern carried by the wind is f(x - V t, y).
+    They must describe a plasma the face can impose: nothing checks that B and E are those of
+    a solution (a normal B that changes in time must agree with the E along the face).
+    The density of a population may vanish on a part of the face (nothing is drawn there), but
+    the charge density of the wind must stay positive everywhere on the face: E = -V_q x B has
+    no meaning without a plasma, and the run stops.
 
     Super-magnetofast: these are the field conditions of super-magnetofast-inflow (MHD). They
     are right only while the wind is faster than the fast wave. A slower wind piles B up
@@ -431,9 +546,9 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
             self.mask_layer = normalize_mask_layer(location, self.mask_layer)
         if self.velocity is not None:
             self.velocity = _normalize_inflow_velocity(
-                location, self.velocity, thermal_source=True
+                location, self.velocity, thermal_source=True, ndim=ndim, may_be_a_function=True
             )
-        self.B = _normalize_inflow_vector(location, "B", self.B)
+        self.B = _normalize_inflow_vector(location, "B", self.B, ndim, may_be_a_function=True)
 
         if not isinstance(self.populations, dict) or not self.populations:
             raise ValueError(
@@ -457,19 +572,19 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
                 f"needs its own 'velocity'; missing for {missing}"
             )
         self.populations = {
-            name: _normalize_inflow_population(location, name, pop, self.velocity)
+            name: _normalize_inflow_population(location, name, pop, self.velocity, ndim)
             for name, pop in self.populations.items()
         }
 
     def populate_dict(self, dp, bc_path, ndim):
         super().populate_dict(dp, bc_path, ndim)
-        _add_inflow_vector(dp, bc_path, "B", self.B)
+        _add_face_vector(dp, bc_path, "B", self.B, ndim)
         # one velocity per population: C++ computes the velocity of E from them
         for name, pop in self.populations.items():
             pop_path = f"{bc_path}/populations/{name}"
-            dp.add_double(f"{pop_path}/density", pop["density"])
-            _add_inflow_vector(dp, pop_path, "velocity", pop["velocity"])
-            _add_inflow_vector(dp, pop_path, "vth", pop["vth"])
+            _add_face_quantity(dp, f"{pop_path}/density", pop["density"], ndim)
+            _add_face_vector(dp, pop_path, "velocity", pop["velocity"], ndim)
+            _add_face_vector(dp, pop_path, "vth", pop["vth"], ndim)
 
 
 # ------------------------------------------------------------------------------
@@ -586,7 +701,6 @@ def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
     """
     import numpy as np
 
-    domain = sim.simulation_domain()
     for location, bc in sim.domain_boundaries.items():
         if not isinstance(
             bc, (SuperMagnetofastInflowBoundary, SuperMagnetofastHybridInflowBoundary)
@@ -594,29 +708,25 @@ def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
             continue
 
         normal = "xyz".index(location[0])
-        face = 0.0 if location[1:] == "lower" else domain[normal]
-        axes = [
-            (
-                np.array([face])
-                if idir == normal
-                else (np.arange(sim.cells[idir]) + 0.5) * sim.dl[idir]
-            )
-            for idir in range(sim.ndim)
-        ]
-        coords = [c.ravel() for c in np.meshgrid(*axes, indexing="ij")]
+        face_centres = _face_cell_centres(location, sim.cells, sim.dl)
         bn = np.broadcast_to(
-            np.asarray(b_functions[normal](*coords), dtype=float), coords[0].shape
+            np.asarray(b_functions[normal](*face_centres), dtype=float),
+            face_centres[0].shape,
         )
 
-        expected = bc.B[normal]
-        scale = np.linalg.norm(bc.B) or 1.0
+        # b_functions are the initial state, also on a restart: a B given as a function is
+        # read at t = 0 too
+        face_B = [_values_at(component, face_centres, time=0.0) for component in bc.B]
+        expected = face_B[normal]
+        scale = np.max(np.linalg.norm(face_B, axis=0)) or 1.0
         deviation = np.abs(bn - expected)
         if not np.all(deviation <= rtol * scale):
+            worst = np.argmax(deviation)
             raise ValueError(
                 f"the initial {'xyz'[normal]} magnetic field on the inflow boundary "
-                f"'{location}' must equal the boundary value B[{normal}]={expected}, since "
-                f"the normal magnetic field stays at its initial value on an inflow face; "
-                f"max deviation {np.max(deviation)}"
+                f"'{location}' must equal the boundary value B[{normal}]={expected[worst]}, "
+                f"since the normal magnetic field stays at its initial value on an inflow "
+                f"face; max deviation {deviation[worst]}"
             )
 
 
@@ -642,6 +752,47 @@ def _add_inflow_vector(dp, bc_path, key, vec):
     """Serialise a prescribed inflow 3-vector, one double per component."""
     for axis, c in zip("xyz", list(vec), strict=True):
         dp.add_double(f"{bc_path}/{key}/{axis}", c)
+
+
+def _add_face_quantity(dp, path, quantity, ndim):
+    """Serialise a quantity of a hybrid prescribed face: a number as a double, a function as a
+    function of the coordinates and the time (C++: FaceProfile)."""
+    if callable(quantity):
+        dp.add_space_time_function(ndim, path, quantity)
+    else:
+        dp.add_double(path, quantity)
+
+
+def _add_face_vector(dp, bc_path, key, vec, ndim):
+    """_add_face_quantity for each component of a 3-vector."""
+    for axis, component in zip("xyz", list(vec), strict=True):
+        _add_face_quantity(dp, f"{bc_path}/{key}/{axis}", component, ndim)
+
+
+def _face_cell_centres(location, cells, dl):
+    """The coordinates of the cell centres of the face at 'location', one flat array per
+    direction (the normal one holds the position of the face)."""
+    import numpy as np
+
+    normal = _BOUNDARY_NORMAL_INDEX[location[0]]
+    face_position = 0.0 if location[1:] == "lower" else cells[normal] * dl[normal]
+    axes = [
+        np.array([face_position])
+        if idir == normal
+        else (np.arange(cells[idir]) + 0.5) * dl[idir]
+        for idir in range(len(cells))
+    ]
+    return [c.ravel() for c in np.meshgrid(*axes, indexing="ij")]
+
+
+def _values_at(quantity, coordinates, time):
+    """The values of a face quantity (a number or a function of the coordinates and the time) at
+    'coordinates', at 'time'."""
+    import numpy as np
+
+    if callable(quantity):
+        return quantity(*coordinates, time)
+    return np.full(coordinates[0].shape, float(quantity))
 
 
 def _layers(boundaries, key):
@@ -713,6 +864,16 @@ def mask_layers(sim):
     layers = []
     for location, bc, layer in _layers(sim.domain_boundaries, "mask_layer"):
         _check_layer_fits(location, "mask layer", layer["thickness"], sim.cells)
+        wind_values = [*bc.B] + [
+            v
+            for pop in bc.populations.values()
+            for v in (pop["density"], *pop["velocity"])
+        ]
+        if any(callable(v) for v in wind_values):
+            raise ValueError(
+                f"mask_layer at '{location}': the face B or wind is given as a function, "
+                f"the mask takes numbers only for now"
+            )
         winds = {
             name: {"density": pop["density"], "velocity": tuple(pop["velocity"])}
             for name, pop in bc.populations.items()

@@ -795,10 +795,12 @@ def checker(func):
         boundary.check_ghost_layer_crossing(
             kwargs["domain_boundaries"],
             getattr(time_stepper, "time_step", None),
+            cells,
             dl,
             kwargs["interp_order"],
         )
         boundary.check_damping_layers(kwargs["domain_boundaries"], cells)
+        boundary.check_function_winds_enter(kwargs["domain_boundaries"], cells, dl)
 
         kwargs["refined_particle_nbr"] = check_refined_particle_nbr(ndim, **kwargs)
 
