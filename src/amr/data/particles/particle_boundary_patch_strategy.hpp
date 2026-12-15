@@ -4,6 +4,7 @@
 #include "amr/data/field/field_data.hpp"
 #include "amr/data/particles/particles_data.hpp"
 #include "amr/data/tensorfield/tensor_field_data.hpp"
+#include "amr/resources_manager/amr_utils.hpp"
 #include "amr/utilities/boundary/physical_boundary_boxes.hpp"
 
 #include "SAMRAI/hier/IntVector.h"
@@ -99,7 +100,7 @@ public:
 
         forEachPhysicalBoundaryBox<dimension>(
             patch, ghostWidth_, boundaryManager_, [&](boundary_box_type const& boundaryBox) {
-                auto const condition = getCondition_(boundaryBox);
+                auto const condition      = getCondition_(boundaryBox);
                 bool const onRefinedLevel = patch.getPatchLevelNumber() > 0;
                 if (!condition->actsAt(stage)
                     or (onRefinedLevel and !condition->actsOnRefinedLevels()))
@@ -112,8 +113,10 @@ public:
                                particles.levelGhostParticles,
                                *field_data_type::getField(patch, densityId_), flux};
 
+                // from the patch: the layout kept in the data has dx = 1 after a restart (see
+                // FieldRefinePatchStrategy)
                 condition->apply(stage, data, boundaryBox.location, boundaryBox.box,
-                                 field_data_type::getLayout(patch, densityId_), time);
+                                 layoutFromPatch<GridLayoutT>(patch), time);
             });
     }
 

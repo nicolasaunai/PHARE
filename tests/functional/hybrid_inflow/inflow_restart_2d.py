@@ -19,8 +19,11 @@ drawn twice at the restart would give differences of 1e-2, not 1e-15.
 
 --periodic: the same run without any physical face (all periodic), to see what a restart
 gives without the inflow.
+--functions: the face given as functions of y and t (n, Bz, vth), changing fast between T/2
+and T: the restarted run must read them at the same times as run 0 (the time of the run, not
+the time since the restart).
 
-Usage:  mpirun -n 4 python3 inflow_restart_2d.py [--periodic]
+Usage:  mpirun -n 4 python3 inflow_restart_2d.py [--periodic | --functions]
 """
 
 import argparse
@@ -46,7 +49,22 @@ FIELD_TOLERANCE = 1e-12
 PARTICLE_TOLERANCE = 1e-10
 
 
-def simulation(diag_dir, restart_options, periodic):
+LY = 32 * 0.2
+
+
+def face_density(x, y, t):
+    return 1.0 + 0.2 * np.cos(2 * np.pi * y / LY) + 2.0 * t + 0.0 * x
+
+
+def face_bz(x, y, t):
+    return 0.3 * np.sin(2 * np.pi * y / LY) + t + 0.0 * x
+
+
+def face_vth(x, y, t):
+    return VTH * (1.0 + t) + 0.0 * x
+
+
+def simulation(diag_dir, restart_options, periodic, functions=False):
     ph.global_vars.sim = None
     boundaries = {
         "xlower": {
@@ -57,6 +75,11 @@ def simulation(diag_dir, restart_options, periodic):
         },
         "xupper": {"type": "open"},
     }
+    if functions:
+        boundaries["xlower"]["B"] = [1.0, 0.0, face_bz]
+        boundaries["xlower"]["populations"] = {
+            "protons": {"density": face_density, "vth": [face_vth] * 3}
+        }
     sim = ph.Simulation(
         smallest_patch_size=16,
         largest_patch_size=16,
@@ -153,20 +176,28 @@ def compare(dir0, dir1, label):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--periodic", action="store_true")
+    parser.add_argument("--functions", action="store_true")
     args = parser.parse_args()
 
-    out = OUT + ("_periodic" if args.periodic else "")
+    out = OUT + ("_periodic" if args.periodic else "") + ("_functions" if args.functions else "")
     dir0, dir1 = f"{out}/run0", f"{out}/run1"
     restart_dir = f"{out}/restarts"
 
-    sim = simulation(dir0, dict(dir=restart_dir, mode="overwrite", timestamps=[T_RESTART]), args.periodic)
+    sim = simulation(
+        dir0, dict(dir=restart_dir, mode="overwrite", timestamps=[T_RESTART]), args.periodic,
+        args.functions,
+    )
     Simulator(sim).run().reset()
 
-    sim = simulation(dir1, dict(dir=restart_dir, mode="overwrite", restart_time=T_RESTART), args.periodic)
+    sim = simulation(
+        dir1, dict(dir=restart_dir, mode="overwrite", restart_time=T_RESTART), args.periodic,
+        args.functions,
+    )
     Simulator(sim).run().reset()
 
     if cpp.mpi_rank() == 0:
-        compare(dir0, dir1, "periodic, no inflow" if args.periodic else "inflow x-lower")
+        label = "periodic, no inflow" if args.periodic else "inflow x-lower"
+        compare(dir0, dir1, label + (", face as functions of y, t" if args.functions else ""))
 
 
 if __name__ == "__main__":

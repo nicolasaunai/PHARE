@@ -28,6 +28,7 @@ if(HighFive AND testMPI)
   phare_mpi_python3_exec(11 4 hybrid_inflow_long_2d inflow_budget_2d.py ${dir} --long)
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d inflow_restart_2d.py ${dir})
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_periodic inflow_restart_2d.py ${dir} --periodic)
+  phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_functions inflow_restart_2d.py ${dir} --functions)
 
   # a refined level (level 1) touching the face: tagging, then a static box
   phare_mpi_python3_exec(11 4 hybrid_inflow_amr_2d inflow_amr_2d.py ${dir})
