@@ -3,6 +3,15 @@
 #include "core/numerics/boundary_condition/field_boundary_condition_dirichlet.hpp"
 #include "tests/core/numerics/boundary_condition/hybrid_bc_test_fixtures.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
 using namespace PHARE::core;
 
 
@@ -130,6 +139,96 @@ TEST_F(FieldBC3D, DirichletAtZBoundaries)
                 EXPECT_DOUBLE_EQ(field(ix, iy, g), expected) << "lower g=" << g;
                 EXPECT_DOUBLE_EQ(field(ix, iy, allocZ - 1 - g), expected) << "upper g=" << g;
             }
+}
+
+
+// A face whose plasma varies: the imposed value is a function of the position and the time,
+// read at each ghost node, at the time the condition is applied at.
+namespace
+{
+// f(x, t) = 2 x + t, as pyphare gives a user function: one value per point
+std::shared_ptr<Span<double>> twiceXPlusTime(Span<double const> const& x, double const t)
+{
+    std::vector<double> values(x.size());
+    std::transform(x.begin(), x.end(), values.begin(),
+                   [&](double const xi) { return 2. * xi + t; });
+    return std::make_shared<VectorSpan<double>>(std::move(values));
+}
+} // namespace
+
+TEST(DirichletWithAProfile, imposesTheValueOfEachGhostNodeAtTheTimeItIsAppliedAt)
+{
+    double const dx = 0.1;
+    GridLayout1D layout{{dx}, {nCells}, {0.0}};
+    UsableTensorField<1, 1> E{"E", layout, HybridQuantity::Vector::E};
+    // E_x varies, E_y is a number, E_z varies: a profile per component
+    std::array<FaceProfile<1>, 3> const value{FaceProfile<1>::fromUserFunction(twiceXPlusTime),
+                                              FaceProfile<1>{-2.0},
+                                              FaceProfile<1>::fromUserFunction(twiceXPlusTime)};
+    FieldBoundaryConditionDirichlet<VecField1D, GridLayout1D> bc{value,
+                                                                 DirichletExtrapolation::Constant};
+
+    for (double const time : {0., 1.5})
+    {
+        bc.apply(E.super(), BoundaryLocation::XLower, lowerGhostCellBox(), layout, time);
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            auto const qty   = HybridQuantity::componentsQuantities(HybridQuantity::Vector::E)[c];
+            auto const start = layout.physicalStartIndex(qty, Direction::X);
+            // E_x sits half a cell after its index, E_y and E_z on it; the face is at x = 0
+            bool const isDual     = layout.centering(qty)[0] == QtyCentering::dual;
+            double const halfCell = isDual ? 0.5 : 0.;
+            for (std::uint32_t i = 0; i < start; ++i)
+            {
+                double const x        = (static_cast<double>(i) - start + halfCell) * dx;
+                double const expected = c == 1 ? -2.0 : 2. * x + time;
+                EXPECT_NEAR(expected, E[c](i), 1e-14)
+                    << "t = " << time << ", component " << c << ", ghost node " << i;
+            }
+        }
+    }
+}
+
+// 2D, upper face, away from the origin: the value of each ghost node is read at its own x and
+// y. rho sits on the nodes: node (ix, iy) is at ((ix - startX) dx, (iy - startY) dy).
+TEST_F(FieldBC2D, DirichletWithAProfileReadsBothCoordinatesAtTheUpperFace)
+{
+    auto const hundredXPlusYPlusTime = [](Span<double const> const& x, Span<double const> const& y,
+                                          double const t) -> std::shared_ptr<Span<double>> {
+        std::vector<double> values(x.size());
+        for (std::size_t point = 0; point < values.size(); ++point)
+            values[point] = 100. * x[point] + y[point] + t;
+        return std::make_shared<VectorSpan<double>>(std::move(values));
+    };
+    FieldBoundaryConditionDirichlet<Field2D, GridLayout2D> bc{
+        FaceProfile<2>::fromUserFunction(hundredXPlusYPlusTime), DirichletExtrapolation::Constant};
+    double const dx = 0.1, dy = 0.1, time = 0.25;
+
+    bc.apply(field, BoundaryLocation::XUpper, xUpperGhostCellBox2D(), layout, time);
+
+    std::uint32_t const allocX = grid.shape()[0];
+    std::uint32_t const startX = layout.physicalStartIndex(qty, Direction::X);
+    std::uint32_t const endX   = layout.physicalEndIndex(qty, Direction::X);
+    std::uint32_t const startY = layout.physicalStartIndex(qty, Direction::Y);
+    std::uint32_t const endY   = layout.physicalEndIndex(qty, Direction::Y);
+    for (std::uint32_t ix = endX + 1; ix < allocX; ++ix)
+        for (std::uint32_t iy = startY; iy <= endY; ++iy)
+        {
+            double const x = (static_cast<double>(ix) - startX) * dx;
+            double const y = (static_cast<double>(iy) - startY) * dy;
+            EXPECT_NEAR(100. * x + y + time, field(ix, iy), 1e-12) << "ix=" << ix << " iy=" << iy;
+        }
+}
+
+// the value on the boundary itself would be needed, and a profile is read at the ghost nodes
+TEST(DirichletWithAProfile, refusesTheLinearExtrapolation)
+{
+    using Dirichlet    = FieldBoundaryConditionDirichlet<Field1D, GridLayout1D>;
+    auto const profile = FaceProfile<1>::fromUserFunction(twiceXPlusTime);
+
+    EXPECT_THROW((Dirichlet{profile, DirichletExtrapolation::Linear}), std::runtime_error);
+    EXPECT_NO_THROW((Dirichlet{profile, DirichletExtrapolation::Constant}));
+    EXPECT_NO_THROW((Dirichlet{FaceProfile<1>{3.}, DirichletExtrapolation::Linear}));
 }
 
 

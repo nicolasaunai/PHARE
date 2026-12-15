@@ -3,8 +3,10 @@
 
 #include "core/boundary/boundary_defs.hpp"
 #include "core/data/ions/particle_initializers/maxwellian_particle_initializer.hpp"
+#include "core/numerics/boundary_condition/face_profile.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 #include "core/numerics/interpolator/interpolator.hpp"
+#include "core/utilities/box/box_spans.hpp"
 #include "core/utilities/random.hpp"
 #include "core/def.hpp"
 
@@ -13,9 +15,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <format>
 #include <limits>
 #include <ranges>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,7 +31,9 @@ namespace PHARE::core
  * "stock"), and those that cross it during a push enter the domain.
  *
  * It holds the inflow plasma given by the user (density, bulk velocity, thermal velocity) and,
- * from the population, the number of particles per cell and the random seed.
+ * from the population, the number of particles per cell and the random seed. Each quantity of
+ * the plasma is a number, or depends on the position and the time (FaceProfile): the stock of a
+ * cell, drawn at time t, is the Maxwellian of the plasma at the centre of that cell at t.
  *
  *     Init              draw the stock in the box
  *     PredictedRefill   draw the stock of the new time in the box, in a temp stock (the real one
@@ -66,14 +70,17 @@ public:
     using Super     = IParticleBoundaryCondition<ParticleArrayT, FieldT, GridLayoutT>;
     using data_type = Super::data_type;
 
+    using profile_type = FaceProfile<Super::dimension>;
+
     /**
      * @param density inflow density.
      * @param velocity inflow bulk velocity (x, y, z).
      * @param thermalVelocity inflow thermal velocity (x, y, z).
      * @param population the population: name, particles per cell, seed.
      */
-    ParticleBoundaryConditionInflow(double const density, std::array<double, 3> const& velocity,
-                                    std::array<double, 3> const& thermalVelocity,
+    ParticleBoundaryConditionInflow(profile_type const& density,
+                                    std::array<profile_type, 3> const& velocity,
+                                    std::array<profile_type, 3> const& thermalVelocity,
                                     ParticleBoundaryInfo const& population)
         : density_{density}
         , velocity_{velocity}
@@ -81,34 +88,32 @@ public:
         , nbrParticlesPerCell_{population.nbrParticlesPerCell}
         , seed_{MaxwellianParticleInitializer<ParticleArrayT, GridLayoutT>::baseSeed(
               population.seed)}
+        , populationName_{population.name}
         , populationKey_{fnv1a64(population.name)}
     {
         if (nbrParticlesPerCell_ == 0)
             throw std::runtime_error("Inflow boundary: population '" + population.name
                                      + "' has no particles per cell.");
 
-        // pyphare refuses these too, but a dict written by hand reaches this point directly:
-        // a negative weight or a NaN velocity would run silently
-        auto const check = [&](bool const ok, std::string const& what, double const value) {
-            if (!ok)
-                throw std::runtime_error("Inflow boundary: population '" + population.name + "': "
-                                         + what + std::format(", got {}.", value));
-        };
-        check(std::isfinite(density_) and density_ > 0.,
-              "the density must be a finite positive number", density_);
-        for (std::size_t c = 0; c < 3; ++c)
-        {
-            auto const comp = " (component " + std::to_string(c) + ")";
-            check(std::isfinite(velocity_[c]), "the velocity must be finite" + comp, velocity_[c]);
-            check(std::isfinite(thermalVelocity_[c]) and thermalVelocity_[c] >= 0.,
-                  "the thermal velocity must be finite and not negative" + comp,
-                  thermalVelocity_[c]);
-        }
+        refuseMeaninglessUniformValues_();
     }
 
-    NO_DISCARD double density() const { return density_; }
-    NO_DISCARD std::array<double, 3> const& velocity() const { return velocity_; }
-    NO_DISCARD std::array<double, 3> const& thermalVelocity() const { return thermalVelocity_; }
+    //! a uniform plasma: the same Maxwellian in every cell, at every time
+    ParticleBoundaryConditionInflow(double const density, std::array<double, 3> const& velocity,
+                                    std::array<double, 3> const& thermalVelocity,
+                                    ParticleBoundaryInfo const& population)
+        : ParticleBoundaryConditionInflow{
+              profile_type{density}, uniformProfiles<Super::dimension>(velocity),
+              uniformProfiles<Super::dimension>(thermalVelocity), population}
+    {
+    }
+
+    NO_DISCARD profile_type const& density() const { return density_; }
+    NO_DISCARD std::array<profile_type, 3> const& velocity() const { return velocity_; }
+    NO_DISCARD std::array<profile_type, 3> const& thermalVelocity() const
+    {
+        return thermalVelocity_;
+    }
     NO_DISCARD std::uint32_t nbrParticlesPerCell() const { return nbrParticlesPerCell_; }
 
     /** @brief Inflow acts at every stage. */
@@ -206,25 +211,116 @@ private:
     using interpolator_type
         = Interpolator<Super::dimension, GridLayoutT::options.interp_order>;
 
-    /** @brief Draw the inflow Maxwellian in every cell of @p box, into @p stock (a ParticleArray
-     * or a std::vector of particles).
+    /** @brief Draw, in every cell of @p box, the Maxwellian of the inflow plasma there at
+     * @p time, into @p stock (a ParticleArray or a std::vector of particles).
      *
      * The time is mixed into the key: without it, each Refill would draw exactly the same
-     * particles in a cell, and the same pattern would enter at every step. */
+     * particles in a cell, and the same pattern would enter at every step. The plasma is that of
+     * @p time too: PredictedRefill and Refill of a step run at the same new time, so the kept
+     * temp stock is the one a Refill would draw. */
     template<typename Particles>
     void drawStock_(Particles& stock, Box<int, Super::dimension> const& box,
                     GridLayoutT const& gridLayout, double const time) const
     {
         auto const seed = hash_combine(seed_, std::bit_cast<std::uint64_t>(time));
-        loadMaxwellianInBox(stock, box, density_, velocity_, thermalVelocity_,
-                            nbrParticlesPerCell_, seed, populationKey_, gridLayout.levelNumber());
+        loadMaxwellianInBox(stock, box, plasmaIn_(box, gridLayout, time), nbrParticlesPerCell_,
+                            seed, populationKey_, gridLayout.levelNumber());
     }
 
-    double density_;
-    std::array<double, 3> velocity_;
-    std::array<double, 3> thermalVelocity_;
+    //! the inflow plasma at the centre of each cell of @p box at @p time
+    MaxwellianPerCell plasmaIn_(Box<int, Super::dimension> const& box,
+                                GridLayoutT const& gridLayout, double const time) const
+    {
+        auto const centres = cellCentresOf_(box, gridLayout);
+
+        MaxwellianPerCell plasma{.n = density_.at(centres, time), .V = {}, .Vth = {}};
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            plasma.V[c]   = velocity_[c].at(centres, time);
+            plasma.Vth[c] = thermalVelocity_[c].at(centres, time);
+        }
+        refuseMeaninglessValuesIn_(plasma);
+        return plasma;
+    }
+
+    //! where the centres of the cells of @p box are, in the order for_each_point visits them
+    static typename profile_type::points_type cellCentresOf_(Box<int, Super::dimension> const& box,
+                                                             GridLayoutT const& gridLayout)
+    {
+        return pointsOf(box,
+                        [&](auto const& cell) { return gridLayout.cellCenteredCoordinates(cell); });
+    }
+
+    /** @brief pyphare refuses these too, but a dict written by hand reaches the constructor
+     *  directly: a negative weight or a NaN velocity would run silently. Only the uniform
+     *  values (the numbers) are checked here; the values of a function are checked when they are
+     * drawn (refuseMeaninglessValuesIn_). */
+    void refuseMeaninglessUniformValues_() const
+    {
+        auto const isFiniteAndPositive
+            = [](double const value) { return std::isfinite(value) and value > 0.; };
+
+        if (density_.isUniform() and !isFiniteAndPositive(density_.uniformValue()))
+            refuse_("the density must be a finite positive number", density_.uniformValue());
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            if (velocity_[c].isUniform() and !std::isfinite(velocity_[c].uniformValue()))
+                refuse_(velocityRule_(c), velocity_[c].uniformValue());
+            if (thermalVelocity_[c].isUniform()
+                and !isFiniteAndNotNegative_(thermalVelocity_[c].uniformValue()))
+                refuse_(thermalVelocityRule_(c), thermalVelocity_[c].uniformValue());
+        }
+    }
+
+    /** @brief A user function may return anything: a NaN or a negative density would run
+     *  silently. A density of 0 is fine: that cell draws nothing (a face that imposes E needs
+     *  another population of the wind there: windChargeVelocity). */
+    void refuseMeaninglessValuesIn_(MaxwellianPerCell const& plasma) const
+    {
+        for (auto const n : plasma.n)
+            if (!isFiniteAndNotNegative_(n))
+                refuse_("the density must be finite and not negative", n);
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            for (auto const V : plasma.V[c])
+                if (!std::isfinite(V))
+                    refuse_(velocityRule_(c), V);
+            for (auto const Vth : plasma.Vth[c])
+                if (!isFiniteAndNotNegative_(Vth))
+                    refuse_(thermalVelocityRule_(c), Vth);
+        }
+    }
+
+    static bool isFiniteAndNotNegative_(double const value)
+    {
+        return std::isfinite(value) and value >= 0.;
+    }
+
+    static std::string velocityRule_(std::size_t const component)
+    {
+        return "the velocity must be finite (component " + std::to_string(component) + ")";
+    }
+
+    static std::string thermalVelocityRule_(std::size_t const component)
+    {
+        return "the thermal velocity must be finite and not negative (component "
+               + std::to_string(component) + ")";
+    }
+
+    [[noreturn]] void refuse_(std::string const& rule, double const value) const
+    {
+        std::ostringstream message;
+        message << "Inflow boundary: population '" << populationName_ << "': " << rule << ", got "
+                << value << ".";
+        throw std::runtime_error(message.str());
+    }
+
+    profile_type density_;
+    std::array<profile_type, 3> velocity_;
+    std::array<profile_type, 3> thermalVelocity_;
     std::uint32_t nbrParticlesPerCell_;
     std::uint64_t seed_;          //!< key base, drawn once if the population has no seed
+    std::string populationName_;  //!< for the error messages
     std::uint64_t populationKey_; //!< two populations must not get the same particles
 
     //! the particles the Moments stage deposits, kept between calls to reuse its memory

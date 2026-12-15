@@ -53,6 +53,14 @@ public:
 
     FieldBoundaryConditionDivergenceFreeTransverseDirichlet(std::array<value_type, N> const& values,
                                                             DirichletExtrapolation extrapolation)
+        : FieldBoundaryConditionDivergenceFreeTransverseDirichlet{
+              uniformProfiles<dimension>(values), extrapolation}
+    {
+    }
+
+    //! each component a number, or values that depend on the position and the time
+    FieldBoundaryConditionDivergenceFreeTransverseDirichlet(
+        std::array<FaceProfile<dimension>, N> const& values, DirichletExtrapolation extrapolation)
     {
         for (std::size_t i = 0; i < N; ++i)
             scalar_dirichlet_conditions_[i] = scalar_dirichlet_bc_type{values[i], extrapolation};

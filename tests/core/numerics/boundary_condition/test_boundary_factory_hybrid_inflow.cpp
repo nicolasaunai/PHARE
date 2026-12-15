@@ -19,6 +19,7 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <stdexcept>
@@ -100,13 +101,19 @@ auto create(PHAREDict const& dict)
 }
 
 // V_q = sum q n V / sum q n, written here from its definition
-std::array<double, 3> chargeVelocity()
+std::array<double, 3> chargeVelocity(std::array<double, 3> const& protonVelocity,
+                                     std::array<double, 3> const& alphaVelocity)
 {
     double const qp = protonQ * protonN, qa = alphaQ * alphaN;
     std::array<double, 3> v;
     for (std::size_t d = 0; d < 3; ++d)
-        v[d] = (qp * protonV[d] + qa * alphaV[d]) / (qp + qa);
+        v[d] = (qp * protonVelocity[d] + qa * alphaVelocity[d]) / (qp + qa);
     return v;
+}
+
+std::array<double, 3> chargeVelocity()
+{
+    return chargeVelocity(protonV, alphaV);
 }
 
 // -V x B
@@ -183,11 +190,90 @@ TEST(SuperMagnetofastHybridInflowFactory, windPopulationsGetInflowWithTheirOwnPl
 
         auto inflow = std::dynamic_pointer_cast<Inflow_t>(bc);
         ASSERT_NE(inflow, nullptr) << wind.name;
-        EXPECT_DOUBLE_EQ(wind.density, inflow->density()) << wind.name;
+        EXPECT_DOUBLE_EQ(wind.density, inflow->density().uniformValue()) << wind.name;
         // each population is drawn at its own velocity, not at V_q
-        EXPECT_EQ(wind.v, inflow->velocity()) << wind.name;
-        EXPECT_EQ(wind.vth, inflow->thermalVelocity()) << wind.name;
+        EXPECT_EQ(wind.v, uniformValues(inflow->velocity())) << wind.name;
+        EXPECT_EQ(wind.vth, uniformValues(inflow->thermalVelocity())) << wind.name;
         EXPECT_EQ(wind.ppc, inflow->nbrParticlesPerCell()) << wind.name; // from the population
+    }
+}
+
+
+// The plasma and the B of the face may be functions of the position and the time (pyphare writes
+// a SpaceTimeFunction in place of the number): the particles are drawn from them, and
+// E = -V_q x B is imposed with the values of each ghost node at the time of the fill.
+namespace
+{
+double protonVyAt(double const x, double const t)
+{
+    return 0.5 + 2. * x - t;
+}
+
+double faceBzAt(double const x, double const t)
+{
+    return 0.7 + x * t;
+}
+
+// a user function f(x, t), as pyphare gives it: one value per point
+PHARE::initializer::SpaceTimeFunction<1> userFunction(double (*f)(double x, double t))
+{
+    return [f](Span<double const> const& x, double const t) -> std::shared_ptr<Span<double>> {
+        std::vector<double> values(x.size());
+        std::transform(x.begin(), x.end(), values.begin(),
+                       [&](double const xi) { return f(xi, t); });
+        return std::make_shared<VectorSpan<double>>(std::move(values));
+    };
+}
+
+PHAREDict inflowDictWithFunctions()
+{
+    auto dict                                       = inflowDict();
+    dict["B"]["z"]                                  = userFunction(faceBzAt);
+    dict["populations"]["protons"]["velocity"]["y"] = userFunction(protonVyAt);
+    return dict;
+}
+} // namespace
+
+TEST(SuperMagnetofastHybridInflowFactory, aWindPopulationIsDrawnFromItsFunctions)
+{
+    auto boundary = create(inflowDictWithFunctions());
+    auto inflow   = std::dynamic_pointer_cast<Inflow_t>(boundary->getParticleCondition("protons"));
+    ASSERT_NE(inflow, nullptr);
+
+    EXPECT_DOUBLE_EQ(protonN, inflow->density().uniformValue());
+    EXPECT_TRUE(inflow->velocity()[0].isUniform());
+    ASSERT_FALSE(inflow->velocity()[1].isUniform());
+
+    double const x = -0.05, time = 0.3;
+    FaceProfile<1>::points_type const point{std::vector<double>{x}};
+    EXPECT_DOUBLE_EQ(protonVyAt(x, time), inflow->velocity()[1].at(point, time)[0]);
+}
+
+TEST(SuperMagnetofastHybridInflowFactory, imposesTheMotionalElectricFieldOfEachGhostNode)
+{
+    auto boundary = create(inflowDictWithFunctions());
+    auto bc       = boundary->getFieldCondition(Vector::E);
+    ASSERT_NE(bc, nullptr);
+
+    double const dx = 0.1, time = 0.3;
+    GridLayout1D layout{{dx}, {nCells}, {0.0}};
+    UsableTensorField<1, 1> E{"E", layout, Vector::E};
+    bc->apply(E.super(), BoundaryLocation::XLower, lowerGhostCellBox(), layout, time);
+
+    for (std::size_t c = 0; c < 3; ++c)
+    {
+        auto const qty   = HybridQuantity::componentsQuantities(Vector::E)[c];
+        auto const start = layout.physicalStartIndex(qty, Direction::X);
+        // E_x sits half a cell after its index, E_y and E_z on it; the face is at x = 0
+        double const halfCell = layout.centering(qty)[0] == QtyCentering::dual ? 0.5 : 0.;
+        for (std::uint32_t i = 0; i < start; ++i)
+        {
+            double const x = (static_cast<double>(i) - start + halfCell) * dx;
+            auto const expected
+                = motionalE(chargeVelocity({protonV[0], protonVyAt(x, time), protonV[2]}, alphaV),
+                            {faceB[0], faceB[1], faceBzAt(x, time)});
+            EXPECT_NEAR(expected[c], E[c](i), 1e-14) << "component " << c << ", ghost node " << i;
+        }
     }
 }
 

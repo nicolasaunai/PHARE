@@ -6,6 +6,7 @@
 #include "core/data/field/field_traits.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
 #include "core/models/quantities/mhd_quantities.hpp"
+#include "core/numerics/boundary_condition/face_profile.hpp"
 #include "core/numerics/hybrid_inflow/hybrid_inflow_wind.hpp"
 #include "core/numerics/primite_conservative_converter/to_conservative_converter.hpp"
 
@@ -359,8 +360,9 @@ private:
             // population it would only say "no positive charge density", without the name
             refuse_unknown_wind_populations_(data["populations"], quantities);
 
-            auto const v = windChargeVelocity(data["populations"], quantities.populations);
-            auto const B = initializer::parseDimXYZType<double, 3>(data, "B");
+            auto const Vq
+                = windChargeVelocity<dimension>(data["populations"], quantities.populations);
+            auto const B = face_B_(data);
 
             register_scalars_none_(boundary, quantities);
             for (auto const quantity : quantities.vectors)
@@ -375,10 +377,7 @@ private:
                     case (physical_quantity_type::Vector::E):
                         boundary->template registerFieldCondition<
                             FieldBoundaryConditionType::Dirichlet>(
-                            quantity,
-                            std::array<double, 3>{v[2] * B[1] - v[1] * B[2],
-                                                  v[0] * B[2] - v[2] * B[0],
-                                                  v[1] * B[0] - v[0] * B[1]},
+                            quantity, motionalElectricField(Vq, B),
                             DirichletExtrapolation::Constant);
                         break;
                     default:
@@ -389,6 +388,12 @@ private:
             }
             register_hybrid_inflow_particles_(boundary, data["populations"], quantities);
         }
+    }
+
+    //! the "B" of a hybrid inflow face, each component a number or a function (FaceProfile)
+    static std::array<FaceProfile<dimension>, 3> face_B_(initializer::PHAREDict const& data)
+    {
+        return faceProfiles<dimension>(data, "B");
     }
 
     /** @brief A typo in a wind population name would silently give no wind: refuse it, naming
@@ -423,11 +428,12 @@ private:
                 if (windPopulations.contains(pop.name))
                 {
                     auto const& wind   = windPopulations[pop.name];
-                    auto const density = wind["density"].template to<double>();
-                    auto const v   = initializer::parseDimXYZType<double, 3>(wind, "velocity");
-                    auto const vth = initializer::parseDimXYZType<double, 3>(wind, "vth");
-                    boundary->template registerParticleCondition<
-                        ParticleBoundaryConditionType::Inflow>(pop.name, density, v, vth, pop);
+                    auto const density = faceProfile<dimension>(wind["density"]);
+                    auto const v       = faceProfiles<dimension>(wind, "velocity");
+                    auto const vth     = faceProfiles<dimension>(wind, "vth");
+                    boundary
+                        ->template registerParticleCondition<ParticleBoundaryConditionType::Inflow>(
+                            pop.name, density, v, vth, pop);
                 }
                 else
                     boundary->template registerParticleCondition<
