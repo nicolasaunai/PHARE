@@ -150,7 +150,10 @@ class OpenBoundary(Boundary):
     """Open face. MHD: zero-gradient. Hybrid: outflow (particles leave, nothing comes back),
     with an optional damping layer (see normalize_damping_layer). The layer is taken by hybrid
     open faces only (and later daughton-open); inflow and reflective faces refuse the key, and
-    in a mixed hybrid/MHD run the MHD levels ignore it."""
+    in a mixed hybrid/MHD run the MHD levels ignore it.
+
+    Hybrid outflow is only valid for a plasma that leaves faster than its fast speed (see
+    warn_hybrid_open_faces_need_super_fast_outflow)."""
 
     type = "open"
     damping_layer: object = None
@@ -932,3 +935,35 @@ def warn_if_damping_layer_unstable(
                 )
                 warned = True
     return warned
+
+
+def warn_hybrid_open_faces_need_super_fast_outflow(boundaries, model_options):
+    """Warn once when a hybrid run has open faces: outflow sends no ion back, which is only right
+    where the plasma leaves faster than its fast speed, V_n > sqrt(vA² + cs²).
+
+    Where it leaves slower (plasma at rest, hot plasma behind a shock), the ions that should come
+    back from outside are missing: the plasma drains through the face, its density near the face
+    drops and the drop runs into the box as a rarefaction at the sound or fast speed. Measured
+    (kaa, 2026-12-16, 2D, dx 0.2): plasma at rest, B along the normal: n 0.6 at the face (-40 %),
+    the drop moving in at 0.63 (sound speed 0.58); hot plasma behind a M3 shock leaving at 0.82 of
+    its fast speed: n -19 to -23 % near the face. A damping layer does not cure it (it acts on
+    the fields, the particles are missing). Returns True if it warned."""
+    import warnings
+
+    if "HybridModel" not in model_options:
+        return False
+    locations = [
+        location
+        for location, bc in (boundaries or {}).items()
+        if isinstance(bc, OpenBoundary)
+    ]
+    if not locations:
+        return False
+    warnings.warn(
+        f"hybrid open faces {locations}: ions leave and none come back, which is only valid "
+        f"where the plasma leaves faster than its fast speed, V_n > sqrt(vA² + cs²). Where it "
+        f"is slower (plasma at rest, plasma behind a shock), the face drains it: the density "
+        f"near the face drops (20-40 % measured) and a thinning wave runs into the box",
+        stacklevel=2,
+    )
+    return True
