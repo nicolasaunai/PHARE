@@ -800,6 +800,10 @@ def checker(func):
             kwargs["interp_order"],
         )
         boundary.check_damping_layers(kwargs["domain_boundaries"], cells)
+        boundary.warn_hybrid_open_faces_need_super_fast_outflow(
+            kwargs["domain_boundaries"],
+            phare_utilities.listify(kwargs.get("model_options", "HybridModel")),
+        )
         boundary.check_function_winds_enter(kwargs["domain_boundaries"], cells, dl)
 
         kwargs["refined_particle_nbr"] = check_refined_particle_nbr(ndim, **kwargs)

@@ -656,6 +656,7 @@ class TestSuperMagnetofastHybridInflowSimulationChecks(unittest.TestCase):
     def test_a_slow_wind_does_not_warn(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
+            warnings.filterwarnings("ignore", message="hybrid open faces")
             self._simulation(velocity=5.0, vth=1.0)
 
 
@@ -777,6 +778,28 @@ class TestDampingLayer(unittest.TestCase):
         self.assertTrue(warned({"thickness": 10, "eta_max": 0.05}, 0.005, [0.2, 0.2]))
         # η: 0.5 at dt 0.0001: 0.00125, fine
         self.assertFalse(warned({"thickness": 10, "eta_max": 0.5}, 0.0001, [0.2, 0.2]))
+
+    def test_hybrid_open_faces_warn_once_for_super_fast_outflow(self):
+        def warned(resolved, model_options):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                out = boundary.warn_hybrid_open_faces_need_super_fast_outflow(
+                    resolved, model_options
+                )
+            messages = [str(w.message) for w in caught if "fast speed" in str(w.message)]
+            self.assertEqual(len(messages), int(out))
+            return messages
+
+        two_open = self._resolve({"thickness": 4, "eta_max": 0.1})
+        two_open["xlower"] = boundary.OpenBoundary(location="xlower")
+        messages = warned(two_open, ["HybridModel"])
+        self.assertEqual(1, len(messages))
+        self.assertIn("'xlower'", messages[0])
+        self.assertIn("'xupper'", messages[0])
+        self.assertEqual(1, len(warned(two_open, ["MHDModel", "HybridModel"])))
+        self.assertEqual([], warned(two_open, ["MHDModel"]))
+        _, periodic = boundary.resolve_boundaries(2)
+        self.assertEqual([], warned(periodic, ["HybridModel"]))
 
     def _two_layers(self, lower_cells, upper_cells):
         resolved = self._resolve({"thickness": upper_cells, "nu_max": 0.1})
