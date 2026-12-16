@@ -23,7 +23,9 @@ gives without the inflow.
 and T: the restarted run must read them at the same times as run 0 (the time of the run, not
 the time since the restart).
 
-Usage:  mpirun -n 4 python3 inflow_restart_2d.py [--periodic | --functions]
+--order 1|2|3: interpolation order (default 1).
+
+Usage:  mpirun -n 4 python3 inflow_restart_2d.py [--periodic | --functions] [--order N]
 """
 
 import argparse
@@ -64,7 +66,7 @@ def face_vth(x, y, t):
     return VTH * (1.0 + t) + 0.0 * x
 
 
-def simulation(diag_dir, restart_options, periodic, functions=False):
+def simulation(diag_dir, restart_options, periodic, functions=False, order=1):
     ph.global_vars.sim = None
     boundaries = {
         "xlower": {
@@ -87,7 +89,7 @@ def simulation(diag_dir, restart_options, periodic, functions=False):
         time_step_nbr=N_STEPS,
         cells=(40, 32),
         dl=(0.2, 0.2),
-        interp_order=1,
+        interp_order=order,
         hyper_resistivity=0.01,
         domain_boundaries={} if periodic else boundaries,
         diag_options={"format": "phareh5", "options": {"dir": diag_dir, "mode": "overwrite"}},
@@ -177,27 +179,32 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--periodic", action="store_true")
     parser.add_argument("--functions", action="store_true")
+    parser.add_argument("--order", type=int, default=1, choices=(1, 2, 3))
     args = parser.parse_args()
 
     out = OUT + ("_periodic" if args.periodic else "") + ("_functions" if args.functions else "")
+    out += f"_o{args.order}" if args.order > 1 else ""
     dir0, dir1 = f"{out}/run0", f"{out}/run1"
     restart_dir = f"{out}/restarts"
 
     sim = simulation(
         dir0, dict(dir=restart_dir, mode="overwrite", timestamps=[T_RESTART]), args.periodic,
         args.functions,
+        args.order,
     )
     Simulator(sim).run().reset()
 
     sim = simulation(
         dir1, dict(dir=restart_dir, mode="overwrite", restart_time=T_RESTART), args.periodic,
         args.functions,
+        args.order,
     )
     Simulator(sim).run().reset()
 
     if cpp.mpi_rank() == 0:
         label = "periodic, no inflow" if args.periodic else "inflow x-lower"
-        compare(dir0, dir1, label + (", face as functions of y, t" if args.functions else ""))
+        label += ", face as functions of y, t" if args.functions else ""
+        compare(dir0, dir1, label + (f", order {args.order}" if args.order > 1 else ""))
 
 
 if __name__ == "__main__":
