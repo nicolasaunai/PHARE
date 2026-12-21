@@ -246,7 +246,9 @@ TEST(StockParticleNearASeam, entersTheNeighbourOnce)
     EXPECT_EQ(1u, countTracked(P.levelGhost));
     for (auto const& p : P.levelGhost)
         if (p.weight == tracked)
+        {
             EXPECT_FALSE(isIn(p.iCell, P.faceGhostBox()));
+        }
 
     // the inflow rule erases it at the Leavers moment
     auto inflow = makeInflow();
