@@ -141,9 +141,13 @@ TYPED_TEST(OutflowFaceNodes, theDepositAloneLeavesTheFaceNodesShort)
     EXPECT_NEAR(density / 2., this->rho(this->node(0, 0), y), this->tol * density);
     EXPECT_NEAR(density / 4., this->rho(this->node(0, 0), this->node(1, 0)), this->tol * density);
     if constexpr (TestFixture::order == 2)
+    {
         EXPECT_NEAR(density * 47. / 48., this->rho(this->node(0, 1), y), this->tol * density);
+    }
     if constexpr (TestFixture::order == 3)
+    {
         EXPECT_NEAR(density * 23. / 24., this->rho(this->node(0, 1), y), this->tol * density);
+    }
 }
 
 
