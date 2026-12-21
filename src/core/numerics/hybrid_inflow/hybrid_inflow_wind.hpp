@@ -131,6 +131,24 @@ std::array<FaceProfile<dim>, 3> motionalElectricField(std::array<FaceProfile<dim
     };
     return {component(1, 2), component(2, 0), component(0, 1)};
 }
+
+
+/** @brief The total magnetic field on a face: its @p evolvedB, plus the external field there when
+ *  one is declared ("external_B" of the face, as written by pyphare). */
+template<std::size_t dim>
+std::array<FaceProfile<dim>, 3> totalFaceField(std::array<FaceProfile<dim>, 3> const& evolvedB,
+                                               initializer::PHAREDict const& face)
+{
+    if (!face.contains("external_B"))
+        return evolvedB;
+
+    auto const externalB = faceProfiles<dim>(face, "external_B");
+    auto const total     = [&](std::size_t const component) {
+        return computedFrom<dim>({evolvedB[component], externalB[component]},
+                                     [](std::vector<double> const& B) { return B[0] + B[1]; });
+    };
+    return {total(0), total(1), total(2)};
+}
 } // namespace PHARE::core
 
 #endif // PHARE_CORE_NUMERICS_HYBRID_INFLOW_HYBRID_INFLOW_WIND_HPP

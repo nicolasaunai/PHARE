@@ -37,6 +37,9 @@ namespace PHARE::core
  * B0 (and the wind n0, V0 of the ion mask) are those of the face: numbers, or functions
  * f(x, y[, z], t) read at the masked point and time (FaceProfile).
  *
+ * This B0 is not the external field of ExternalFieldState. With one, the face's B and the masked
+ * B are both evolved fields (total minus external): the departure from the wind is the same.
+ *
  * d is the distance of a B point to the face, L the thickness (lengths measured from the AMR
  * index 0, like GridLayout::fieldNodeCoordinates, so every level sees the same layer). Li 2022
  * uses strength = r^2 = 0.01 and L = 5 d_i. The wind brings B1 = 0, so the mask leaves the wind
