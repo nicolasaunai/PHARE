@@ -330,6 +330,8 @@ private:
      *  boundary, and its ghosts are filled with the inflow B by a divergence-free transverse
      *  Dirichlet condition. B belongs to the face; v is the charge-weighted velocity of the
      *  wind (windChargeVelocity), so that E matches Ohm's law on the other side of the face.
+     *  With an external field B0, the face's B is the evolved part of the wind's field, as in the
+     *  ghosts, and E takes the total one.
      *
      *  Particles, population by population:
      *
@@ -377,7 +379,7 @@ private:
                     case (physical_quantity_type::Vector::E):
                         boundary->template registerFieldCondition<
                             FieldBoundaryConditionType::Dirichlet>(
-                            quantity, motionalElectricField(Vq, B),
+                            quantity, motionalElectricField(Vq, totalFaceField(B, data)),
                             DirichletExtrapolation::Constant);
                         break;
                     default:

@@ -145,9 +145,10 @@ TEST(SuperMagnetofastHybridInflowFactory, registersTheFieldConditions)
 }
 
 
-TEST(SuperMagnetofastHybridInflowFactory, imposesTheMotionalElectricFieldInTheGhosts)
+// the E that the boundary imposes in the ghosts of the lower face
+void expectMotionalEInTheGhosts(PHAREDict const& dict, std::array<double, 3> const& B)
 {
-    auto boundary = create(inflowDict());
+    auto boundary = create(dict);
     auto bc       = boundary->getFieldCondition(Vector::E);
     ASSERT_NE(bc, nullptr);
 
@@ -159,7 +160,7 @@ TEST(SuperMagnetofastHybridInflowFactory, imposesTheMotionalElectricFieldInTheGh
 
     bc->apply(E.super(), BoundaryLocation::XLower, lowerGhostCellBox(), layout, 0.0);
 
-    auto const expected = motionalE(chargeVelocity(), faceB);
+    auto const expected = motionalE(chargeVelocity(), B);
     for (std::size_t c = 0; c < 3; ++c)
     {
         auto const qty   = HybridQuantity::componentsQuantities(Vector::E)[c];
@@ -167,6 +168,22 @@ TEST(SuperMagnetofastHybridInflowFactory, imposesTheMotionalElectricFieldInTheGh
         for (std::uint32_t i = 0; i < start; ++i)
             EXPECT_DOUBLE_EQ(expected[c], E[c](i)) << "component " << c << ", ghost node " << i;
     }
+}
+
+
+TEST(SuperMagnetofastHybridInflowFactory, imposesTheMotionalElectricFieldInTheGhosts)
+{
+    expectMotionalEInTheGhosts(inflowDict(), faceB);
+}
+
+
+// the B of the face is the evolved field: the wind crosses the total one
+TEST(SuperMagnetofastHybridInflowFactory, theMotionalElectricFieldIsThatOfTheTotalMagneticField)
+{
+    auto dict = inflowDict();
+    addVector(dict, "external_B", {-0.6, 0.25, 2.0});
+
+    expectMotionalEInTheGhosts(dict, {1.0 - 0.6, 0.4 + 0.25, 0.7 + 2.0});
 }
 
 

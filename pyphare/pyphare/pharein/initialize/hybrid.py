@@ -1,4 +1,10 @@
-from ..boundary import _add_face_quantity, _add_face_vector, damping_layers, mask_layers
+from ..boundary import (
+    SuperMagnetofastHybridInflowBoundary,
+    _add_face_quantity,
+    _add_face_vector,
+    damping_layers,
+    mask_layers,
+)
 from .dict_populator import DictPopulator
 
 
@@ -17,10 +23,28 @@ def populateDict(sim):
     dp.add_enum_int("simulation/algo/ohm/hyper_mode", "HyperMode", sim.hyper_mode)
     _populate_damping_layers(dp, sim)
     _populate_mask_layers(dp, sim)
+    _populate_external_field_at_inflow_faces(dp, sim)
 
     _populate_populations(dp, sim)
     _populate_electromagnetic(dp, sim)
     _populate_electrons(dp, sim)
+
+
+def _populate_external_field_at_inflow_faces(dp, sim):
+    """The external field B0 as functions of the position, for the inflow faces: their B is the
+    evolved part of the wind's field, and their E = -V x B takes the total one."""
+    if sim.external_field is None or sim.domain_boundaries is None:
+        return
+
+    def B0_component(i):
+        # a face function also takes the time: B0 is static
+        return lambda *coords_and_time: sim.external_field.field(*coords_and_time[:-1])[i]
+
+    B0 = [B0_component(i) for i in range(3)]
+    for location, boundary in sim.domain_boundaries.items():
+        if isinstance(boundary, SuperMagnetofastHybridInflowBoundary):
+            path = f"simulation/grid/domain_boundaries/{location}"
+            _add_face_vector(dp, path, "external_B", B0, sim.ndim)
 
 
 def _populate_damping_layers(dp, sim):
