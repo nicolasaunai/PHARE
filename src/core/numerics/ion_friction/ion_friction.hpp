@@ -99,14 +99,22 @@ struct IonDrift
             ions, [&](auto const& pop) { return pop.charge() != std::begin(ions)->charge(); });
     }
 
-    // w on the node i
+    // w on the node i. n_e is summed here from the populations, as S is: w is then a mean of the
+    // 1/q_k, bounded however few the ions. On a coarse level under a finer one ions.chargeDensity()
+    // comes from the finer particles, and its ratio to S has no bound at the edge of a plasma
     template<typename Ions>
     NO_DISCARD static double weightAt(Ions const& ions, std::size_t const i)
     {
-        auto S = 0.;
+        auto ne = 0.;
+        auto S  = 0.;
         for (auto const& pop : ions)
-            S += pop.charge() * pop.charge() * pop.particleDensity().data()[i];
-        return S > 0 ? ions.chargeDensity().data()[i] / S : 0.;
+        {
+            auto const q = pop.charge();
+            auto const n = pop.particleDensity().data()[i];
+            ne += q * n;
+            S += q * q * n;
+        }
+        return S > 0 ? ne / S : 0.;
     }
 
     // G on every node

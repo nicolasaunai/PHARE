@@ -433,6 +433,26 @@ TYPED_TEST(IonFrictionTest, EmptyNodesGiveFiniteFields)
 
 
 
+// on a coarse level under a finer one, the total charge density is the one of the finer particles
+// while the densities of the populations are its own: a node with few coarse ions must not get an
+// unbounded friction weight. w is a mean of the 1/q
+TYPED_TEST(IonFrictionTest, WeightIsBoundedWhenTheTotalDensityComesFromTheFinerLevel)
+{
+    auto const ionsPtr = this->ions({1., 2.});
+    auto& ions         = *ionsPtr;
+    for (auto& pop : ions.pops)
+        this->fill(pop.n, 1e-8);
+    this->fill(ions.ne, 0.1);
+
+    this->friction.weight(ions, this->W, FrictionPush::trial);
+    this->layout.evalOnGhostBox(this->W, [&](auto const&... ijk) {
+        EXPECT_GE(this->W(ijk...), 1. / 2.);
+        EXPECT_LE(this->W(ijk...), 1.);
+    });
+}
+
+
+
 // the differential drift term of Ohm's law is computed only when the charges differ
 TYPED_TEST(IonFrictionTest, IonDriftOnlyWithMixedCharges)
 {
