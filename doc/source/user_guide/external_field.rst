@@ -7,9 +7,9 @@ prescribe and that PHARE does not evolve, and write it to disk.
 
 .. warning::
 
-   No solver uses B0 yet: declaring it does not change the plasma or the
-   magnetic field of the run. PHARE computes it, keeps it up to date and
-   writes it.
+   Only the :term:`hybrid model` uses B0. In an :term:`MHD` run, declaring it
+   does not change the plasma or the magnetic field: PHARE computes it, keeps
+   it up to date and writes it.
 
 
 Minimal example
@@ -55,7 +55,53 @@ B0 is computed
 * after each step of a level, at the new time, when the potential depends on
   time;
 * at a restart, from the block of the script that restarts: the block can be
-  changed, added or removed between a run and its restart.
+  changed, added or removed between a run and its restart. In a hybrid run
+  the restart files hold B1 (see below): changing the block changes the total
+  field.
+
+
+In a hybrid run: B = B0 + B1
+----------------------------
+
+The run evolves B1, the departure of the magnetic field from B0. The ions and
+Ohm's law feel the total field :math:`\mathbf{B}_0+\mathbf{B}_1`; the current is
+:math:`\nabla\times\mathbf{B}_1`. So with an external field:
+
+* ``bx``, ``by``, ``bz`` of ``MaxwellianFluidModel`` are the initial **B1**, not
+  the total field. They are 0 when not given (without an external field,
+  ``bx`` is 1 when not given);
+* the ``B`` of a ``super-magnetofast-hybrid-inflow`` face is B1 too. For a wind
+  that carries ``B_wind``, give the function ``B_wind - B0``;
+* the ``"B"`` diagnostics are the total field. ``"B1"`` writes the evolved
+  one, and ``run.GetJ`` needs it;
+* refinement on the quantity ``B`` looks at B1: the gradients of B0 do not
+  refine the mesh. Where B1 is only particle noise, the two Löhner criteria
+  see the noise whatever its amplitude, and refine nearly everywhere: give
+  them a ``ref_magnitude`` well above that noise (see :doc:`amr_tagging`).
+
+.. code-block:: python
+
+    ph.DipoleExternalField(position=(10.0, 10.0), moment=(0.0, -30.0), radius=1.0)
+
+    ph.MaxwellianFluidModel(bz=lambda x, y: 0.5 + 0.0 * x, protons={...})
+
+    ph.ElectromagDiagnostics(quantity="B", write_timestamps=times)   # B0 + B1
+    ph.ElectromagDiagnostics(quantity="B1", write_timestamps=times)
+
+A run given B0 and B1 and a run given their sum as ``bx``, ``by``, ``bz`` are
+the same to round-off for a uniform B0. For another one they differ by the
+truncation of the mesh: B0 is computed on each level and in the ghost nodes of
+the faces, where the sum is interpolated or extrapolated.
+
+Limits of a hybrid run:
+
+* B0 is static: a potential that depends on time is refused;
+* a dipole needs ``domain_boundaries`` in every direction, as it is not
+  periodic. A potential of your own must give a periodic B0 along the periodic
+  directions: this is not checked;
+* the field of a dipole changes over one cell on the circle or sphere
+  ``radius``. In a plasma without dissipation, the Hall term makes B1 grow
+  there until the run stops: use a ``hyper_resistivity``.
 
 
 Two ways to give the field
@@ -81,7 +127,7 @@ give is zero:
 
     ph.UserDefinedExternalField(a0z=az)
 
-For a field that changes in time, the functions take the time as a last
+For a field that changes in time (MHD only), the functions take the time as a last
 argument, and the time derivative of the potential is given too:
 
 .. code-block:: python
@@ -185,6 +231,13 @@ Common mistakes
 * ``ValueError: Error: the external field is not curl-free at t=...`` — the
   curl of the potential's B0 carries current at that time and point; fix the
   potential.
+* ``ValueError: Error: the external field of a hybrid simulation must be
+  static`` — drop the time from the potential.
+* ``ValueError: Error: a dipole external field is not periodic`` — give
+  ``domain_boundaries`` in every direction.
+* ``ValueError`` of ``run.GetJ`` that asks for ``B1`` — add
+  ``ElectromagDiagnostics(quantity="B1")``: the current cannot be computed from
+  the total field.
 * ``ValueError: Error: the external field is not finite at t=..., at (...)`` or
   ``the derivatives of the external field are not finite`` — the potential is
   singular at or near that point; remove the singularity (see above).

@@ -107,13 +107,17 @@ Electromagnetic fields
        ``E not currently available in MHD diagnostics``)
      - ``EM_E.h5``
    * - ``"B"``
-     - magnetic field
+     - magnetic field; the total one with an external field
      - ``EM_B.h5``
    * - ``"B0"``
      - external magnetic field (needs an external field block, see
        :doc:`external_field`; without one the script stops with
        ``'B0' diagnostics require an external field``)
      - ``EM_B0.h5``
+   * - ``"B1"``
+     - magnetic field evolved by a hybrid run with an external field,
+       ``B - B0``
+     - ``EM_B1.h5``
 
 Ion fluid moments (hybrid model)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

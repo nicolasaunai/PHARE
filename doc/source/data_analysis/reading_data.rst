@@ -116,6 +116,10 @@ The file name is fixed by the diagnostic you asked for. The getter fails with
      - ``ElectromagDiagnostics("B0")``, with an
        :doc:`external field </user_guide/external_field>`
      - ``EM_B0.h5``
+   * - ``GetB1(t)``
+     - ``ElectromagDiagnostics("B1")``, in a hybrid run with an
+       :doc:`external field </user_guide/external_field>`
+     - ``EM_B1.h5``
    * - ``GetNi(t)``
      - ``FluidDiagnostics("charge_density")``
      - ``ions_charge_density.h5``
@@ -144,8 +148,9 @@ The file name is fixed by the diagnostic you asked for. The getter fails with
      - ``FluidDiagnostics("charge_density")``; result is ``Te`` times the density
      - ``ions_charge_density.h5``
    * - ``GetJ(t)``
-     - ``ElectromagDiagnostics("B")``; current computed from B
-     - ``EM_B.h5``
+     - ``ElectromagDiagnostics("B")``; current computed from B. In a hybrid
+       run with an external field, ``ElectromagDiagnostics("B1")``
+     - ``EM_B.h5`` or ``EM_B1.h5``
    * - ``GetDivB(t)``
      - ``ElectromagDiagnostics("B")``; computed from B
      - ``EM_B.h5``
@@ -165,7 +170,7 @@ The other methods do not read a field: ``GetDomainSize()`` (box size),
 ``times(name)`` and ``all_times()``.
 
 The names accepted by ``times(name)`` are short names for some files
-(``"B"``, ``"E"``, ``"B0"``, ``"Ni"``, ``"Vi"``, ``"rho"`` for the mass density, ``"CF"``
+(``"B"``, ``"E"``, ``"B0"``, ``"B1"``, ``"Ni"``, ``"Vi"``, ``"rho"`` for the mass density, ``"CF"``
 for the charge flux, ``"nppc"``, ``"mhd_rho"``...); for the other files it is
 the file name without ``.h5``, for example
 ``run.times("ions_pop_protons_flux")``.
@@ -199,7 +204,7 @@ takes 2D arrays: use ``X, Y = numpy.meshgrid(x, y, indexing="ij")`` then
 ``by(X, Y)``.
 
 .. note:: **Known issue.** ``merged=True`` currently works only for ``GetB``,
-   ``GetE`` and ``GetB0``. For ion quantities (``GetNi``, ``GetVi``, ``GetN``, ``GetFlux``...)
+   ``GetE``, ``GetB0`` and ``GetB1``. For ion quantities (``GetNi``, ``GetVi``, ``GetN``, ``GetFlux``...)
    it stops with ``AttributeError: 'dict' object has no attribute 'domain_box'``
    (or a ``KeyError``): use the patch hierarchy instead, as in
    :doc:`plotting_fields`. ``GetPe`` ignores ``merged=True`` (it returns a
@@ -284,7 +289,7 @@ These options are shared by most getters.
        ``merged=True`` or ``all_primal=False``
      - the whole domain
    * - ``all_primal``
-     - for ``GetB``, ``GetE``, ``GetB0``, ``GetJ`` and the MHD getters: move all
+     - for ``GetB``, ``GetE``, ``GetB0``, ``GetB1``, ``GetJ`` and the MHD getters: move all
        components to the same grid points (primal nodes, the cell corners).
        Components of B and E live at different points inside a cell; this puts
        them together. Forced to ``False`` when ``merged=True``
