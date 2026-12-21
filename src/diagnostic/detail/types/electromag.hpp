@@ -64,7 +64,7 @@ template<typename H5Writer>
 void ElectromagDiagnosticWriter<H5Writer>::createFiles(DiagnosticProperties& diagnostic)
 {
     std::string tree = "/";
-    checkCreateFileFor_(diagnostic, fileData_, tree, "EM_B", "EM_E", "EM_B0");
+    checkCreateFileFor_(diagnostic, fileData_, tree, "EM_B", "EM_E", "EM_B0", "EM_B1");
 }
 
 
@@ -108,6 +108,12 @@ void ElectromagDiagnosticWriter<H5Writer>::getDataSetInfo(DiagnosticProperties& 
         auto& B0 = h5Writer.modelView().getB0();
         infoVF(B0, "EM_B0", patchAttributes[lvlPatchID]);
     }
+
+    if (isActiveDiag(diagnostic, "/", "EM_B1"))
+    {
+        auto& B1 = h5Writer.modelView().getB1();
+        infoVF(B1, "EM_B1", patchAttributes[lvlPatchID]);
+    }
 }
 
 
@@ -146,6 +152,8 @@ void ElectromagDiagnosticWriter<H5Writer>::initDataSets(
             initVF(path, attr, "EM_E", null);
         if (isActiveDiag(diagnostic, tree, "EM_B0"))
             initVF(path, attr, "EM_B0", null);
+        if (isActiveDiag(diagnostic, tree, "EM_B1"))
+            initVF(path, attr, "EM_B1", null);
     };
 
     initDataSets_(patchIDs, patchAttributes, maxLevel, initPatch);
@@ -176,6 +184,11 @@ void ElectromagDiagnosticWriter<H5Writer>::write(DiagnosticProperties& diagnosti
     {
         auto& B0 = h5Writer.modelView().getB0();
         h5Writer.writeTensorFieldAsDataset(h5file, path + "EM_B0", B0);
+    }
+    if (isActiveDiag(diagnostic, tree, "EM_B1"))
+    {
+        auto& B1 = h5Writer.modelView().getB1();
+        h5Writer.writeTensorFieldAsDataset(h5file, path + "EM_B1", B1);
     }
 }
 

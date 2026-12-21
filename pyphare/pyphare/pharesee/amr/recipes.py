@@ -25,7 +25,7 @@ function, 2D, on the finest level's grid).
 Derived quantities are computed when the getter is called (eager, in memory): pass ``box=``
 to compute them on a region only. Their inputs are opened through ``Run``, which reuses a
 whole-domain input field the caller still holds (e.g. ``GetJ`` after ``GetB(t).load()`` reads
-nothing).
+nothing; after ``GetB1(t).load()`` in a run with an external field).
 """
 
 from __future__ import annotations

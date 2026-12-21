@@ -66,6 +66,9 @@ void ElectromagDiagnosticWriter<H5Writer>::setup(DiagnosticProperties& diagnosti
         if (isActiveDiag(diagnostic, "/", "EM_B0"))
             return initializer.template initTensorFieldFileLevel<1>(level);
 
+        if (isActiveDiag(diagnostic, "/", "EM_B1"))
+            return initializer.template initTensorFieldFileLevel<1>(level);
+
         return std::nullopt;
     };
 
@@ -113,6 +116,12 @@ void ElectromagDiagnosticWriter<H5Writer>::write(DiagnosticProperties& diagnosti
                 {
                     auto& B0 = this->h5Writer_.modelView().getB0();
                     writer.template appendTensorFieldPatchData<1>(B0, layout);
+                }
+
+                if (isActiveDiag(diagnostic, "/", "EM_B1"))
+                {
+                    auto& B1 = this->h5Writer_.modelView().getB1();
+                    writer.template appendTensorFieldPatchData<1>(B1, layout);
                 }
             };
 

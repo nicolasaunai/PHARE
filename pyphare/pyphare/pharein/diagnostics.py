@@ -338,10 +338,12 @@ class ElectromagDiagnostics(Diagnostics):
     **quantity**, one of: "E" (electric field), "B" (magnetic field),
     "B0" (external magnetic field, requires a
     :class:`~pyphare.pharein.DipoleExternalField` or a
-    :class:`~pyphare.pharein.UserDefinedExternalField`).
+    :class:`~pyphare.pharein.UserDefinedExternalField`), "B1" (magnetic field minus
+    the external field, for a Hybrid simulation with one: "B" is then the total field,
+    and the current is computed from "B1").
     """
 
-    em_quantities = ("E", "B", "B0")
+    em_quantities = ("E", "B", "B0", "B1")
     type = "electromag"
 
     def __init__(self, **kwargs):
@@ -352,17 +354,23 @@ class ElectromagDiagnostics(Diagnostics):
         )
 
     def _setSubTypeAttributes(self, **kwargs):
-        if kwargs["quantity"] not in ElectromagDiagnostics.em_quantities:
+        quantity, sim = kwargs["quantity"], global_vars.sim
+        if quantity not in ElectromagDiagnostics.em_quantities:
             error_msg = "Error: '{}' not a valid electromag diagnostics : " + ", ".join(
                 ElectromagDiagnostics.em_quantities
             )
-            raise ValueError(error_msg.format(kwargs["quantity"]))
-        if kwargs["quantity"] == "B0" and global_vars.sim.external_field is None:
+            raise ValueError(error_msg.format(quantity))
+        if quantity in ("B0", "B1") and sim.external_field is None:
             raise RuntimeError(
-                "Error: 'B0' diagnostics require an external field "
+                f"Error: '{quantity}' diagnostics require an external field "
                 "(DipoleExternalField or UserDefinedExternalField)"
             )
-        self.quantity = "/EM_" + kwargs["quantity"]
+        if quantity == "B1" and "HybridModel" not in sim.model_options:
+            raise RuntimeError(
+                "Error: 'B1' diagnostics are for the hybrid model only, "
+                "the MHD model does not split its magnetic field"
+            )
+        self.quantity = "/EM_" + quantity
 
     def to_dict(self):
         return super().to_dict(type(self).type)
