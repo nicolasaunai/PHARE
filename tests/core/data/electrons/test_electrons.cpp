@@ -11,6 +11,7 @@
 #include "core/data/vecfield/vecfield.hpp"
 #include "core/data/electrons/electrons.hpp"
 #include "core/data/electromag/electromag.hpp"
+#include "core/numerics/ohm/ohm.hpp"
 #include "core/data/tensorfield/tensorfield.hpp"
 #include "core/data/ions/ion_population/ion_population.hpp"
 
@@ -21,11 +22,14 @@
 #include "tests/core/data/tensorfield/test_tensorfield_fixtures.hpp"
 
 
+#include <algorithm>
+#include <cmath>
 #include <string_view>
 
 using namespace PHARE::core;
 
-double const Te = 0.12;
+double const Te           = 0.12;
+double const densityFloor = 0.1; // not the default: it must come from the dict
 
 
 
@@ -93,6 +97,7 @@ PHARE::initializer::PHAREDict createDict()
 
     dict["electrons"]["pressure_closure"]["name"] = std::string{"isothermal"};
     dict["electrons"]["pressure_closure"]["Te"]   = Te;
+    dict["electrons"]["density_floor"]            = densityFloor;
 
     return dict;
 }
@@ -555,6 +560,154 @@ TYPED_TEST(ElectronsTest, ThatIsothermalPressureTermIsMinusTeGradLnNe)
             nonZero += term(c)(ijk...) != 0.;
         });
     EXPECT_GT(nonZero, 0);
+}
+
+
+
+
+// a patch the plasma fills only in part: a drifting population whose density goes through every
+// regime, down to nodes without any ion
+template<typename TypeInfo>
+struct PartlyEmptyPatchTest : public ElectronsTest<TypeInfo>
+{
+    using Base    = ElectronsTest<TypeInfo>;
+    using GridYee = Base::GridYee;
+
+    static constexpr std::array<double, 3> drift{1.5, -0.7, 0.3};
+    static constexpr std::array<double, 3> uniformB{0.4, 5., -2.};
+
+    UsableVecField<Base::dim> B{"B", this->layout, HybridQuantity::Vector::B};
+    UsableVecField<Base::dim> E{"E", this->layout, HybridQuantity::Vector::E};
+
+    PartlyEmptyPatchTest()
+    {
+        // 7 values: consecutive nodes differ along every direction of the patches used here
+        setDensity([](std::size_t const node) {
+            return std::array{1., 0.2, 1e-3, 1e-12, 0., 0., 0.}[node % 7];
+        });
+        for (std::size_t c = 0; c < 3; ++c)
+            fill(B[c], uniformB[c]);
+    }
+
+    static void fill(auto& field, double const value)
+    {
+        std::fill(std::begin(field), std::end(field), value);
+    }
+
+    void setDensity(auto const& densityAt)
+    {
+        for (std::size_t node = 0; node < this->ionChargeDensity.size(); ++node)
+        {
+            auto const n                             = densityAt(node);
+            this->protonParticleDensity.data()[node] = n;
+            this->ionChargeDensity.data()[node]      = n;
+            for (std::size_t c = 0; c < 3; ++c)
+            {
+                this->F[c].data()[node]          = n * drift[c];
+                this->chargeFlux[c].data()[node] = n * drift[c];
+            }
+        }
+    }
+
+    void updateElectronsWithCurrent(double const J)
+    {
+        for (std::size_t c = 0; c < 3; ++c)
+            fill(this->J[c], J);
+        this->electrons.update(this->layout);
+    }
+
+    void computeE()
+    {
+        auto const info
+            = OhmInfo{/*resistivity=*/0.01, /*hyperResistivity=*/0.01, HyperMode::spatial};
+        Ohm<GridYee>{info, this->layout}(this->ionChargeDensity, this->Ve, this->pressureTerm, B,
+                                         this->J, E);
+    }
+};
+
+TYPED_TEST_SUITE(PartlyEmptyPatchTest, ElectronsTupleInfos, );
+
+
+TYPED_TEST(PartlyEmptyPatchTest, ThatTheElectricFieldIsFinite)
+{
+    this->updateElectronsWithCurrent(0.5);
+    this->computeE();
+
+    for (auto const& Ecomp : this->E)
+        this->layout.evalOnBox(
+            Ecomp, [&](auto const&... ijk) { ASSERT_TRUE(std::isfinite(Ecomp(ijk...))); });
+}
+
+
+// Ve = F/n - J/max(n, n_f): the floor is under the current only
+TYPED_TEST(PartlyEmptyPatchTest, ThatTheDensityFloorBoundsTheCurrentVelocity)
+{
+    auto const J = 0.5;
+    this->updateElectronsWithCurrent(J);
+
+    auto const& n = this->electrons.density();
+    for (std::size_t c = 0; c < 3; ++c)
+        this->layout.evalOnBox(n, [&](auto const&... ijk) {
+            auto const ionVelocity = n(ijk...) > 0. ? this->drift[c] : 0.;
+            EXPECT_NEAR(this->Ve[c](ijk...), ionVelocity - J / std::max(n(ijk...), densityFloor),
+                        1e-13);
+        });
+}
+
+
+TYPED_TEST(PartlyEmptyPatchTest, ThatThePressureTermUsesTheDensityFloorOfTheDict)
+{
+    this->updateElectronsWithCurrent(0.);
+
+    auto expected
+        = UsableVecField<TestFixture::dim>{"expected", this->layout, HybridQuantity::Vector::E};
+    IsothermalPressureTerm<typename TestFixture::GridYee>{Te, ElectronDensityFloor{densityFloor}}(
+        this->layout, this->electrons.density(), expected);
+    for (std::size_t c = 0; c < 3; ++c)
+        this->layout.evalOnBox(expected[c], [&](auto const&... ijk) {
+            EXPECT_EQ(this->pressureTerm[c](ijk...), expected[c](ijk...));
+        });
+}
+
+
+// without a current the electrons move with the ions, however few they are
+TYPED_TEST(PartlyEmptyPatchTest, ThatElectronsFollowTheIonsWithoutCurrent)
+{
+    this->updateElectronsWithCurrent(0.);
+
+    auto const& n = this->electrons.density();
+    for (std::size_t c = 0; c < 3; ++c)
+        this->layout.evalOnBox(n, [&](auto const&... ijk) {
+            EXPECT_DOUBLE_EQ(this->Ve[c](ijk...), n(ijk...) > 0. ? this->drift[c] : 0.);
+        });
+}
+
+
+TYPED_TEST(PartlyEmptyPatchTest, ThatEIsMinusViCrossBInATenuousPlasmaWithoutCurrent)
+{
+    this->setDensity([](auto const) { return 1e-6; });
+    this->updateElectronsWithCurrent(0.);
+    this->computeE(); // no pressure term, n is uniform
+
+    auto const& Vi = this->drift;
+    auto const& B  = this->uniformB;
+    std::array const minusViCrossB{Vi[2] * B[1] - Vi[1] * B[2], Vi[0] * B[2] - Vi[2] * B[0],
+                                   Vi[1] * B[0] - Vi[0] * B[1]};
+    for (std::size_t c = 0; c < 3; ++c)
+        this->layout.evalOnBox(this->E[c], [&](auto const&... ijk) {
+            EXPECT_NEAR(this->E[c](ijk...), minusViCrossB[c], 1e-14);
+        });
+}
+
+
+TYPED_TEST(PartlyEmptyPatchTest, ThatTheIonBulkVelocityIsZeroWhereThereIsNoIon)
+{
+    this->ions.computeBulkVelocity();
+
+    auto const& n = this->protonParticleDensity;
+    for (std::size_t c = 0; c < 3; ++c)
+        for (std::size_t node = 0; node < n.size(); ++node)
+            EXPECT_DOUBLE_EQ(this->Vi[c].data()[node], n.data()[node] > 0. ? this->drift[c] : 0.);
 }
 
 

@@ -3,6 +3,7 @@
 
 #include "core/def.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
+#include "core/data/electrons/density_floor.hpp"
 #include "core/data/vecfield/vecfield_component.hpp"
 #include "core/numerics/pressure_term/pressure_term.hpp"
 #include "core/numerics/ion_friction/ion_friction.hpp"
@@ -26,8 +27,10 @@ public:
     using GridLayout = Ions::gridlayout_type;
     using Scalar     = GridLayout::Scalar;
 
-    StandardHybridElectronFluxComputer(Ions& ions, VecField& J)
-        : ions_{ions}
+    StandardHybridElectronFluxComputer(Ions& ions, VecField& J,
+                                       ElectronDensityFloor const& densityFloor)
+        : densityFloor_{densityFloor}
+        , ions_{ions}
         , J_{J}
         , Ve_{"StandardHybridElectronFluxComputer_Ve", HybridQuantity::Vector::V}
     {
@@ -94,8 +97,9 @@ public:
         auto const& Jx = J_(Component::X);
         auto const& Jy = J_(Component::Y);
         auto const& Jz = J_(Component::Z);
-        // Ve = (sum_s q_s F_s - J) / Ne, with Ne the total ion charge density.
-        // The ion bulk velocity is mass weighted and cannot be used here, see #1466
+        // Ve = F / Ne - J / max(Ne, n_f), with F = sum_s q_s F_s and Ne the total ion charge
+        // density. The ion bulk velocity is mass weighted and cannot be used here, see #1466.
+        // Only the Hall current J is floored: F / Ne is bounded by the particle velocities
         auto const& Fx = ions_.chargeFlux()(Component::X);
         auto const& Fy = ions_.chargeFlux()(Component::Y);
         auto const& Fz = ions_.chargeFlux()(Component::Z);
@@ -113,9 +117,11 @@ public:
             auto const JyOnVy = GridLayout::template project<Scalar::Jy, Scalar::Vy>(Jy, arr);
             auto const JzOnVz = GridLayout::template project<Scalar::Jz, Scalar::Vz>(Jz, arr);
 
-            Vex(arr) = (Fx(arr) - JxOnVx) / Ne(arr);
-            Vey(arr) = (Fy(arr) - JyOnVy) / Ne(arr);
-            Vez(arr) = (Fz(arr) - JzOnVz) / Ne(arr);
+            auto const n = Ne(arr);
+
+            Vex(arr) = electronVelocity_(Fx(arr), JxOnVx, n);
+            Vey(arr) = electronVelocity_(Fy(arr), JyOnVy, n);
+            Vez(arr) = electronVelocity_(Fz(arr), JzOnVz, n);
         });
     }
 
@@ -137,6 +143,15 @@ public:
     auto& getIons() const { return ions_; }
 
 private:
+    // F / n - J / max(n, n_f), 0 for the ion part where there is no ion. With a common
+    // denominator, so that n >= n_f gives (F - J) / n to the last bit
+    double electronVelocity_(double const F, double const J, double const n) const
+    {
+        auto const nHall = densityFloor_.floored(n);
+        return n == 0. ? -J / nHall : (F - J * (n / nHall)) / n;
+    }
+
+    ElectronDensityFloor densityFloor_;
     Ions ions_;
     VecField J_;
     VecField Ve_;
@@ -155,12 +170,13 @@ class IsothermalElectronPressureClosure
 public:
     using field_type = Field;
 
-    IsothermalElectronPressureClosure(PHARE::initializer::PHAREDict const& dict, Ions const& ions)
+    IsothermalElectronPressureClosure(PHARE::initializer::PHAREDict const& dict, Ions const& ions,
+                                      ElectronDensityFloor const& densityFloor)
         : ions_{ions}
         , Te_{dict["Te"].template to<double>()}
         , Pe_{"Pe", HybridQuantity::Scalar::P}
         , pressureTerm_{"pressureTerm", HybridQuantity::Vector::E}
-        , isothermalPressureTerm_{Te_}
+        , isothermalPressureTerm_{Te_, densityFloor}
     {
     }
 
@@ -247,8 +263,7 @@ class ElectronMomentModel
 
 public:
     ElectronMomentModel(PHARE::initializer::PHAREDict const& dict, Ions& ions, VecField& J)
-        : fluxComput_{ions, J}
-        , pressureClosure_{dict["pressure_closure"], fluxComput_.getIons()}
+        : ElectronMomentModel{dict, ions, J, ElectronDensityFloor::FROM(dict)}
     {
     }
 
@@ -308,6 +323,14 @@ public:
     NO_DISCARD VecField const* driftTerm() const { return fluxComput_.driftTerm(); }
 
 private:
+    // the Hall current and the pressure term take the same floor
+    ElectronMomentModel(PHARE::initializer::PHAREDict const& dict, Ions& ions, VecField& J,
+                        ElectronDensityFloor const& densityFloor)
+        : fluxComput_{ions, J, densityFloor}
+        , pressureClosure_{dict["pressure_closure"], fluxComput_.getIons(), densityFloor}
+    {
+    }
+
     FluxComputer fluxComput_;
     IsothermalElectronPressureClosure<Ions> pressureClosure_;
 };

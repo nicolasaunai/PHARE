@@ -610,6 +610,24 @@ class TestSimulation(unittest.TestCase):
             )
             self.assertEqual(self.model_method(mhd, "mhd_method"), method)
 
+    # ---- electrons ----
+
+    def test_electron_density_floor_reaches_the_dict(self):
+        self.tagging_simulation()
+        paths = dict(ph.ElectronModel(closure="isothermal", density_floor=0.2).dict_path())
+        self.assertEqual(paths["electrons/density_floor"], 0.2)
+
+    def test_electron_density_floor_must_be_finite_and_positive(self):
+        self.tagging_simulation()
+        for density_floor in (0.0, -0.1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                ph.ElectronModel(closure="isothermal", density_floor=density_floor)
+
+    def test_unknown_electron_closure_is_refused(self):
+        self.tagging_simulation()
+        with self.assertRaises(ValueError):
+            ph.ElectronModel(closure="polytropic")
+
     # ---- static refinement boxes may touch a non-periodic face, never a periodic edge ----
 
     def _boxes_sim(self, refinement_boxes, nonperiodic_x=True, nonperiodic_y=False):
