@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 using namespace PHARE::core;
 
@@ -70,6 +71,38 @@ struct IsothermalPressureTermTest : public ::testing::Test
         });
         return max;
     }
+
+    // nothing to check in 1D, where any term is curl free
+    static void expectCurlFreeTerm(GridLayout_t const& layout, Grid_t const& n)
+    {
+        auto term = VecField_t{"term", layout, HybridQuantity::Vector::E};
+        auto B    = VecField_t{"B", layout, HybridQuantity::Vector::B};
+        IsothermalPressureTerm<GridLayout_t>{Te}(layout, n, term);
+
+        auto maxTerm = 0.;
+        for (auto const c : {Component::X, Component::Y, Component::Z})
+            maxTerm = std::max(
+                maxTerm, maxAbs(layout, term(c), [&](auto... ijk) { return term(c)(ijk...); }));
+        EXPECT_GT(maxTerm, 0.01); // the noise does drive a pressure term
+
+        if constexpr (dim > 1)
+        {
+            auto const curlTerm  = curl(layout, term);
+            auto const tolerance = 1e-12 * maxTerm * layout.inverseMeshSize(Direction::X);
+            EXPECT_LT(
+                maxAbs(layout, B(Component::Z), [&](auto... ijk) { return curlTerm.z({ijk...}); }),
+                tolerance);
+            if constexpr (dim == 3)
+            {
+                EXPECT_LT(maxAbs(layout, B(Component::X),
+                                 [&](auto... ijk) { return curlTerm.x({ijk...}); }),
+                          tolerance);
+                EXPECT_LT(maxAbs(layout, B(Component::Y),
+                                 [&](auto... ijk) { return curlTerm.y({ijk...}); }),
+                          tolerance);
+            }
+        }
+    }
 };
 
 using TypeInfos
@@ -83,39 +116,54 @@ TYPED_TEST_SUITE(IsothermalPressureTermTest, TypeInfos);
 // applies, vanishes to round-off on a noisy density (#1527)
 TYPED_TEST(IsothermalPressureTermTest, ThatItIsCurlFree)
 {
-    auto constexpr dim = TestFixture::dim;
-    if constexpr (dim > 1)
-    {
-        auto const layout = TestFixture::layout(20);
-        auto const n      = TestFixture::noisyDensity(layout);
-        auto term = typename TestFixture::VecField_t{"term", layout, HybridQuantity::Vector::E};
-        auto B    = typename TestFixture::VecField_t{"B", layout, HybridQuantity::Vector::B};
+    auto const layout = TestFixture::layout(20);
+    TestFixture::expectCurlFreeTerm(layout, TestFixture::noisyDensity(layout));
+}
 
-        IsothermalPressureTerm<typename TestFixture::GridLayout_t>{TestFixture::Te}(layout, n,
-                                                                                    term);
 
-        auto maxTerm = 0.;
-        for (auto const c : {Component::X, Component::Y, Component::Z})
-            maxTerm = std::max(maxTerm, TestFixture::maxAbs(layout, term(c), [&](auto... ijk) {
-                                   return term(c)(ijk...);
-                               }));
-        EXPECT_GT(maxTerm, 0.01); // the noise does drive a pressure term
+// same next to vacuum: a noisy plasma cut by a slanted edge, no ion beyond it
+TYPED_TEST(IsothermalPressureTermTest, ThatItIsCurlFreeAcrossADensityStepToZero)
+{
+    auto const layout = TestFixture::layout(20);
+    auto n            = TestFixture::noisyDensity(layout);
+    layout.evalOnGhostBox(n, [&](auto const&... ijk) {
+        auto const x = layout.fieldNodeCoordinates(n, layout.localToAMR(Point{ijk...}.as_signed()));
+        auto slantedDistance = 0.;
+        for (std::size_t d = 0; d < TestFixture::dim; ++d)
+            slantedDistance += x[d] / (1. + d);
+        if (slantedDistance > 3.)
+            n(ijk...) = 0.;
+    });
+    TestFixture::expectCurlFreeTerm(layout, n);
+}
 
-        auto const curlTerm  = curl(layout, term);
-        auto const tolerance = 1e-12 * maxTerm * layout.inverseMeshSize(Direction::X);
-        EXPECT_LT(TestFixture::maxAbs(layout, B(Component::Z),
-                                      [&](auto... ijk) { return curlTerm.z({ijk...}); }),
-                  tolerance);
-        if constexpr (dim == 3)
-        {
-            EXPECT_LT(TestFixture::maxAbs(layout, B(Component::X),
-                                          [&](auto... ijk) { return curlTerm.x({ijk...}); }),
-                      tolerance);
-            EXPECT_LT(TestFixture::maxAbs(layout, B(Component::Y),
-                                          [&](auto... ijk) { return curlTerm.y({ijk...}); }),
-                      tolerance);
-        }
-    }
+
+// ln(n) above the density floor n_f, its tangent at n_f below: same value and same slope at n_f
+TYPED_TEST(IsothermalPressureTermTest, ThatTheFlooredLogIsContinuousWithItsSlope)
+{
+    auto const n_f  = 0.2;
+    auto const term = IsothermalPressureTerm<typename TestFixture::GridLayout_t>{
+        TestFixture::Te, ElectronDensityFloor{n_f}};
+    auto const slope = [&](double const from, double const to) {
+        return (term.flooredLog(to) - term.flooredLog(from)) / (to - from);
+    };
+
+    for (auto const n : {n_f, 0.3, 1., 7.})
+        EXPECT_EQ(term.flooredLog(n), std::log(n));
+
+    auto const dn = 1e-6 * n_f;
+    EXPECT_NEAR(slope(n_f - dn, n_f), 1. / n_f, 1e-5);
+    EXPECT_NEAR(slope(n_f, n_f + dn), 1. / n_f, 1e-5);
+    EXPECT_NEAR(slope(0., n_f), 1. / n_f, 1e-12);
+    EXPECT_DOUBLE_EQ(term.flooredLog(0.), std::log(n_f) - 1.);
+}
+
+
+TEST(ElectronDensityFloorTest, ThatItMustBeFiniteAndPositive)
+{
+    EXPECT_THROW(ElectronDensityFloor{0.}, std::runtime_error);
+    EXPECT_THROW(ElectronDensityFloor{-1.}, std::runtime_error);
+    EXPECT_THROW(ElectronDensityFloor{std::numeric_limits<double>::infinity()}, std::runtime_error);
 }
 
 

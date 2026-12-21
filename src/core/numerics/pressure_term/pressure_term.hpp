@@ -2,10 +2,12 @@
 #define PHARE_CORE_NUMERICS_PRESSURE_TERM_HPP
 
 #include "core/data/field/field.hpp"
+#include "core/data/electrons/density_floor.hpp"
 #include "core/utilities/scratch.hpp"
 #include "core/data/vecfield/vecfield_component.hpp"
 #include "core/numerics/differential_operators.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -23,14 +25,26 @@ namespace PHARE::core
 
 // Isothermal closure, Pe = Te n with a uniform Te: the pressure term is -Te grad(ln n), the
 // discrete gradient of the node quantity Te ln(n).
-// n is primal, so grad(ln n) lands on the E edges. n must be > 0 on the domain nodes.
+// n is primal, so grad(ln n) lands on the E edges.
+//
+// Below the density floor n_f, ln(n) is replaced by its tangent at n_f: the term is then
+// -grad(Pe)/n_f, continuous at n_f and finite where n = 0. It is still the gradient of a node
+// quantity, so it creates no magnetic field at the edge of an empty region either.
 template<typename GridLayout>
 class IsothermalPressureTerm
 {
 public:
-    explicit IsothermalPressureTerm(double const Te)
+    explicit IsothermalPressureTerm(double const Te, ElectronDensityFloor const& densityFloor
+                                                     = ElectronDensityFloor{})
         : Te_{Te}
+        , densityFloor_{densityFloor}
     {
+    }
+
+    // ln(n) for n >= n_f, ln(n_f) + n/n_f - 1 below
+    double flooredLog(double const n) const
+    {
+        return std::log(densityFloor_.floored(n)) + std::min(n / densityFloor_.value() - 1., 0.);
     }
 
     template<typename Density, typename VecField>
@@ -38,14 +52,15 @@ public:
     {
         using NodeField = Field<GridLayout::dimension, typename Density::physical_quantity_type>;
 
-        // ln(n) lives in a scratch buffer, held until the term is written. The gradient
+        // The floored ln(n) lives in a scratch buffer, held until the term is written. The gradient
         // on E's domain box reads n on domain nodes only, so ln(n) is computed there only: its
         // ghost nodes keep whatever the buffer held before, and are never read.
         Scratch<typename NodeField::value_type> scratch{n.size()};
-        auto lnN = NodeField{"lnN", n.physicalQuantity(), scratch.data(), n.shape()};
-        layout.evalOnBox(n, [&](auto const&... ijk) { lnN(ijk...) = std::log(n(ijk...)); });
+        auto flooredLnN = NodeField{"flooredLnN", n.physicalQuantity(), scratch.data(), n.shape()};
+        layout.evalOnBox(n,
+                         [&](auto const&... ijk) { flooredLnN(ijk...) = flooredLog(n(ijk...)); });
 
-        auto const gradLnN = grad(layout, lnN);
+        auto const gradFlooredLnN = grad(layout, flooredLnN);
         auto const fill    = [&](auto& component, auto const& partial) {
             if (layout.centering(component) != partial.centering())
                 throw std::runtime_error(
@@ -55,13 +70,14 @@ public:
                 component(ijk...) = -Te_ * partial({ijk...});
             });
         };
-        fill(pressureTerm(Component::X), gradLnN.x);
-        fill(pressureTerm(Component::Y), gradLnN.y);
-        fill(pressureTerm(Component::Z), gradLnN.z);
+        fill(pressureTerm(Component::X), gradFlooredLnN.x);
+        fill(pressureTerm(Component::Y), gradFlooredLnN.y);
+        fill(pressureTerm(Component::Z), gradFlooredLnN.z);
     }
 
 private:
     double Te_;
+    ElectronDensityFloor densityFloor_;
 };
 
 } // namespace PHARE::core

@@ -11,6 +11,7 @@
 #include "core/data/vecfield/vecfield.hpp"
 #include "core/data/electrons/electrons.hpp"
 #include "core/data/electromag/electromag.hpp"
+#include "core/numerics/ohm/ohm.hpp"
 #include "core/data/tensorfield/tensorfield.hpp"
 #include "core/data/ions/ion_population/ion_population.hpp"
 
@@ -21,11 +22,14 @@
 #include "tests/core/data/tensorfield/test_tensorfield_fixtures.hpp"
 
 
+#include <algorithm>
+#include <cmath>
 #include <string_view>
 
 using namespace PHARE::core;
 
-double const Te = 0.12;
+double const Te           = 0.12;
+double const densityFloor = 0.1; // not the default: it must come from the dict
 
 
 
@@ -93,6 +97,7 @@ PHARE::initializer::PHAREDict createDict()
 
     dict["electrons"]["pressure_closure"]["name"] = std::string{"isothermal"};
     dict["electrons"]["pressure_closure"]["Te"]   = Te;
+    dict["electrons"]["density_floor"]            = densityFloor;
 
     return dict;
 }

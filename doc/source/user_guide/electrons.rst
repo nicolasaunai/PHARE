@@ -63,6 +63,27 @@ field, then gets :math:`\mathbf{E}` from Ohm's law (in
 The equations and how they are solved are in :doc:`/theory/hybridpic`.
 
 
+Regions with few or no ions
+---------------------------
+
+Ohm's law divides by the density, which has no meaning where there is no ion
+(a wake, the inside of a planet, an expansion into vacuum). Below
+``density_floor``, written :math:`n_f`, PHARE therefore:
+
+* takes :math:`n_f` instead of :math:`n_e` under the current only,
+  :math:`\mathbf{V}_e = \sum_s q_s n_s \mathbf{V}_s / n_e
+  - \mathbf{J}/\max(n_e, n_f)`: the ions, however few, still carry the field
+  with them. The ion part is 0 where there is no ion;
+* takes :math:`-\nabla P_e / n_f` as pressure term. It is still the gradient of
+  a function of the density, so it creates no magnetic field at the edge of an
+  empty region.
+
+A run where the density stays above :math:`n_f` is not changed at all. If your
+plasma is really more tenuous than 0.05 somewhere, lower the floor. It does not
+protect against a time step too large for the whistler waves, whose speed grows
+as :math:`|\mathbf{B}|/\max(n_e, n_f)`.
+
+
 Why hyper-resistivity
 ---------------------
 
@@ -107,6 +128,10 @@ Options
      - electron temperature, uniform and constant (pressure = ``Te`` times
        density)
      - 0.1
+   * - ``density_floor``
+     - :math:`n_f`, density used by Ohm's law below that value (see above);
+       must be > 0
+     - 0.05
 
 In ``Simulation``:
 
@@ -141,9 +166,8 @@ Common mistakes
 
 * ``RuntimeError: Error - no electrons registered to this Simulation`` — a
   hybrid run needs ``ph.ElectronModel(...)``.
-* ``AttributeError: 'NoneType' object has no attribute 'dict_path'`` (inside an
-  error from ``Simulator.setup()``) — ``closure`` is not ``"isothermal"``, the
-  only closure that exists. Check the spelling.
+* ``ValueError: Error: electron closure '...' is not supported`` — ``closure`` is
+  not ``"isothermal"``, the only closure that exists. Check the spelling.
 * ``ValueError: Error: hyper_mode should be 'constant' or 'spatial'`` — the
   value is case-sensitive.
 * Grid-scale wiggles in E or B that grow with time — the hyper-resistivity may

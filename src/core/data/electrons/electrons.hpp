@@ -3,6 +3,7 @@
 
 #include "core/def.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
+#include "core/data/electrons/density_floor.hpp"
 #include "core/data/vecfield/vecfield_component.hpp"
 #include "core/utilities/array.hpp"
 #include "core/utilities/point/point.hpp"
@@ -30,8 +31,10 @@ public:
 
     static constexpr auto dimension = GridLayout::dimension;
 
-    StandardHybridElectronFluxComputer(Ions& ions, VecField& J)
-        : ions_{ions}
+    StandardHybridElectronFluxComputer(Ions& ions, VecField& J,
+                                       ElectronDensityFloor const& densityFloor)
+        : densityFloor_{densityFloor}
+        , ions_{ions}
         , J_{J}
         , electronFlux_{"StandardHybridElectronFluxComputer_flux", HybridQuantity::Vector::J}
     {
@@ -158,6 +161,7 @@ private:
         });
     }
 
+    ElectronDensityFloor densityFloor_;
     Ions ions_;
     VecField J_;
     VecField electronFlux_;
@@ -176,12 +180,13 @@ class IsothermalElectronPressureClosure
 public:
     using field_type = Field;
 
-    IsothermalElectronPressureClosure(PHARE::initializer::PHAREDict const& dict, Ions const& ions)
+    IsothermalElectronPressureClosure(PHARE::initializer::PHAREDict const& dict, Ions const& ions,
+                                      ElectronDensityFloor const& densityFloor)
         : ions_{ions}
         , Te_{dict["Te"].template to<double>()}
         , Pe_{"Pe", HybridQuantity::Scalar::P}
         , pressureTerm_{"pressureTerm", HybridQuantity::Vector::E}
-        , isothermalPressureTerm_{Te_}
+        , isothermalPressureTerm_{Te_, densityFloor}
     {
     }
 
@@ -268,8 +273,7 @@ class ElectronMomentModel
 
 public:
     ElectronMomentModel(PHARE::initializer::PHAREDict const& dict, Ions& ions, VecField& J)
-        : fluxComput_{ions, J}
-        , pressureClosure_{dict["pressure_closure"], fluxComput_.getIons()}
+        : ElectronMomentModel{dict, ions, J, ElectronDensityFloor::FROM(dict)}
     {
     }
 
@@ -334,6 +338,14 @@ public:
     NO_DISCARD VecField const* driftTerm() const { return fluxComput_.driftTerm(); }
 
 private:
+    // the Hall current and the pressure term take the same floor
+    ElectronMomentModel(PHARE::initializer::PHAREDict const& dict, Ions& ions, VecField& J,
+                        ElectronDensityFloor const& densityFloor)
+        : fluxComput_{ions, J, densityFloor}
+        , pressureClosure_{dict["pressure_closure"], fluxComput_.getIons(), densityFloor}
+    {
+    }
+
     FluxComputer fluxComput_;
     IsothermalElectronPressureClosure<Ions> pressureClosure_;
 };
