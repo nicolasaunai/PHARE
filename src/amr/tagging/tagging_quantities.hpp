@@ -61,7 +61,10 @@ inline std::map<std::string, QuantitySpec> parseQuantities(initializer::PHAREDic
 
 
 /**
- * @brief The magnetic field of the model.
+ * @brief The magnetic field of the model, the one it evolves.
+ *
+ * With an external field B0, the hybrid model evolves B1 = B - B0: a static field, as the steep
+ * one next to a dipole, asks for no refinement.
  *
  * @tparam Model The physical model
  * @param model The physical model
