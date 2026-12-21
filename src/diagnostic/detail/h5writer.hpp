@@ -259,6 +259,8 @@ void H5Writer<ModelView>::dump(std::vector<DiagnosticProperties*> const& diagnos
     if constexpr (solver::is_hybrid_model_v<Model_t>)
         fileAttributes_["interpOrder"] = GridLayout::options.interp_order;
     fileAttributes_["layoutType"] = modelView_.getLayoutTypeString();
+    if (modelView_.externalFieldInB()) // read by pharesee: J is not the curl of EM_B
+        fileAttributes_["external_field_in_B"] = std::size_t{1};
     fileAttributes_["domain_box"] = modelView_.domainBox();
     fileAttributes_["cell_width"] = modelView_.cellWidth();
     fileAttributes_["origin"]     = modelView_.origin();

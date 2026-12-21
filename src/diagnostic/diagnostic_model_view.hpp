@@ -3,6 +3,7 @@
 
 #include "core/def.hpp"
 #include "core/models/quantities/mhd_quantities.hpp"
+#include "core/models/total_magnetic_field.hpp"
 #include "mpi/mpi_utils.hpp"
 
 #include "amr/amr_constants.hpp"
@@ -15,6 +16,7 @@
 
 #include <SAMRAI/xfer/RefineAlgorithm.h>
 
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -169,7 +171,20 @@ public:
         declareMomentumTensorAlgos();
     }
 
-    NO_DISCARD VecField& getB() const { return this->model_.state.electromag.B; }
+    //! the total magnetic field of the patch the model is set on, valid until the next call
+    NO_DISCARD VecField& getB()
+    {
+        return *totalB_.emplace(this->model_.externalFieldManager.state(), getB1());
+    }
+
+    //! getB holds an external field besides the evolved one
+    NO_DISCARD bool externalFieldInB() const
+    {
+        return this->model_.externalFieldManager.isEnabled();
+    }
+
+    //! the evolved magnetic field: the total one without an external field
+    NO_DISCARD VecField& getB1() const { return this->model_.state.electromag.B; }
 
     NO_DISCARD VecField& getE() const { return this->model_.state.electromag.E; }
 
@@ -283,6 +298,7 @@ protected:
     };
 
     std::vector<MTAlgo> MTAlgos;
+    std::optional<core::TotalMagneticField<VecField>> totalB_;
     Field tmpField_{"PHARE_sumField", core::HybridQuantity::Scalar::rho};
     VecField tmpVec_{"PHARE_sumVec", core::HybridQuantity::Vector::V};
     TensorFieldT tmpTensor_{"PHARE_sumTensor", core::HybridQuantity::Tensor::M};
@@ -328,6 +344,14 @@ public:
     NO_DISCARD VecField& getB() { return this->model_.state.B; }
 
     NO_DISCARD VecField& getB0() { return this->model_.externalFieldManager.state().B0(); }
+
+    //! the MHD solver does not use the external field
+    NO_DISCARD bool externalFieldInB() const { return false; }
+
+    NO_DISCARD VecField& getB1()
+    {
+        throw std::runtime_error("the MHD model does not split its magnetic field, it has no B1");
+    }
 
     NO_DISCARD Field& getEtot() { return this->model_.state.Etot; }
 

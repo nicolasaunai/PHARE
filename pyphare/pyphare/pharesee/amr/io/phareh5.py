@@ -72,6 +72,9 @@ _HYBRID_KEYS = {
     "EM_B0_x": "B0x",
     "EM_B0_y": "B0y",
     "EM_B0_z": "B0z",
+    "EM_B1_x": "B1x",
+    "EM_B1_y": "B1y",
+    "EM_B1_z": "B1z",
     "EM_E_x": "Ex",
     "EM_E_y": "Ey",
     "EM_E_z": "Ez",
@@ -103,6 +106,9 @@ _MHD_KEYS = {
     "EM_B0_x": "B0x",
     "EM_B0_y": "B0y",
     "EM_B0_z": "B0z",
+    "EM_B1_x": "B1x",
+    "EM_B1_y": "B1y",
+    "EM_B1_z": "B1z",
     "EM_E_x": "Ex",
     "EM_E_y": "Ey",
     "EM_E_z": "Ez",
@@ -118,7 +124,8 @@ _MHD_KEYS = {
 }
 _VECTOR = ("x", "y", "z")
 _TENSOR = ("xx", "xy", "xz", "yy", "yz", "zz")
-_B_DATASETS = ("EM_B_x", "EM_B_y", "EM_B_z")
+# the files a curl or a divergence can be read from: B, and the evolved field B1
+_B_DATASETS = (("EM_B_x", "EM_B_y", "EM_B_z"), ("EM_B1_x", "EM_B1_y", "EM_B1_z"))
 
 
 def file_model(dataset_names, interp_order) -> str:
@@ -1200,7 +1207,7 @@ class H5Backend:
         return got[0]
 
     def read_derived(self, kind, time, level, file_ids, out, dst_start) -> None:
-        """Yee-exact derived quantity of an EM_B file, averaged to nodes, into `out`.
+        """Yee-exact derived quantity of an EM_B or EM_B1 file, averaged to nodes, into `out`.
 
         kind "J_yee"    : master's GetJ stencil (pharesee/run/utils.py:6-115) on
                           the raw Yee B of each patch, then each J component
@@ -1211,13 +1218,13 @@ class H5Backend:
                           the node-averaged B.
         Same arguments, layout and errors as read_into. Computed in float64
         (differences of B in the file's dtype, like master), written in out's
-        dtype. Raises ValueError for another kind or a file that is not EM_B.
+        dtype. Raises ValueError for another kind or a file of another field.
         """
         if kind not in ("J_yee", "divB_yee"):
             raise ValueError(f"kind={kind!r}: use 'J_yee' or 'divB_yee'")
-        if tuple(self._datasets) != _B_DATASETS:
+        if tuple(self._datasets) not in _B_DATASETS:
             raise ValueError(
-                f"{self._path}: {kind} needs the magnetic field file (EM_B.h5), "
+                f"{self._path}: {kind} needs a magnetic field file (EM_B.h5 or EM_B1.h5), "
                 f"this file has {self._datasets}"
             )
         key, li = self._level(time, level)

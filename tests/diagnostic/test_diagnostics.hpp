@@ -5,6 +5,7 @@
 // PHARE_DIAG_DOUBLES default that h5writer.hpp requires: keep it first.
 #include "tests/simulator/per_test.hpp"
 
+#include "core/models/total_magnetic_field.hpp"
 #include "diagnostic/detail/h5writer.hpp"
 #include "diagnostic/diagnostic_model_view.hpp"
 
@@ -160,9 +161,13 @@ void validateElectromagDump(Simulator& sim, Hi5Diagnostic& hi5)
 
     auto visit = [&](GridLayout& layout, std::string patchID, std::size_t iLevel) {
         auto path = hi5.getPatchPath(iLevel, patchID) + "/";
-        checkVF(layout, path, "EM_B", hybridModel.state.electromag.B);
-        checkVF(layout, path, "EM_E", hybridModel.state.electromag.E);
-        checkVF(layout, path, "EM_B0", hybridModel.externalFieldManager.state().B0());
+        auto const& em            = hybridModel.state.electromag;
+        auto const& externalField = hybridModel.externalFieldManager.state();
+        core::TotalMagneticField const B{externalField, em.B};
+        checkVF(layout, path, "EM_B", *B);
+        checkVF(layout, path, "EM_B1", em.B);
+        checkVF(layout, path, "EM_E", em.E);
+        checkVF(layout, path, "EM_B0", externalField.B0());
     };
 
     PHARE::amr::visitHierarchy<GridLayout>(*sim.hierarchy, *hybridModel.resourcesManager, visit, 0,
@@ -255,6 +260,7 @@ void validateAttributes(Simulator& sim, Hi5Diagnostic& hi5)
     std::vector<std::string> h5FileTypes{"/EM_B",
                                          "/EM_E",
                                          "/EM_B0",
+                                         "/EM_B1",
                                          "/ions/charge_density",
                                          "/ions/mass_density",
                                          "/ions/bulkVelocity"};

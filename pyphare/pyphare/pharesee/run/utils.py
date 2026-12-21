@@ -60,15 +60,17 @@ def _current2d(bx, by, bz, dx, dy):
     return jx, jy, jz
 
 
-def _compute_current(patchdatas, **kwargs):
-    reference_pd = patchdatas["Bx"]  # take Bx as a reference, but could be any other
+def _compute_current(patchdatas, field_name="B", **kwargs):
+    """J = curl of the field ``field_name`` of the patch data: "B", or "B1" (evolved field)."""
+    # take the x component as a reference, but could be any other
+    reference_pd = patchdatas[f"{field_name}x"]
 
     ndim = reference_pd.box.ndim
     if ndim == 1:
-        By = patchdatas["By"].dataset[:]
-        xby = patchdatas["By"].x
-        Bz = patchdatas["Bz"].dataset[:]
-        xbz = patchdatas["Bz"].x
+        By = patchdatas[f"{field_name}y"].dataset[:]
+        xby = patchdatas[f"{field_name}y"].x
+        Bz = patchdatas[f"{field_name}z"].dataset[:]
+        xbz = patchdatas[f"{field_name}z"].x
         Jy, Jz = _current1d(By, Bz, xby, xbz)
         return (
             {"name": "Jy", "data": Jy, "centering": "primal"},
@@ -76,9 +78,9 @@ def _compute_current(patchdatas, **kwargs):
         )
 
     elif ndim == 2:
-        Bx = patchdatas["Bx"].dataset[:]
-        By = patchdatas["By"].dataset[:]
-        Bz = patchdatas["Bz"].dataset[:]
+        Bx = patchdatas[f"{field_name}x"].dataset[:]
+        By = patchdatas[f"{field_name}y"].dataset[:]
+        Bz = patchdatas[f"{field_name}z"].dataset[:]
 
         dx, dy = reference_pd.dl
 
