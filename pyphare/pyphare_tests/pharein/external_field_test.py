@@ -10,6 +10,8 @@ from pyphare.pharein.external_field import (
     ExternalMagneticField,
     UserDefinedExternalField,
 )
+from pyphare.pharein.initialize.hybrid import _populate_external_field_at_inflow_faces
+from pyphare.pharein.maxwellian_fluid_model import MaxwellianFluidModel
 from pyphare.pharein.uniform_model import UniformModel
 
 
@@ -41,10 +43,24 @@ def dazdt_2d_keyword_only(x, y, *, t):
     return x + y
 
 
-def declare_simulation(ndim):
+def declare_simulation(ndim, model="MHDModel", **kwargs):
+    """MHD unless told otherwise: the hybrid model refuses some of the external fields."""
     global_vars.sim = None
+    if model == "MHDModel":
+        kwargs = dict(
+            gamma=5.0 / 3.0,
+            reconstruction="constant",
+            riemann="rusanov",
+            mhd_timestepper="euler",
+            **kwargs,
+        )
     return simulation.Simulation(
-        time_step=0.001, time_step_nbr=10, cells=(20,) * ndim, dl=(0.1,) * ndim
+        time_step=0.001,
+        time_step_nbr=10,
+        cells=(20,) * ndim,
+        dl=(0.1,) * ndim,
+        model_options=[model],
+        **kwargs,
     )
 
 
@@ -481,6 +497,134 @@ class TestSimulationExternalField(SimulationResetting):
         UserDefinedExternalField(a0z=az_2d)
         diag = ElectromagDiagnostics(quantity="B0", write_timestamps=[0.0])
         self.assertEqual(diag.quantity, "/EM_B0")
+
+
+@ddt
+class TestHybridExternalField(SimulationResetting):
+    @staticmethod
+    def reflective(directions):
+        return {
+            f"{direction}{side}": {"type": "reflective"}
+            for direction in directions
+            for side in ("lower", "upper")
+        }
+
+    def test_a_time_dependent_field_is_refused(self):
+        sim = declare_simulation(2, "HybridModel")
+        with self.assertRaisesRegex(ValueError, "must be static"):
+            UserDefinedExternalField(a0z=az_2d_t, da0z_dt=dazdt_2d)
+        self.assertIsNone(sim.external_field)
+
+    @data("", "x", "y")
+    def test_a_dipole_in_a_periodic_direction_is_refused(self, closed):
+        sim = declare_simulation(
+            2, "HybridModel", domain_boundaries=self.reflective(closed)
+        )
+        with self.assertRaisesRegex(ValueError, "not periodic"):
+            DipoleExternalField(**_dipole)
+        self.assertIsNone(sim.external_field)
+
+    def test_a_dipole_in_a_closed_box_is_accepted(self):
+        sim = declare_simulation(
+            2, "HybridModel", domain_boundaries=self.reflective("xy")
+        )
+        dipole = DipoleExternalField(**_dipole)
+        self.assertIs(sim.external_field, dipole)
+
+    @data((2, (0.5, -1.0)), (3, (0.5, -1.0, 2.0)))
+    @unpack
+    def test_field_of_a_dipole(self, ndim, moment):
+        """(d (m.r) r / r^2 - m) / (S r^d) in dimension d, S = 2 pi (d - 1), and the uniform
+        (d - 1) m / (S radius^d) inside the radius; second order in the mesh size."""
+        position, radius = np.full((ndim, 1), 0.7), 0.5
+        m = np.reshape(moment, (ndim, 1))
+        rng = np.random.default_rng(0)
+        directions = rng.normal(size=(ndim, 20))
+        directions /= np.linalg.norm(directions, axis=0)
+
+        inside = np.linspace(0.05, 0.4, 20) * directions
+        uniform = np.broadcast_to((ndim - 1) * m / radius**ndim, inside.shape)
+        outside = np.linspace(0.6, 1.2, 20) * directions
+        r2 = np.sum(outside**2, axis=0)
+        dipolar = (ndim * np.sum(m * outside, axis=0) * outside / r2 - m) / r2 ** (
+            ndim / 2
+        )
+
+        declare_simulation(ndim)
+        dipole = DipoleExternalField(
+            position=position.ravel(), moment=moment, radius=radius
+        )
+        errors = []
+        for dl in (0.02, 0.01):
+            dipole.mesh_size = (dl,) * ndim
+            for r, expected in ((inside, uniform), (outside, dipolar)):
+                B0 = dipole.field(*(position + r))[:ndim] * 2 * np.pi * (ndim - 1)
+                errors.append(np.max(np.abs(B0 - expected)))
+        coarse_inside, coarse_outside, fine_inside, fine_outside = errors
+        self.assertLess(max(coarse_inside, fine_inside), 1e-11)
+        self.assertLess(coarse_outside, 0.03)
+        self.assertAlmostEqual(coarse_outside / fine_outside, 4.0, delta=0.1)
+
+    def test_field_next_to_a_point_dipole_is_finite(self):
+        """The potential is 0 on the dipole itself, as in the C++ updater."""
+        declare_simulation(2)  # mesh size 0.1
+        dipole = DipoleExternalField(position=(0.5, 0.5), moment=(0.0, 2.0), radius=0)
+        B0 = dipole.field([0.55], [0.5])
+        # A_z(0.6) = -m_y / (2 pi 0.1), B_y = -(A_z(0.6) - A_z(0.5)) / 0.1
+        np.testing.assert_allclose(B0[1], 2.0 / (2 * np.pi * 0.1**2), rtol=1e-12)
+        self.assertTrue(np.all(np.isfinite(B0)))
+
+    def test_field_of_a_user_potential(self):
+        declare_simulation(2, "HybridModel")
+        field = UserDefinedExternalField(a0z=lambda x, y: x * y + 0.5 * y).field
+        x, y = np.array([0.1, 1.0, 1.9]), np.array([0.3, 1.7, 0.2])
+        np.testing.assert_allclose(field(x, y), [x + 0.5, -y, 0 * x], rtol=0, atol=1e-9)
+
+    def test_every_inflow_face_takes_the_external_field(self):
+        wind = {
+            "type": "super-magnetofast-hybrid-inflow",
+            "B": (0.0, 0.0, 0.0),
+            "velocity": (5.0, 0.0, 0.0),
+            "populations": {"protons": {"density": 1.0, "vth": (0.1,) * 3}},
+        }
+        faces = {**self.reflective("xy"), "xlower": wind, "yupper": wind}
+        sim = declare_simulation(2, "HybridModel", domain_boundaries=faces)
+        B0 = DipoleExternalField(**_dipole).field
+
+        dp = RecordingPopulator()
+        _populate_external_field_at_inflow_faces(dp, sim)
+
+        path = "simulation/grid/domain_boundaries"
+        self.assertEqual(
+            sorted(dp.written),
+            [f"{path}/{f}/external_B/{c}" for f in ("xlower", "yupper") for c in "xyz"],
+        )
+        x, y, t = np.array([0.0, 0.1]), np.array([0.3, 1.2]), 3.0
+        for i, c in enumerate("xyz"):
+            external_B = dp.written[f"{path}/yupper/external_B/{c}"]
+            np.testing.assert_array_equal(np.asarray(external_B(x, y, t)), B0(x, y)[i])
+
+    def test_the_model_field_is_the_evolved_one(self):
+        """bx = 1 by default is for a run without external field."""
+        for declared, expected in ((False, 1.0), (True, 0.0)):
+            sim = declare_simulation(2, "HybridModel")
+            if declared:
+                UserDefinedExternalField(a0z=az_2d)
+            MaxwellianFluidModel(protons={"charge": 1})
+            self.assertEqual(sim.model.model_dict["bx"](0.5, 0.5), expected)
+
+    def test_b1_diagnostics(self):
+        declare_simulation(2, "HybridModel")
+        with self.assertRaisesRegex(RuntimeError, "require an external field"):
+            ElectromagDiagnostics(quantity="B1", write_timestamps=[0.0])
+        UserDefinedExternalField(a0z=az_2d)
+        diag = ElectromagDiagnostics(quantity="B1", write_timestamps=[0.0])
+        self.assertEqual(diag.quantity, "/EM_B1")
+
+        declare_simulation(2, "MHDModel")
+        UserDefinedExternalField(a0z=az_2d)
+        with self.assertRaisesRegex(RuntimeError, "hybrid model only"):
+            ElectromagDiagnostics(quantity="B1", write_timestamps=[0.0])
 
 
 if __name__ == "__main__":
