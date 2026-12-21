@@ -3,6 +3,7 @@
 
 #include "phare_mpi.hpp" // IWYU pragma: keep
 #include "core/models/quantities/hybrid_quantities.hpp"
+#include "core/models/total_magnetic_field.hpp"
 #include "core/numerics/ohm/ohm.hpp"
 #include "core/numerics/mask_layer/mask_layer.hpp"
 #include "core/numerics/ampere/ampere.hpp"
@@ -713,7 +714,8 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     auto& rm                = *model.resourcesManager;
     auto const& levelBoxing = boxing[level.getLevelNumber()].patches;
 
-    auto& ions = model.state.ions;
+    auto& ions          = model.state.ions;
+    auto& externalField = model.externalFieldManager.state();
     try
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons");
@@ -724,10 +726,14 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
         }
         else
         {
-            for (auto& patch : rm.enumerate(level, ions, electromagAvg_))
+            for (auto& patch : rm.enumerate(level, ions, electromagAvg_, externalField))
+            {
+                // in place: average_ sets B average again before the next push
+                core::addExternalField(externalField, electromagAvg_.B);
                 ionUpdater_.updatePopulations(ions, electromagAvg_,
                                               levelBoxing.at(amr::to_string(patch->getGlobalId())),
                                               dt, mode);
+            }
         }
     }
     catch (core::DictionaryException const& ex)

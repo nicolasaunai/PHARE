@@ -96,6 +96,10 @@ public:
         , externalFieldManager{model_name, dict}
         , resourcesManager{_resourcesManager}
     {
+        if (externalFieldManager.isTimeDependent())
+            throw std::runtime_error("HybridModel: the external field must be static, the solver "
+                                     "has no dB0/dt term.");
+
         // Boundary conditions are registered for rho, B and E, and one particle condition per ion
         // population. The ion flux has none: the moments are not read in the physical ghosts.
         std::vector<core::HybridQuantity::Scalar> const scalarQuantities = {

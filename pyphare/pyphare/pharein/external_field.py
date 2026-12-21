@@ -174,6 +174,14 @@ def _check_finite_derivatives(derivatives, points, t, step):
         )
 
 
+def _is_hybrid(sim):
+    return "HybridModel" in sim.model_options
+
+
+def _curl(jacobians):
+    return np.einsum("ijk,kjp->ip", _LEVI_CIVITA, jacobians)
+
+
 def _check_curl_free(potential, sim, is_time_dependent):
     from scipy.differentiate import hessian, jacobian
 
@@ -212,7 +220,7 @@ def _check_curl_free(potential, sim, is_time_dependent):
 
         _check_finite_derivatives(jacobians, points, t, step)
 
-        b0 = np.einsum("ijk,kjp->ip", _LEVI_CIVITA, jacobians)
+        b0 = _curl(jacobians)
         roundoff = (
             _CURL_ROUNDOFF_FACTOR * np.finfo(float).eps * magnitude.max() / step**2
         )
@@ -248,7 +256,9 @@ class ExternalMagneticField:
     declare a :class:`~pyphare.pharein.DipoleExternalField` or a
     :class:`~pyphare.pharein.UserDefinedExternalField`.
 
-    'type' names the C++ ExternalFieldUpdaterType member a declaration maps onto.
+    'type' names the C++ ExternalFieldUpdaterType member a declaration maps onto. A subclass
+    sets 'potential' (three functions of the coordinates and the time) and 'mesh_size' (of
+    level 0), which :meth:`field` reads.
     """
 
     type = None
@@ -270,6 +280,27 @@ class ExternalMagneticField:
             raise RuntimeError("An external field is already declared")
         return sim
 
+    def field(self, *coordinates):
+        """A static B0 at the points of the given coordinates (one array per dimension), as an
+        array of shape (3, points).
+
+        The differences of the potential are taken over the level-0 mesh: at the B points of
+        level 0 this is, to round-off, the B0 the solver holds. On a refined level the solver
+        takes them over the finer mesh.
+
+        :meta private:
+        """
+        points = np.array([np.asarray(x, dtype=float).ravel() for x in coordinates])
+        jacobians = np.zeros((3, 3, points.shape[1]))
+        half_cells = 0.5 * np.diag(self.mesh_size)
+        for direction, dl in enumerate(self.mesh_size):
+            half_cell = half_cells[:, [direction]]
+            for component, a0 in enumerate(self.potential):
+                upper = a0(*(points + half_cell), 0.0)
+                lower = a0(*(points - half_cell), 0.0)
+                jacobians[component, direction] = (upper - lower) / dl
+        return _curl(jacobians)
+
     def populate_dict(self, dp, ndim):
         """Mirror the declaration (type + per-type params) on the C++ side.
 
@@ -287,6 +318,9 @@ class DipoleExternalField(ExternalMagneticField):
     A static magnetic dipole, prescribed as the external (background) magnetic
     field B0 of a Hybrid or MHD simulation, in 2D or 3D. Declare it at most once,
     after the :class:`~pyphare.pharein.Simulation` and before the model.
+
+    In a Hybrid simulation the magnetic field given to the model is then the part the
+    run evolves, B1 = B - B0, and no direction can be periodic, as a dipole is not.
 
     **Usage example:**
 
@@ -323,8 +357,32 @@ class DipoleExternalField(ExternalMagneticField):
             raise ValueError("Error: dipole external field 'moment' cannot be zero")
 
         self.radius = _check_radius(radius)
+        self.potential = tuple(self._potential_component(k) for k in range(3))
+        self.mesh_size = sim.dl
+
+        if _is_hybrid(sim) and any(sim.periodicities):
+            raise ValueError(
+                "Error: a dipole external field is not periodic, it needs domain_boundaries "
+                f"in every direction of a hybrid simulation; periodic: {sim.periodicities}"
+            )
 
         sim.set_external_field(self)
+
+    def _potential_component(self, component):
+        """One component of A0 = m x r / (2 pi (d - 1) max(r, radius)^d) in dimension d, a
+        function of the coordinates and the time: the potential of the C++ updater, 0 at a point
+        dipole."""
+
+        def a0(*coordinates_and_time):
+            ndim = len(self.moment)
+            r = np.array(coordinates_and_time[:-1]) - np.reshape(self.position, (-1, 1))
+            clamped_distance = np.maximum(np.linalg.norm(r, axis=0), self.radius)
+            on_point_dipole = clamped_distance == 0.0  # where m x r = 0
+            clamped_distance[on_point_dipole] = 1.0
+            m_cross_r = np.einsum("ij,i,jp->p", _LEVI_CIVITA[component][:ndim, :ndim], self.moment, r)
+            return m_cross_r / (2.0 * np.pi * (ndim - 1) * clamped_distance**ndim)
+
+        return a0
 
     def populate_dict(self, dp, ndim):
         super().populate_dict(dp, ndim)
@@ -366,6 +424,10 @@ class UserDefinedExternalField(ExternalMagneticField):
         * **da0x_dt**, **da0y_dt**, **da0z_dt** (*function*), default None, the time
           derivative of A0, functions of the spatial coordinates and the time. Required
           (at least one) when the potential is time dependent, forbidden otherwise.
+
+    In a Hybrid simulation the magnetic field given to the model is then the part the
+    run evolves, B1 = B - B0, and the potential cannot depend on time. In a periodic
+    direction B0 must be periodic, which is not checked.
     """
 
     type = "user-defined"
@@ -394,6 +456,11 @@ class UserDefinedExternalField(ExternalMagneticField):
                 f"got {size} argument(s)"
             )
         is_time_dependent = size == ndim + 1
+        if is_time_dependent and _is_hybrid(sim):
+            raise ValueError(
+                "Error: the external field of a hybrid simulation must be static, "
+                f"got {', '.join(_POTENTIAL_NAMES)} functions of the time"
+            )
 
         _check_signature_size(potential, _POTENTIAL_NAMES, ndim, is_time_dependent)
 
@@ -427,6 +494,7 @@ class UserDefinedExternalField(ExternalMagneticField):
         self.potential_time_derivative = potential_time_derivative
 
         _check_curl_free(self.potential, sim, is_time_dependent)
+        self.mesh_size = sim.dl
 
         sim.set_external_field(self)
 

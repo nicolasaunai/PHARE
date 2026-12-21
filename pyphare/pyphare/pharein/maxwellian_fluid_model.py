@@ -54,7 +54,13 @@ class MaxwellianFluidModel:
 
     **Magnetic field parameters**:
 
-        * **bx** (*function*): magnetic field in x direction
+    With an external field B0 (:class:`~pyphare.pharein.DipoleExternalField`,
+    :class:`~pyphare.pharein.UserDefinedExternalField`), these functions give the part
+    the run evolves, B1 = B - B0, not the total field: leave them out to start from B0
+    alone. The ``B`` of an inflow boundary is the same part, B_wind - B0.
+
+        * **bx** (*function*): magnetic field in x direction, default 1, or 0 with an
+          external field
         * **by** (*function*): magnetic field in y direction
         * **bz** (*function*): magnetic field in z direction
 
@@ -120,7 +126,9 @@ class MaxwellianFluidModel:
             raise RuntimeError("A model is already created")
 
         self.dim = global_vars.sim.ndim
-        bx = self.defaulter(bx, 1.0)
+        # with an external field these are the evolved part of B, 0 unless given
+        default_bx = 1.0 if global_vars.sim.external_field is None else 0.0
+        bx = self.defaulter(bx, default_bx)
         by = self.defaulter(by, 0.0)
         bz = self.defaulter(bz, 0.0)
 
