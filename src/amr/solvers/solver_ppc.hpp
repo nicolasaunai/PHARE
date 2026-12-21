@@ -813,7 +813,8 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
 
 /* With a resistive Ohm's law, E holds eta J, the friction of the ions on the electrons. Each
  * population is pushed with E plus the reaction of that friction on it (IonFriction): E - eta J
- * for a single population. J is curl of B average, as the eta J held by E average.
+ * for a single population. J is curl of B average, as the eta J held by E average: of the evolved
+ * field alone, the external field B0 is added to the B that pushes the ions after that curl.
  * With two populations or more the correction also depends on the moments. The trial push
  * (domain_only) reads the time-n moments and keeps its terms; the real push restarts from the
  * time-n particles, so it uses the average of these and of the terms of the predicted moments,
@@ -827,16 +828,19 @@ void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, Hy
 {
     PHARE_LOG_SCOPE(1, "SolverPPC::moveIonsWithFriction_");
 
-    auto& rm   = *model.resourcesManager;
-    auto& ions = model.state.ions;
+    auto& rm            = *model.resourcesManager;
+    auto& ions          = model.state.ions;
+    auto& externalField = model.externalFieldManager.state();
 
     // per patch: J = curl of B average on the ghost box shrunk by one (B average ghosts are
-    // filled), the push fields take B average. eta is read where Ohm's law reads it: with the
-    // damping layers (OhmInfo::etaNuAt), else the ions in a layer would feel (eta(x) - eta) J
+    // filled), the push fields take B average, plus the external field. eta is read where Ohm's law
+    // reads it: with the damping layers (OhmInfo::etaNuAt), else the ions in a layer would feel
+    // (eta(x) - eta) J
     auto const prepare = [&](auto const& layout) {
         core::Ampere<GridLayout, core::AmpereBox{core::AmpereMode::ShrinkedGhost, 1}>{layout}(
             electromagAvg_.B, Javg_);
         electromagIons_.B.copyData(electromagAvg_.B);
+        core::addExternalField(externalField, electromagIons_.B);
         auto const etaAt = [&info = ohm_info, layout](auto const& Ec, auto const&... ijk) {
             if (!info.hasLayers())
                 return info.eta;
@@ -850,7 +854,8 @@ void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, Hy
 
     if (ions.size() == 1) // E - eta J: no moment read, the kept terms are not allocated
     {
-        for (auto& patch : rm.enumerate(level, ions, electromagAvg_, electromagIons_, Javg_))
+        for (auto& patch :
+             rm.enumerate(level, ions, electromagAvg_, electromagIons_, Javg_, externalField))
         {
             auto const& boxing = levelBoxing.at(amr::to_string(patch->getGlobalId()));
             prepare(boxing.layout).minusEtaJ(Javg_, electromagAvg_.E, electromagIons_.E);
@@ -863,8 +868,8 @@ void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, Hy
                                                              : core::FrictionPush::real;
     auto& W         = frictionTerms_.W;
     auto& P         = frictionTerms_.P;
-    for (auto& patch :
-         rm.enumerate(level, ions, electromagAvg_, electromagIons_, Javg_, frictionTerms_))
+    for (auto& patch : rm.enumerate(level, ions, electromagAvg_, electromagIons_, Javg_,
+                                    frictionTerms_, externalField))
     {
         auto const& boxing  = levelBoxing.at(amr::to_string(patch->getGlobalId()));
         auto const friction = prepare(boxing.layout);
