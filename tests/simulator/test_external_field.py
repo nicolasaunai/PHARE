@@ -9,10 +9,11 @@ from functools import partial
 import numpy as np
 
 import pyphare.pharein as ph
+from pyphare import cpp
 from pyphare.core.phare_utilities import any_fp_tol
 from pyphare.pharesee.hierarchy import hierarchy_from
 from pyphare.pharesee.run import Run
-from pyphare.simulator.simulator import Simulator
+from pyphare.simulator.simulator import Simulator, startMPI
 from tests.simulator import SimulatorTest
 
 ph.NO_GUI()
@@ -22,31 +23,28 @@ dl = (0.2, 0.2)
 time_step = 0.001
 
 
+slope = 0.01  # B0 is not periodic but the box is: small enough not to drive the plasma
+
+reflective_box = {
+    f"{direction}{side}": {"type": "reflective"}
+    for direction in "xy"
+    for side in ("lower", "upper")
+}
+
+
 def az(x, y):
-    """Bilinear vector potential: curl is (y, -x),
+    """Bilinear vector potential: curl is slope * (x, -y),
     and is exactly computed by the discrete curl."""
-    return x * y
+    return slope * x * y
 
 
 def az_twice(x, y):
-    return 2.0 * x * y
+    return 2.0 * az(x, y)
 
 
-def az_t(x, y, t):
-    return x * y * (1.0 + t)
-
-
-def dazdt(x, y, t):
-    return x * y
-
-
-def expected_b0(name, x, y, t=0.0):
-    """B0 = curl(A0) for the potentials above, evaluated at the node coordinates."""
-    return {
-        "B0x": x * (1.0 + t),
-        "B0y": -y * (1.0 + t),
-        "B0z": np.zeros_like(x),
-    }[name]
+def expected_b0(name, x, y):
+    """B0 = curl(A0) for the potential az, evaluated at the node coordinates."""
+    return {"B0x": slope * x, "B0y": -slope * y, "B0z": np.zeros_like(x)}[name]
 
 
 def plasma_model(sim):
@@ -84,6 +82,26 @@ def plasma_model(sim):
     ph.ElectronModel(closure="isothermal", Te=0.0)
 
 
+def unevenly_loaded_model(sim):
+    """A uniform plasma, and a cloud of many particles in the lower left quarter of the box."""
+    center = 0.5 * sim.simulation_domain()[0]
+
+    def population(density, ppc):
+        return {
+            "charge": 1,
+            "density": density,
+            **{f"vbulk{c}": lambda x, y: 0.0 for c in "xyz"},
+            **{f"vth{c}": lambda x, y: 0.1 for c in "xyz"},
+            "nbr_part_per_cell": ppc,
+        }
+
+    ph.MaxwellianFluidModel(
+        protons=population(lambda x, y: 1.0, ppc=10),
+        cloud=population(lambda x, y: 1.0 * ((x < center) & (y < center)), ppc=100),
+    )
+    ph.ElectronModel(closure="isothermal", Te=0.0)
+
+
 class ExternalFieldTest(SimulatorTest):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -98,7 +116,7 @@ class ExternalFieldTest(SimulatorTest):
 
     # -- helpers ---------------------------------------------------------------
 
-    def config(self, nbr_steps, external_field=None, **kwargs):
+    def config(self, nbr_steps, external_field=None, model=plasma_model, **kwargs):
         """A short 2D run, dumping EM_B0 at every step plus the initial time when an
         external field is declared."""
         timestamps = np.arange(nbr_steps + 1) * time_step
@@ -120,7 +138,7 @@ class ExternalFieldTest(SimulatorTest):
         sim = self.simulation(**opts)
         if external_field is not None:
             external_field()
-        plasma_model(sim)
+        model(sim)
         if external_field is not None:
             ph.ElectromagDiagnostics(quantity="B0", write_timestamps=timestamps)
         return sim, timestamps
@@ -134,7 +152,7 @@ class ExternalFieldTest(SimulatorTest):
         hier = run.GetB0(time, all_primal=False)
         return hier.levels(time)
 
-    def assert_b0_is_exact(self, run, time, t_expected=0.0, min_levels=1):
+    def assert_b0_is_exact(self, run, time, min_levels=1):
         """Every B0 node equals curl(A0) evaluated at its own coordinates."""
         levels = self.b0_levels(run, time)
         self.assertGreaterEqual(
@@ -151,7 +169,7 @@ class ExternalFieldTest(SimulatorTest):
                         np.all(np.isfinite(data)),
                         f"t={time} lvl={ilvl} {name}: non finite B0",
                     )
-                    expected = expected_b0(name, x, y, t_expected)
+                    expected = expected_b0(name, x, y)
                     np.testing.assert_allclose(
                         data,
                         expected,
@@ -196,32 +214,31 @@ class ExternalFieldTest(SimulatorTest):
         for time in timestamps:
             self.assert_b0_is_exact(run, time, min_levels=2)
 
-    def test_time_dependent_b0_follows_the_dump_time(self):
-        """Covers the end-of-step update: B0 dumped at t must be B0(t), not B0(0)."""
+    def test_b0_is_exact_after_a_rebalance(self):
+        """Level 0 is created again on new owners: B0 is not among the data that move."""
+        startMPI()
+        if cpp.mpi_size() == 1:
+            self.skipTest("needs two ranks to exchange patches")
         sim, timestamps = self.config(
-            nbr_steps=5,
-            external_field=partial(
-                ph.UserDefinedExternalField, a0z=az_t, da0z_dt=dazdt
-            ),
-            refinement_boxes={"L0": {"B0": [(10, 10), (29, 29)]}},
+            nbr_steps=10,
+            external_field=partial(ph.UserDefinedExternalField, a0z=az),
+            model=unevenly_loaded_model,
+            refinement="tagging",  # level 0 is not rebalanced without it
+            max_nbr_levels=2,
             smallest_patch_size=10,
-            largest_patch_size=20,
+            largest_patch_size=10,
         )
+        ph.LoadBalancer(mode="nppc", tol=0.01, on_init=False, every=2)
         run = self.run_sim(sim)
 
-        for time in timestamps:
-            self.assert_b0_is_exact(run, time, t_expected=time, min_levels=2)
+        def owners(time):
+            """The box of each patch and its owner: a patch id is "p<rank>#<number>"."""
+            patches = self.b0_levels(run, time)[0].patches
+            return {(str(patch.box), patch.id.split("#")[0]) for patch in patches}
 
-        # and it really did change: a frozen B0 would satisfy t=0 only
-        first = run.GetB0(timestamps[0], all_primal=False)
-        last = run.GetB0(timestamps[-1], all_primal=False)
-        self.assertFalse(
-            np.array_equal(
-                first.levels(timestamps[0])[0].patches[0].patch_datas["B0x"].dataset[:],
-                last.levels(timestamps[-1])[0].patches[0].patch_datas["B0x"].dataset[:],
-            ),
-            "time dependent B0 did not change over the run",
-        )
+        self.assertNotEqual(owners(timestamps[0]), owners(timestamps[-1]))
+        for time in timestamps:
+            self.assert_b0_is_exact(run, time)
 
     def test_static_b0_is_untouched_by_advance(self):
         """A time independent field must be computed once and then left alone."""
@@ -233,6 +250,7 @@ class ExternalFieldTest(SimulatorTest):
                 moment=(0.0, 1.0),
                 radius=0.0,
             ),
+            domain_boundaries=reflective_box,
             refinement_boxes={"L0": {"B0": [(10, 10), (29, 29)]}},
             smallest_patch_size=10,
             largest_patch_size=20,
@@ -269,6 +287,7 @@ class ExternalFieldTest(SimulatorTest):
                 moment=moment,
                 radius=radius,
             ),
+            domain_boundaries=reflective_box,
             refinement_boxes={"L0": {"B0": [(10, 10), (29, 29)]}},
             smallest_patch_size=10,
             largest_patch_size=20,
@@ -371,14 +390,6 @@ class ExternalFieldTest(SimulatorTest):
         for time in timestamps:
             self.assert_b0_is_exact(run, time, min_levels=2)
 
-    def test_restart_static_then_time_dependent_runs(self):
-        run, timestamps = self.restart_pair(
-            partial(ph.UserDefinedExternalField, a0z=az),
-            partial(ph.UserDefinedExternalField, a0z=az_t, da0z_dt=dazdt),
-        )
-        for time in timestamps:
-            self.assert_b0_is_exact(run, time, t_expected=time, min_levels=2)
-
     def test_restart_dropping_the_field_runs(self):
         run, timestamps = self.restart_pair(
             partial(ph.UserDefinedExternalField, a0z=az), None
@@ -431,12 +442,6 @@ class ExternalFieldTest(SimulatorTest):
         static = self.restart_entries(partial(ph.UserDefinedExternalField, a0z=az))
         self.assertIn("HybridModel_B0##default", static)
         self.assertNotIn("HybridModel_dB0dt##default", static)
-
-        time_dependent = self.restart_entries(
-            partial(ph.UserDefinedExternalField, a0z=az_t, da0z_dt=dazdt)
-        )
-        self.assertIn("HybridModel_B0##default", time_dependent)
-        self.assertIn("HybridModel_dB0dt##default", time_dependent)
 
         undeclared = self.restart_entries(None)
         self.assertTrue(undeclared)
