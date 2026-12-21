@@ -150,12 +150,13 @@ namespace core
             }
 
 
-            std::transform(std::begin(vx), std::end(vx), std::begin(massDensity_), std::begin(vx),
-                           std::divides<Float>{});
-            std::transform(std::begin(vy), std::end(vy), std::begin(massDensity_), std::begin(vy),
-                           std::divides<Float>{});
-            std::transform(std::begin(vz), std::end(vz), std::begin(massDensity_), std::begin(vz),
-                           std::divides<Float>{});
+            // no ion, no velocity: 0 rather than 0/0
+            auto const perUnitMass = [](Float const& momentum, Float const& rho) {
+                return rho == 0. ? 0. : momentum / rho;
+            };
+            for (auto* v : {&vx, &vy, &vz})
+                std::transform(std::begin(*v), std::end(*v), std::begin(massDensity_),
+                               std::begin(*v), perUnitMass);
         }
 
 

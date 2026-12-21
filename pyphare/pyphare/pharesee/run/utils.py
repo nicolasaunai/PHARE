@@ -480,6 +480,7 @@ def _compute_pop_pressure(patch_datas, **kwargs):
     Fy = patch_datas["y"].dataset[:]
     Fz = patch_datas["z"].dataset[:]
     N = patch_datas["value"].dataset[:]
+    N = np.where(N == 0, 1, N)  # no particle: M = F = 0, so P = 0 whatever N is
 
     mass = kwargs["mass"]
 

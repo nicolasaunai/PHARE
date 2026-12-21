@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -273,6 +274,21 @@ TEST_F(APusher1D, trajectoryDependsOnChargeOverMass)
     }
 
     EXPECT_THAT(actual[0], ::testing::Pointwise(::testing::DoubleNear(1e-5), expectedTrajectory.x));
+}
+
+
+
+// every comparison with NaN is false: the guard on the displacement must refuse it all the same
+TEST_F(APusher1D, refusesANaNDisplacement)
+{
+    auto rangeIn  = makeIndexRange(particlesIn);
+    auto rangeOut = makeIndexRange(particlesOut);
+
+    particlesIn[0].v[0] = std::numeric_limits<double>::quiet_NaN();
+
+    EXPECT_THROW(
+        pusher->move(rangeIn, rangeOut, em, charge, mass, interpolator, layout, selector, selector),
+        DictionaryException);
 }
 
 

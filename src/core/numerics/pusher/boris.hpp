@@ -163,7 +163,9 @@ private:
             double const delta
                 = partIn.delta[iDim] + static_cast<double>(halfDtOverDl_[iDim] * partIn.v[iDim]);
 
-            if (std::abs(delta) > 2)
+            // written so that a NaN delta, for which every comparison is false, throws too
+            bool const movedAtMostTwoCells = std::abs(delta) <= 2;
+            if (not movedAtMostTwoCells)
                 throw MoveTwoCellException{delta, partIn.v[iDim]};
 
             auto const iCell    = static_cast<int>(std::floor(delta));
