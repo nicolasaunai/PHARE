@@ -91,6 +91,7 @@ namespace solver
             model.initialize(level);
             messenger.fillRootGhosts(model, level, time);
             keepOwnedParticles_(hierarchy, 0, level, model);
+            model.removeIonsInsidePlanet(level);
             depositMoments_(0, level, model, messenger, time);
             computeJ_(level, model, time);
             computeE_(level, model, messenger, time);
@@ -138,11 +139,13 @@ namespace solver
         }
 
         // a finer level's particles and fields in place (initLevel or regrid): the particles
-        // kept on their owning patch, the moments deposited, J, the old copies for the next step
+        // kept on their owning patch and out of the planet, the moments deposited, J, the old
+        // copies for the next step
         void finishRefined_(hierarchy_ptr const& hierarchy, int const levelNumber, auto& level,
                             HybridModel& model, HybridMessenger& messenger, double const time)
         {
             keepOwnedParticles_(hierarchy, levelNumber, level, model);
+            model.removeIonsInsidePlanet(level);
             depositMoments_(levelNumber, level, model, messenger, time);
             computeJ_(level, model, time);
             messenger.prepareStep(model, level, time);

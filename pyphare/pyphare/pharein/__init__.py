@@ -19,6 +19,7 @@ from .external_field import (
 from .load_balancer import LoadBalancer
 from .maxwellian_fluid_model import MaxwellianFluidModel
 from .mhd_model import MHDModel
+from .planet import Planet
 from .simulation import Simulation
 from .uniform_model import UniformModel
 
@@ -35,6 +36,7 @@ __all__ = [
     "MaxwellianFluidModel",
     "MetaDiagnostics",
     "ParticleDiagnostics",
+    "Planet",
     "Simulation",
     "UniformModel",
     "UserDefinedExternalField",

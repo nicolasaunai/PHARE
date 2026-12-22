@@ -207,13 +207,8 @@ namespace core
                 return;
 
             for (auto& pop : populations_)
-            {
-                auto& particles = pop.domainParticles();
-                auto range      = makeIndexRange(particles);
-                auto const kept = particles.partition(
-                    range, [&](auto const& cell) { return !isIn(Point{cell}, boxes); });
-                particles.erase(makeRange(particles, kept.iend(), particles.size()));
-            }
+                pop.domainParticles().erase_if(
+                    [&](auto const& cell) { return isIn(Point{cell}, boxes); });
         }
 
 

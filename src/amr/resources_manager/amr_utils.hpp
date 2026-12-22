@@ -357,6 +357,19 @@ namespace amr
     }
 
 
+    // all boxes of `finerLevel`, from every rank (MPI collective), in the index space of the next
+    // coarser level: the cells of that level it covers
+    template<std::size_t dimension>
+    NO_DISCARD auto coarsenedBoxesOf(SAMRAI::hier::PatchLevel const& finerLevel)
+    {
+        std::vector<core::Box<int, dimension>> covered;
+        for (auto const& box : finerLevel.getBoxLevel()->getGlobalizedVersion().getGlobalBoxes())
+            if (not box.isPeriodicImage())
+                covered.emplace_back(coarsen(phare_box_from<dimension>(box)));
+        return covered;
+    }
+
+
     // Throws unless every level ghost cell of `patchBox` is owned by exactly one of `boxes` and
     // the ownership in use, `inUse`, is the one built from `boxes`. `boxes`: (box, id) pairs of all
     // same-level patches whose ghost box overlaps that of `patchBox`, periodic images included.

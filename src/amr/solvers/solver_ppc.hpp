@@ -3,6 +3,7 @@
 
 #include "phare_mpi.hpp" // IWYU pragma: keep
 #include "core/models/quantities/hybrid_quantities.hpp"
+#include "core/models/planet.hpp"
 #include "core/models/total_magnetic_field.hpp"
 #include "core/numerics/ohm/ohm.hpp"
 #include "core/numerics/mask_layer/mask_layer.hpp"
@@ -28,6 +29,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <tuple>
@@ -208,39 +210,85 @@ private:
                    double const currentTime, double const newTime, core::UpdaterMode mode);
 
 
-    void make_boxes(hierarchy_t const& hierarchy, level_ptr const& level)
+    using Planet_t = std::optional<core::Planet<dimension>>;
+
+    void make_boxes(hierarchy_t const& hierarchy, level_ptr const& level, Planet_t const& planet)
     {
-        auto& levelBoxing = boxing[level->getLevelNumber()] = LevelBoxing{level, {}};
+        auto const finerLevel = finerLevelOf_(hierarchy, *level);
+        auto& levelBoxing = boxing[level->getLevelNumber()] = LevelBoxing{level, finerLevel, {}};
 
         auto const neighbors = amr::makeSameLevelNeighbors(hierarchy, level->getLevelNumber());
+        auto const finerBoxes = planet and finerLevel
+                                    ? amr::coarsenedBoxesOf<dimension>(*finerLevel)
+                                    : std::vector<core::Box<int, dimension>>{};
 
         for (auto const& patch : *level)
+        {
+            auto const layout   = amr::layoutFromPatch<GridLayout>(*patch);
+            auto const ghostBox = grow(layout.AMRBox(), GridLayout::options.particle_ghost_width);
+            auto const coveredByFinerLevel = overlapsWith_(ghostBox, finerBoxes);
+
             if (auto [it, suc] = levelBoxing.patches.try_emplace(
                     amr::to_string(patch->getGlobalId()),
-                    Boxing_t{amr::layoutFromPatch<GridLayout>(*patch),
-                             amr::makeNonLevelGhostBoxFor<GridLayout>(*patch, neighbors),
+                    Boxing_t{layout, amr::makeNonLevelGhostBoxFor<GridLayout>(*patch, neighbors),
                              amr::makeNonOwnedBoxesFor<GridLayout::dimension>(*patch, neighbors),
-                             level->getLevelNumber() == 0});
+                             level->getLevelNumber() == 0,
+                             core::PlanetCells<GridLayout>{planet, layout}, coveredByFinerLevel});
                 !suc)
                 throw std::runtime_error("boxing map insertion failure");
+        }
     }
 
-    auto& setup_level(hierarchy_t const& hierarchy, int const levelNumber)
+    auto& setup_level(hierarchy_t const& hierarchy, int const levelNumber, Planet_t const& planet)
     {
         auto level = hierarchy.getPatchLevel(levelNumber);
-        // level may have been removed and re-created without a regrid notification
+        // the level may have been re-created without a regrid notification, and the finer level
+        // may have appeared, changed or vanished
         auto const it            = boxing.find(levelNumber);
-        bool const needsCreating = it == boxing.end() or it->second.level.lock() != level;
+        bool const needsCreating
+            = it == boxing.end()
+              or not it->second.isBuiltFor(level, finerLevelOf_(hierarchy, *level));
         if (needsCreating)
-            make_boxes(hierarchy, level);
+            make_boxes(hierarchy, level, planet);
         return *level;
+    }
+
+    // null on the finest level
+    static level_ptr finerLevelOf_(hierarchy_t const& hierarchy, level_t const& level)
+    {
+        auto const finerLevelNumber = level.getLevelNumber() + 1;
+        return hierarchy.levelExists(finerLevelNumber) ? hierarchy.getPatchLevel(finerLevelNumber)
+                                                       : nullptr;
+    }
+
+    // the parts of `boxes` that lie in `box`
+    static auto overlapsWith_(core::Box<int, dimension> const& box,
+                              std::vector<core::Box<int, dimension>> const& boxes)
+    {
+        std::vector<core::Box<int, dimension>> overlaps;
+        for (auto const& other : boxes)
+            if (auto const overlap = box * other)
+                overlaps.push_back(*overlap);
+        return overlaps;
     }
 
     using Boxing_t = core::UpdaterSelectionBoxing<IonUpdater_t, GridLayout>;
     struct LevelBoxing
     {
-        std::weak_ptr<level_t> level; // identity of the level the boxes were built for
+        std::weak_ptr<level_t> level;      // identity of the level the boxes were built for
+        std::weak_ptr<level_t> finerLevel; // and of the one covering it, null on the finest
         std::unordered_map<std::string /*patchid*/, Boxing_t> patches;
+
+        bool isBuiltFor(level_ptr const& current, level_ptr const& currentFiner) const
+        {
+            return refersTo(level, current) and refersTo(finerLevel, currentFiner);
+        }
+
+        // unlike lock() == current, tells a level removed since from no level at all
+        static bool refersTo(std::weak_ptr<level_t> const& recorded, level_ptr const& current)
+        {
+            return not recorded.owner_before(current) and not current.owner_before(recorded);
+        }
     };
     std::unordered_map<int /*level*/, LevelBoxing> boxing;
 
@@ -472,7 +520,7 @@ void SolverPPC<HybridModel, AMR_Types>::advanceLevel(hierarchy_t const& hierarch
 
     auto& model       = dynamic_cast<HybridModel&>(level_model);
     auto& fromCoarser = dynamic_cast<HybridMessenger&>(fromCoarserMessenger);
-    auto& level       = setup_level(hierarchy, levelNumber);
+    auto& level       = setup_level(hierarchy, levelNumber, model.planet);
 
     predictor1_(level, model, fromCoarser, currentTime, newTime);
 

@@ -3,6 +3,7 @@
 
 
 #include "core/logger.hpp"
+#include "core/models/planet.hpp"
 #include "core/utilities/box/box.hpp"
 #include "core/utilities/range/range.hpp"
 #include "core/numerics/pusher/pusher.hpp"
@@ -89,6 +90,16 @@ private:
     template<typename EmFor, typename Boxing_t>
     void updateAndDepositAll_(Ions& ions, EmFor& emFor, Boxing_t const& boxing);
 
+    // adds the ions of `pushed` whose cell satisfies `isCounted` to the absorbed total of `pop`
+    static void countAbsorbed_(auto& pop, ParticleRange const& pushed, GridLayout const& layout,
+                               auto const& isCounted)
+    {
+        auto const massPerWeight = pop.mass() * layout.cellVolume();
+        for (auto const& particle : pushed)
+            if (isCounted(particle.iCell))
+                pop.absorbed().add(particle.v, particle.weight * massPerWeight);
+    }
+
 
     // dealloced on regridding/load balancing coarsest
     ParticleArray tmp_particles_{Box{}}; //{std::make_unique<ParticleArray>(Box{})};
@@ -145,6 +156,11 @@ struct UpdaterSelectionBoxing
     // true on the root level: there, levelGhostParticles is the stock beyond the physical faces,
     // not particles split from a coarser level (see inLevelGhostLayer)
     bool const levelGhostIsStock = false;
+    // an ion pushed into one of these cells is absorbed: inOwnedDomain, inNonLevelGhostBox and
+    // inLevelGhostLayer reject it
+    PlanetCells<GridLayout> const insidePlanet{};
+    // the cells of ghostBox under a finer level
+    std::vector<Box_t> const coveredByFinerLevel{};
     Box_t const domainBox = layout.AMRBox();
     Box_t const ghostBox  = grow(domainBox, partGhostWidth);
 
@@ -158,15 +174,33 @@ struct UpdaterSelectionBoxing
     // a particle belongs to this patch if and only if its cell is in the domain and owned
     bool isOwned(auto const& cell) const { return isOwned(cell, domainBox, nonOwnedBoxes); }
 
+    // a level counts what it absorbs in the cells it is the finest to cover
+    bool countsAbsorptionIn(auto const& cell) const
+    {
+        return insidePlanet(cell) and !isIn(Point{cell}, coveredByFinerLevel);
+    }
+
+    // pushed out of the domain array: beyond nonLevelGhostBox, it is the coarser level's ion
+    bool countsLeavingDomainIon(auto const& cell) const
+    {
+        return countsAbsorptionIn(cell) and isIn(Point{cell}, nonLevelGhostBox);
+    }
+
+    // neighbour patches hold copies of a level ghost ion: the owner of the cell counts it
+    bool countsEnteringGhostIon(auto const& cell) const
+    {
+        return countsAbsorptionIn(cell) and isOwned(cell);
+    }
+
     Selector_t const noop = [](auto& particleRange) { return particleRange; };
 
     // lambda copy captures to detach from above references in case of class copy construct
-    Selector_t const inOwnedDomain
-        = [domainBox = domainBox, nonOwnedBoxes = nonOwnedBoxes](auto& particleRange) {
-              return particleRange.array().partition(particleRange, [&](auto const& cell) {
-                  return isOwned(cell, domainBox, nonOwnedBoxes);
-              });
-          };
+    Selector_t const inOwnedDomain = [domainBox = domainBox, nonOwnedBoxes = nonOwnedBoxes,
+                                      insidePlanet = insidePlanet](auto& particleRange) {
+        return particleRange.array().partition(particleRange, [&](auto const& cell) {
+            return isOwned(cell, domainBox, nonOwnedBoxes) and !insidePlanet(cell);
+        });
+    };
 
     Selector_t const inGhostBox = [ghostBox = ghostBox](auto& particleRange) {
         return particleRange.array().partition(
@@ -174,9 +208,9 @@ struct UpdaterSelectionBoxing
     };
 
     Selector_t const inNonLevelGhostBox
-        = [nonLevelGhostBox = nonLevelGhostBox](auto& particleRange) {
+        = [nonLevelGhostBox = nonLevelGhostBox, insidePlanet = insidePlanet](auto& particleRange) {
               return particleRange.array().partition(particleRange, [&](auto const& cell) {
-                  return isIn(Point{cell}, nonLevelGhostBox);
+                  return isIn(Point{cell}, nonLevelGhostBox) and !insidePlanet(cell);
               });
           };
 
@@ -189,15 +223,17 @@ struct UpdaterSelectionBoxing
     // Daughton draw): the face condition decides at the Leavers moment
     // whether to erase the stray (inflow: the neighbour drew the same particle) or to hand it
     // to the neighbour.
-    Selector_t const inLevelGhostLayer
-        = [ghostBox = ghostBox, domainBox = domainBox, nonLevelGhostBox = nonLevelGhostBox,
-           levelGhostIsStock = levelGhostIsStock](auto& particleRange) {
-              return particleRange.array().partition(particleRange, [&](auto const& cell) {
-                  if (levelGhostIsStock)
-                      return isIn(cell, ghostBox) and !isIn(cell, domainBox);
-                  return isIn(cell, ghostBox) and !isIn(cell, nonLevelGhostBox);
-              });
-          };
+    Selector_t const inLevelGhostLayer =
+        [ghostBox = ghostBox, domainBox = domainBox, nonLevelGhostBox = nonLevelGhostBox,
+         levelGhostIsStock = levelGhostIsStock, insidePlanet = insidePlanet](auto& particleRange) {
+            return particleRange.array().partition(particleRange, [&](auto const& cell) {
+                if (insidePlanet(cell))
+                    return false;
+                if (levelGhostIsStock)
+                    return isIn(cell, ghostBox) and !isIn(cell, domainBox);
+                return isIn(cell, ghostBox) and !isIn(cell, nonLevelGhostBox);
+            });
+        };
 
     Selector_t const outsideGhostBox = [ghostBox = ghostBox](auto& particleRange) {
         return particleRange.array().partition(
@@ -317,6 +353,10 @@ void IonUpdater<Ions, Electromag, GridLayout>::updateAndDepositAll_(Ions& ions, 
                 throw core::DictionaryException{}("ID", "Updater::outsideGhostBox");
         })
 
+        if (!boxing.insidePlanet.empty())
+            countAbsorbed_(pop, now_ghosts, layout,
+                           [&](auto const& cell) { return boxing.countsLeavingDomainIon(cell); });
+
         domainParticles.erase(now_ghosts); // drop all ghosts
 
         if (pop.levelGhostParticles().size())
@@ -327,11 +367,18 @@ void IonUpdater<Ions, Electromag, GridLayout>::updateAndDepositAll_(Ions& ions, 
                                 interpolator_, layout, boxing.inGhostBox, boxing.inLevelGhostLayer);
 
             auto& particleArray = particleRange.array();
-            particleArray.export_particles(domainParticles,
-                                           [&](auto const& cell) { return boxing.isOwned(cell); });
+            particleArray.export_particles(domainParticles, [&](auto const& cell) {
+                return boxing.isOwned(cell) and !boxing.insidePlanet(cell);
+            });
 
-            particleArray.erase(
-                makeRange(particleArray, inGhostLayerRange.iend(), particleArray.size()));
+            auto const leftGhostLayer
+                = makeRange(particleArray, inGhostLayerRange.iend(), particleArray.size());
+            if (!boxing.insidePlanet.empty())
+                countAbsorbed_(pop, leftGhostLayer, layout, [&](auto const& cell) {
+                    return boxing.countsEnteringGhostIon(cell);
+                });
+
+            particleArray.erase(leftGhostLayer);
         }
 
         interpolator_( //

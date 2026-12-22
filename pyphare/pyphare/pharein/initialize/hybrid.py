@@ -28,6 +28,8 @@ def populateDict(sim):
     _populate_populations(dp, sim)
     _populate_electromagnetic(dp, sim)
     _populate_electrons(dp, sim)
+    if sim.planet is not None:
+        sim.planet.populate_dict(dp)
 
 
 def _populate_external_field_at_inflow_faces(dp, sim):

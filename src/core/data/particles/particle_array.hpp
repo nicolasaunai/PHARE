@@ -106,6 +106,16 @@ public:
      */
     void erase_in(box_t const& box) { cellMap_.erase_in(box, particles_); }
 
+    /** @brief Erase the particles whose cell satisfies @p isErased, among the cells of the
+     * array's own box. The order of the remaining particles changes.
+     */
+    template<typename CellPredicate>
+    void erase_if(CellPredicate&& isErased)
+    {
+        auto const kept = partition([&](auto const& cell) { return !isErased(cell); });
+        erase(makeRange(*this, kept.iend(), size()));
+    }
+
     iterator erase(iterator first, iterator last)
     {
         // should we erase particles indexes associated with these iterators from the cellmap?

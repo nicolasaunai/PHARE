@@ -3,6 +3,7 @@
 
 
 #include "amr/messengers/hybrid_messenger_info.hpp"
+#include "amr/physical_models/absorbed_ions_restart.hpp"
 #include "amr/physical_models/external_field_manager.hpp"
 #include "amr/physical_models/physical_model.hpp"
 #include "amr/resources_manager/resources_manager.hpp"
@@ -11,9 +12,13 @@
 #include "core/data/ions/particle_initializers/particle_initializer_factory.hpp"
 #include "core/def.hpp"
 #include "core/models/hybrid_state.hpp"
+#include "core/models/planet.hpp"
 
 #include "initializer/data_provider.hpp"
 
+#include <array>
+#include <memory>
+#include <optional>
 #include <string>
 
 namespace PHARE::solver
@@ -56,6 +61,7 @@ public:
 
     core::HybridState<Electromag, Ions, Electrons> state;
     external_field_manager_type externalFieldManager;
+    std::optional<core::Planet<dimension>> const planet;
     std::shared_ptr<resources_manager_type> resourcesManager;
     std::shared_ptr<boundary_manager_type> boundaryManager;
 
@@ -94,11 +100,14 @@ public:
         : IPhysicalModel<AMR_Types>{model_name}
         , state{dict}
         , externalFieldManager{model_name, dict}
+        , planet{core::Planet<dimension>::FROM(dict)}
         , resourcesManager{_resourcesManager}
     {
         if (externalFieldManager.isTimeDependent())
             throw std::runtime_error("HybridModel: the external field must be static, the solver "
                                      "has no dB0/dt term.");
+        if (planet)
+            absorbedIonsRestart_ = std::make_unique<AbsorbedIonsRestart<Ions>>(state.ions);
 
         // Boundary conditions are registered for rho, B and E, and one particle condition per ion
         // population. The ion flux has none: the moments are not read in the physical ghosts.
@@ -131,6 +140,25 @@ public:
         externalFieldManager.update(*resourcesManager, level, time);
     }
 
+    /**
+     * @brief Empties the planet of the ions the level was just given: loaded, split from the
+     * coarser level or taken from the level it replaces. They are not counted as absorbed.
+     */
+    void removeIonsInsidePlanet(level_t& level)
+    {
+        removeInsidePlanet_(level, [](auto& pop) { return std::array{&pop.domainParticles()}; });
+        removeLevelGhostIonsInsidePlanet(level);
+    }
+
+    //! same, for the level ghost ions only
+    void removeLevelGhostIonsInsidePlanet(level_t& level)
+    {
+        removeInsidePlanet_(level, [](auto& pop) {
+            return std::array{&pop.levelGhostParticles(), &pop.levelGhostParticlesOld(),
+                              &pop.levelGhostParticlesNew()};
+        });
+    }
+
     virtual ~HybridModel() override {}
 
     //-------------------------------------------------------------------------
@@ -160,6 +188,25 @@ public:
     std::unordered_map<std::string, std::shared_ptr<core::NdArrayVector<dimension, int>>> tags;
 
 private:
+    std::unique_ptr<AbsorbedIonsRestart<Ions>> absorbedIonsRestart_; // with a planet only
+
+    void removeInsidePlanet_(level_t& level, auto const& particleArraysOf)
+    {
+        if (!planet)
+            return;
+
+        for (auto& patch : resourcesManager->enumerate(level, state.ions))
+        {
+            core::PlanetCells const insidePlanet{planet,
+                                                 amr::layoutFromPatch<gridlayout_type>(*patch)};
+            if (insidePlanet.empty())
+                continue;
+            for (auto& pop : state.ions)
+                for (auto* particles : particleArraysOf(pop))
+                    particles->erase_if(insidePlanet);
+        }
+    }
+
     /** @brief Name, particles per cell, seed and charge of each population, read from its
      *  particle initializer as ParticleInitializerFactory does, for the boundary conditions. */
     static std::vector<core::ParticleBoundaryInfo> boundaryPopulations_(Ions const& ions)

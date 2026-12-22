@@ -1224,6 +1224,7 @@ class Simulation:
         self.model = None
         self.electrons = None
         self.external_field = None
+        self.planet = None
         self.load_balancer = None
 
         validate_restart_options(self)
@@ -1337,6 +1338,13 @@ class Simulation:
         :meta private:
         """
         self.external_field = external_field
+
+    def set_planet(self, planet):
+        """
+
+        :meta private:
+        """
+        self.planet = planet
 
 
 # ------------------------------------------------------------------------------

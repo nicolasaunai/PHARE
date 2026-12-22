@@ -529,7 +529,7 @@ namespace amr
          * the level is the root level because the root level cannot get levelGhost from
          * next coarser (it has none).
          */
-        void firstStep(IPhysicalModel& /*model*/, level_t& level, double const currentTime,
+        void firstStep(IPhysicalModel& model, level_t& level, double const currentTime,
                        double const prevCoarserTime, double const newCoarserTime) override
         {
             PHARE_LOG_SCOPE(3, "HybridHybridMessengerStrategy::firstStep");
@@ -546,6 +546,9 @@ namespace amr
                 PHARE_LOG_START(3, "HybridHybridMessengerStrategy::firstStep.fill");
                 lvlGhostPartNewRefiners_.fill(levelNumber, currentTime);
                 PHARE_LOG_STOP(3, "HybridHybridMessengerStrategy::firstStep.fill");
+
+                // a coarse particle out of the planet may be split into it
+                static_cast<HybridModel&>(model).removeLevelGhostIonsInsidePlanet(level);
 
                 // during firstStep() coarser level and current level are at the same time
                 // so 'time' is also the beforePushCoarseTime_
