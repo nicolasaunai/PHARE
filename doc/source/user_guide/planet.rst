@@ -135,7 +135,10 @@ hold a value up to 1.4 times larger: it is refused too.
 * Make the mantle at least two cells thick, so that the density is 0 where the core starts.
 * Keep the planet in the finest level, with fixed ``refinement_boxes`` that cover it from the
   start. Where a refined level appears over the core, the field interpolated from the
-  coarser level stays there for ever.
+  coarser level stays there for ever. Where the border of a refined level crosses the mantle, the
+  electric field beyond the border comes from the coarser mesh, whose planet has another
+  staircase: the ions next to the planet there feel a part of :math:`\eta_m \mathbf{J}`. PHARE does
+  not check it.
 * Keep the planet out of the damping and mask layers of the faces: it is refused otherwise.
 
 In a uniform field, once the currents of the mantle have decayed, a core of radius :math:`a` raises
