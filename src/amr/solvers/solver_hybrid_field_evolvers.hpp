@@ -71,11 +71,9 @@ public:
             core::TotalMagneticField const B{externalField, B1};
             core::PlanetOhm const planetOhm{model_.planet, layout};
 
-            // Ohm takes the ion current on the E nodes, where J and E live (#1577), not the
-            // velocities on the moment nodes
-            core_type{info_, layout, electrons.hallDensity(),
-                      planetOhm}(ions.chargeDensity(), ions.chargeFluxE(), electrons.pressureTerm(),
-                                 *B, J, electrons.driftTerm(), E);
+            core_type ohm{info_, layout, electrons.hallDensity(), planetOhm};
+            ohm(ions.chargeDensity(), ions.chargeFluxE(), electrons.pressureTerm(), *B, J,
+                electrons.driftTerm(), E);
             planetOhm(electrons.pressureTerm(), J, E);
         }
     }

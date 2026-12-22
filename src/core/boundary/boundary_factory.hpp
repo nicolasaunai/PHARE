@@ -366,7 +366,7 @@ private:
                 = windChargeVelocity<dimension>(data["populations"], quantities.populations);
             auto const B = face_B_(data);
 
-            register_charge_density_(boundary, quantities);
+            register_scalars_zero_gradient_(boundary, quantities);
             for (auto const quantity : quantities.vectors)
             {
                 switch (quantity)
@@ -457,7 +457,7 @@ private:
     static void register_hybrid_fields_(boundary_ptr_type& boundary,
                                         _model_menu_type const& quantities)
     {
-        register_charge_density_(boundary, quantities);
+        register_scalars_zero_gradient_(boundary, quantities);
         for (auto const quantity : quantities.vectors)
         {
             if (quantity == physical_quantity_type::Vector::B)
@@ -472,10 +472,10 @@ private:
         }
     }
 
-    /** @brief The ion charge density, the only scalar of the hybrid model, has a zero gradient at
-     *  all the faces. */
-    static void register_charge_density_(boundary_ptr_type& boundary,
-                                         _model_menu_type const& quantities)
+    /** @brief All the scalars of the model, for the hybrid one the ion charge density, have a zero
+     *  gradient at the face. */
+    static void register_scalars_zero_gradient_(boundary_ptr_type& boundary,
+                                                _model_menu_type const& quantities)
     {
         for (auto const quantity : quantities.scalars)
             boundary->template registerFieldCondition<FieldBoundaryConditionType::Neumann>(

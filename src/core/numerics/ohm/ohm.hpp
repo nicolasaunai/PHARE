@@ -350,27 +350,19 @@ private:
 
 
 
-    // The ideal term -Ve x B, with n Ve = Ji - J the electron flux. Each product is made on the
-    // node of a B component, between two averages P (2-point along each direction where the
-    // centerings differ, a copy along the others):
+    // The ideal term -Ve x B. Each product is made on the node of a B component, between two
+    // averages P (2-point along each direction where the centerings differ, else a copy):
     //
     //     E_x = -P_{Bz->Ex}(Bz Ve_y) + P_{By->Ex}(By Ve_z)
     //     Ve  = P_{E->B}(Ji) / n - P_{E->B}(J) / nHall        n, nHall on the node of B too
     //
-    // P_{a->b} and P_{b->a} are transposes of each other, so the operator (flux -> E) is
-    // antisymmetric whatever n, nHall and B are. Two consequences (#1577):
-    // - where nHall = n, the term does no work on the electrons: sum_i (Ji - J)_i E_i = 0 over the
-    //   periodic grid. The former form, Ve and B averaged to the E node and multiplied there, does
-    //   some, and heats the plasma from particle noise.
-    // - the Hall part does no work on the field, sum_i J_i E_i = 0, whatever nHall is. As
-    //   |B| / nHall is bounded on every node (HallDensity), so is the frequency of the whistlers.
-    // Ji is the moment-node flux averaged to the E nodes, and the particles gather E with the
-    // transpose of that average (Interpolator): the work of E on the ions is then exactly
-    // sum Ji.E, and Ji has the shape of the n that divides it. With E gathered from the E nodes
-    // directly, Ji would have to be deposited with those narrower weights, and the density behind a
-    // strong shock empties. In a cold plasma without resistivity the ions + B energy is then
-    // conserved up to time integration error; the pressure and resistive terms still do their own,
-    // physical, work on the electrons.
+    // P_{a->b} and P_{b->a} are transposes of each other, so (#1577, hybrid_ohm.rst):
+    // - where nHall = n, no work on the electrons: sum_i (Ji - J)_i E_i = 0 on a periodic grid.
+    //   Ve and B averaged to the E node before the product would heat the plasma from noise.
+    //   Where nHall > n that sum is not 0: the energy of an added inertia (HallDensity).
+    // - the Hall part does no work on the field, whatever nHall: sum_i J_i E_i = 0.
+    // Ji must be the moment-node flux averaged to the E nodes: particles gather E with the
+    // transpose of that average (Interpolator), so the work of E on the ions is sum Ji.E.
     // Reads Ji, J and n one node beyond the box E is computed on.
     template<auto component>
     auto ideal_(auto const& pack, MeshIndex<dimension> index) const
@@ -417,9 +409,10 @@ private:
         auto const nOnB  = GridLayout::template project<Scalar::rho, bQty>(n, bNode);
         auto const nHall = hallDensityAt_<bQty>(nOnB, B, bNode);
 
-        // no ion around this node: no ion current either (Ji is made of the flux of the same
-        // moment nodes), only the electrons that carry J
-        if (nOnB == 0.)
+        // no ion current then either (Ji is made of the flux of the same moment nodes), only the
+        // electrons that carry J
+        bool const noIonAround = nOnB == 0.;
+        if (noIonAround)
             return -Bcomp(bNode) / nHall
                    * GridLayout::template project<currentQty, bQty>(totalCurrentComp, bNode);
 
