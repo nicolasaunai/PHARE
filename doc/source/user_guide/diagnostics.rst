@@ -240,6 +240,9 @@ Run monitoring
    * - ``"particle_count"``
      - number of particles per patch, to follow the balance between patches over the run
      - ``particle_count.h5``
+   * - ``"absorbed_ions"``
+     - ions absorbed by the :doc:`planet` since the start of the run
+     - ``absorbed_ions.h5``
 
 ``MetaDiagnostics(quantity="tags")`` writes the refinement tags (cells marked
 for refinement) to ``tags.h5``.

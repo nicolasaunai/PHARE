@@ -54,7 +54,7 @@ reader.
      - new
      - new
    * - ``GetPressure``, ``GetPi``, ``GetTags``, ``GetRanks``, ``GetParticles``,
-       ``GetParticleCount``
+       ``GetParticleCount``, ``GetAbsorbedIons``
      - previous
      - ``ValueError`` (not written in vtkhdf)
    * - anything, with ``Run(path, legacy=True)``
