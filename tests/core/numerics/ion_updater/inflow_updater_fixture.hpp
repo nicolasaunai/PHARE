@@ -21,6 +21,7 @@
 #include "core/data/ions/ion_population/particle_pack.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition_inflow.hpp"
+#include "core/models/planet.hpp"
 #include "core/numerics/ion_updater/ion_updater.hpp"
 #include "core/utilities/box/box.hpp"
 
@@ -34,6 +35,7 @@
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -249,8 +251,17 @@ struct Patch
         return boxes;
     }
 
+    /** where the patch is in the hierarchy, and what is in the plasma */
+    struct Surroundings
+    {
+        bool isRootLevel = true;
+        std::optional<Planet<dim>> planet{};
+        std::vector<typename S::Box_t> coveredByFinerLevel{};
+    };
+
     Patch(PHARE::initializer::PHAREDict const& dict_, typename S::Box_t const& box_,
-          std::vector<typename S::Box_t> const& neighbours = {})
+          std::vector<typename S::Box_t> const& neighbours = {},
+          Surroundings const& surroundings                 = {})
         : dict{dict_}
         , box{box_}
         , layout{{dx, dx},
@@ -268,7 +279,12 @@ struct Patch
         , chargeFlux{"chargeFlux", layout, HybridQuantity::Vector::V}
         , M{"momentumTensor", layout, HybridQuantity::Tensor::M}
         , ions{dict["ions"]}
-        , boxing{layout, nonLevelGhostBoxes(box, neighbours), {}, true} // root level
+        , boxing{layout,
+                 nonLevelGhostBoxes(box, neighbours),
+                 {},
+                 surroundings.isRootLevel,
+                 PlanetCells<typename S::GridLayout>{surroundings.planet, layout},
+                 surroundings.coveredByFinerLevel}
     {
         E.set_on(em.E);
         B.set_on(em.B);
