@@ -6,6 +6,7 @@ set(TESTS test_external_field_state
           test_external_field_updater_dipole
           test_external_field_updater_factory
           test_external_field_updater_user_defined
+          test_planet
           test_total_magnetic_field)
 
 foreach(test ${TESTS})
@@ -17,6 +18,7 @@ foreach(test ${TESTS})
     ${test}
   )
   string(REPLACE "test_external_field_" "test-external-field-" target ${target})
+  string(REPLACE "test_planet" "test-planet" target ${target})
   string(REPLACE "test_total_magnetic_field" "test-total-magnetic-field" target ${target})
 
   add_executable(${target} ${test}.cpp)
