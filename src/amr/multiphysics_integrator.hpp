@@ -444,7 +444,13 @@ namespace solver
                     messenger.registerLevel(hierarchy, ilvl);
 
                     for (auto& patch : *hierarchy->getPatchLevel(ilvl))
+                    {
                         load_balancer_manager_->allocate(*patch, restartTime_);
+                        // what the restart file does not hold: a term of the solver can be
+                        // switched on at a restart. Not in the check below, a solver makes its
+                        // fields again at each step
+                        getSolver_(ilvl).allocate(getModel_(ilvl), *patch, restartTime_);
+                    }
                 }
                 // before model.allocate, which would allocate what the file lacks, and before
                 // anything reads the ions, starting with the load balancer estimate below
@@ -479,6 +485,7 @@ namespace solver
                 getMessengerWithCoarser_(ilvl).removeLevel(ilvl);
 
             pairFineToCoarseConnectors_(*hierarchy);
+
             tagFilter_.onHierarchyChanged(*hierarchy);
             core::clean_scratch<double>();
         }
