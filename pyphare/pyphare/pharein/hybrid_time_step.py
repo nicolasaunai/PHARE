@@ -13,6 +13,10 @@ Fastest rates on a mesh of sizes dx_i, S = sum_i 4 / dx_i^2:
     hyper-resistivity       nu S^2                      nu (|B|/(n + 0.1) + 1) / 4^level S^2 if
                                                         hyper_mode is "spatial"
 
+The mantle of a planet has its own resistivity and no other term. A point has the terms of the plasma
+or that of the mantle; next to the surface both may act, and two rates within the budget still add
+up to a stable one.
+
 A finer level has dx / 2 and dt / 4: r dt is the same on all levels, but for the constant
 hyper-resistivity, 4 times larger on each finer level.
 """
@@ -64,22 +68,38 @@ def _hyper_resistivity_factor(sim, *positions):
 
 
 def _hyper_resistivity_factor_range(sim):
-    planes = (_hyper_resistivity_factor(sim, *plane) for plane in _cell_centers_by_plane(sim))
+    """Out of the planet if it has an interior: the term does not act there."""
+    centers = _cell_centers_by_plane(sim)
+    if sim.planet is not None and sim.planet.has_interior():
+        centers = (sim.planet.positions_outside(*plane) for plane in centers)
+    planes = (_hyper_resistivity_factor(sim, *plane) for plane in centers)
     smallest, largest = zip(*((np.min(plane), np.max(plane)) for plane in planes))
     return min(smallest), max(largest)
 
 
+def _mantle_dissipation_number(sim, S):
+    """r dt of the resistivity of the mantle, 0 without one. The same on every level: dt S is."""
+    if sim.planet is None or sim.planet.mantle_resistivity is None:
+        return 0.0
+    return sim.time_stepper.time_step * sim.planet.mantle_resistivity * S
+
+
 def dissipation_number_range(sim):
     """r dt of the resistivity and hyper-resistivity together, on the finest level the run may
-    have: the smallest and the largest over the domain in its initial state."""
+    have: the smallest and the largest over the domain in its initial state. Neither is below r dt
+    of the mantle of the planet, which makes the run blow up whatever the plasma does."""
     S = sum(4.0 / dl**2 for dl in sim.dl)
     if sim.hyper_mode == "spatial":
         factors = _hyper_resistivity_factor_range(sim)
     else:
         factors = (4.0 ** (sim.max_nbr_levels - 1),) * 2
+    mantle_number = _mantle_dissipation_number(sim, S)
     return tuple(
-        sim.time_stepper.time_step
-        * (sim.resistivity * S + factor * sim.hyper_resistivity * S**2)
+        max(
+            mantle_number,
+            sim.time_stepper.time_step
+            * (sim.resistivity * S + factor * sim.hyper_resistivity * S**2),
+        )
         for factor in factors
     )
 
@@ -94,8 +114,8 @@ def check_dissipation(sim):
     number = "dt (resistivity S + hyper_resistivity f S^2)"
     advice = (
         "with S = sum 4/dx^2, dt and dx those of level 0, and f the local factor of hyper_mode"
-        " 'spatial' (else 4 per finer level). Lower the time step, resistivity or"
-        " hyper_resistivity"
+        " 'spatial' (else 4 per finer level); in the mantle of a planet, dt mantle_resistivity S."
+        " Lower the time step, resistivity, hyper_resistivity or mantle_resistivity"
     )
     # a run exactly on the boundary holds: round-off must not refuse it
     on_the_boundary = np.isclose(smallest, stability_boundary)

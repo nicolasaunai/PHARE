@@ -8,7 +8,7 @@ import numbers
 import numpy as np
 
 from ..core import phare_utilities
-from . import global_vars
+from . import boundary, global_vars
 
 _CPPDICT_PATH = "simulation/planet"
 _MIN_CELLS_TO_FACES = 2
@@ -29,12 +29,50 @@ def _check_center(center, ndim):
     return tuple(float(c) for c in center)
 
 
-def _check_radius(radius):
-    if not _is_finite_number(radius) or radius <= 0.0:
+def _check_positive(name, value):
+    if not _is_finite_number(value) or value <= 0.0:
         raise ValueError(
-            f"Error: planet 'radius' must be a finite number > 0, got {radius!r}"
+            f"Error: planet '{name}' must be a finite number > 0, got {value!r}"
         )
-    return float(radius)
+    return float(value)
+
+
+def _check_interior(radius, core_radius, mantle_resistivity):
+    if core_radius is not None:
+        core_radius = _check_positive("core_radius", core_radius)
+        if core_radius > radius:
+            raise ValueError(
+                f"Error: planet 'core_radius' {core_radius} is larger than its 'radius' {radius}"
+            )
+    if mantle_resistivity is not None:
+        mantle_resistivity = _check_positive("mantle_resistivity", mantle_resistivity)
+
+    core_fills_planet = core_radius == radius
+    has_core_in_mantle = core_radius is not None and not core_fills_planet
+    if has_core_in_mantle and mantle_resistivity is None:
+        raise ValueError("Error: a planet with a core smaller than it needs 'mantle_resistivity'")
+    if core_fills_planet and mantle_resistivity is not None:
+        raise ValueError(
+            "Error: 'mantle_resistivity' is given for a planet without mantle, all core"
+        )
+    return core_radius, mantle_resistivity
+
+
+def _check_away_from_layers(center, radius, sim):
+    """The damping and mask layers act on the same fields as the interior of the planet."""
+    layers = {
+        "damping": boundary.damping_layers(sim),
+        "mask": boundary.mask_layers(sim),
+    }
+    for kind, layers_of_kind in layers.items():
+        for layer in layers_of_kind:
+            gap = abs(center[layer["direction"]] - layer["face"]) - radius
+            if gap < layer["thickness"]:
+                raise ValueError(
+                    f"Error: a planet with a core or a mantle must be out of the {kind} layers:"
+                    f" the one at {'xyz'[layer['direction']]} = {layer['face']} is"
+                    f" {layer['thickness']} thick, the planet is at {gap} from the face"
+                )
 
 
 def _check_away_from_faces(center, radius, sim):
@@ -58,7 +96,12 @@ class Planet:
 
     An ion is removed at the end of the time step that brings it into a cell whose centre is
     inside the body, whatever its refinement level: the surface is a staircase of the finest
-    cells there. No ion is loaded inside. The fields do not see the body.
+    cells there. No ion is loaded inside.
+
+    The fields do not see the body, unless it has an interior: a perfectly conducting core
+    (``core_radius``), where the electric field is 0, in a resistive mantle
+    (``mantle_resistivity``), where it is ``mantle_resistivity * J`` plus the electron pressure
+    term. To give it an interior, give at least one of the two.
 
     What is absorbed is written by ``ph.InfoDiagnostics(quantity="absorbed_ions")``.
 
@@ -69,7 +112,7 @@ class Planet:
         import pyphare.pharein as ph
 
         ph.Simulation(...)
-        ph.Planet(center=(30.0, 20.0), radius=8.0)
+        ph.Planet(center=(30.0, 20.0), radius=8.0, core_radius=6.0, mantle_resistivity=2.0)
         ph.MaxwellianFluidModel(...)
 
     **Parameters**:
@@ -78,9 +121,14 @@ class Planet:
           the domain.
         * **radius** (*float*), > 0. The body must stay at least 2 cells of level 0 away from
           the faces of the domain.
+        * **core_radius** (*float*), optional, > 0 and at most ``radius``. If it is equal, the
+          body has no mantle.
+        * **mantle_resistivity** (*float*), optional, > 0. Needed if the core does not fill the
+          body. Without a core the whole body is the mantle. It limits the time step as
+          ``resistivity`` does, wherever it is.
     """
 
-    def __init__(self, *, center, radius):
+    def __init__(self, *, center, radius, core_radius=None, mantle_resistivity=None):
         sim = global_vars.sim
         if sim is None:
             raise RuntimeError("A simulation must be declared before a planet")
@@ -94,10 +142,24 @@ class Planet:
             raise ValueError("Error: a planet makes no sense in 1D")
 
         self.center = _check_center(center, sim.ndim)
-        self.radius = _check_radius(radius)
+        self.radius = _check_positive("radius", radius)
+        self.core_radius, self.mantle_resistivity = _check_interior(
+            self.radius, core_radius, mantle_resistivity
+        )
         _check_away_from_faces(self.center, self.radius, sim)
+        if self.has_interior():
+            _check_away_from_layers(self.center, self.radius, sim)
 
         sim.set_planet(self)
+
+    def has_interior(self):
+        return self.core_radius is not None or self.mantle_resistivity is not None
+
+    def positions_outside(self, *positions):
+        """Those of these points, one array per direction, that are out of the body."""
+        squared_distance = sum((x - c) ** 2 for x, c in zip(positions, self.center))
+        outside = squared_distance > self.radius**2
+        return tuple(x[outside] for x in positions)
 
     def populate_dict(self, dp):
         """
@@ -106,3 +168,7 @@ class Planet:
         for axis, component in zip("xyz", self.center):
             dp.add_double(f"{_CPPDICT_PATH}/center/{axis}", component)
         dp.add_double(f"{_CPPDICT_PATH}/radius", self.radius)
+        if self.core_radius is not None:
+            dp.add_double(f"{_CPPDICT_PATH}/core_radius", self.core_radius)
+        if self.mantle_resistivity is not None:
+            dp.add_double(f"{_CPPDICT_PATH}/mantle_resistivity", self.mantle_resistivity)

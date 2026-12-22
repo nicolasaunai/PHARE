@@ -49,6 +49,65 @@ class PlanetTest(unittest.TestCase):
                 },
             )
 
+    @data(
+        dict(mantle_resistivity=2),
+        dict(core_radius=1.5, mantle_resistivity=2.0),
+        dict(core_radius=3),  # all core
+    )
+    def test_its_interior_goes_to_the_cpp_dict(self, interior):
+        declare_simulation()
+        planet, spy = Planet(center=(10.0, 9.0), radius=3.0, **interior), DictSpy()
+        planet.populate_dict(spy)
+        self.assertTrue(planet.has_interior())
+        for key in ("core_radius", "mantle_resistivity"):
+            self.assertEqual(spy.values.get(f"simulation/planet/{key}"), interior.get(key))
+
+    @data(
+        dict(core_radius=1.5),  # what is in between?
+        dict(core_radius=3.1, mantle_resistivity=1.0),
+        dict(core_radius=3.0, mantle_resistivity=1.0),
+        dict(core_radius=0.0, mantle_resistivity=1.0),
+        dict(core_radius=float("nan"), mantle_resistivity=1.0),
+        dict(mantle_resistivity=0.0),
+        dict(core_radius=1.5, mantle_resistivity=float("inf")),
+        dict(mantle_resistivity="1"),
+    )
+    def test_refuses_an_interior(self, interior):
+        declare_simulation()
+        with self.assertRaises(ValueError):
+            Planet(center=(10.0, 10.0), radius=3.0, **interior)
+
+    @data(
+        ("damping_layer", {"thickness": 5, "eta_max": 0.1, "nu_max": 0.0}),
+        ("mask_layer", {"thickness": 5, "strength": 0.5}),
+    )
+    def test_its_interior_must_be_out_of_the_layers_of_the_faces(self, layer):
+        name, parameters = layer
+
+        inflow = {
+            "type": "super-magnetofast-hybrid-inflow",
+            "velocity": 2.0,
+            "B": [1.0, 0.0, 0.0],
+            "populations": {"protons": {"density": 1.0, "vth": [0.3, 0.3, 0.3]}},
+        }
+        face = {"damping_layer": {"type": "open"}, "mask_layer": inflow}[name]
+
+        def declare():  # the layer goes up to x = 2.5
+            declare_simulation(
+                domain_boundaries={
+                    "xlower": {**face, name: parameters},
+                    "xupper": {"type": "open"},
+                },
+            )
+
+        declare()
+        Planet(center=(5.6, 10.0), radius=3.0, mantle_resistivity=1.0)
+        declare()
+        Planet(center=(5.4, 10.0), radius=3.0)  # without interior it does not matter
+        declare()
+        with self.assertRaisesRegex(ValueError, name.split("_")[0]):
+            Planet(center=(5.4, 10.0), radius=3.0, mantle_resistivity=1.0)
+
     def test_is_a_sphere_in_3d(self):
         sim = declare_simulation(ndim=3)
         planet = Planet(center=(10.0, 9.0, 8.0), radius=3.0)
