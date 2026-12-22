@@ -378,12 +378,16 @@ namespace solver
                 {
                     messenger.registerLevel(hierarchy, ilvl);
 
-                    auto& model = getModel_(ilvl);
-                    auto level  = hierarchy->getPatchLevel(ilvl);
+                    auto& model  = getModel_(ilvl);
+                    auto& solver = getSolver_(ilvl);
+                    auto level   = hierarchy->getPatchLevel(ilvl);
                     for (auto& patch : *level)
                     {
                         load_balancer_manager_->allocate(*patch, restartTime_);
+                        // also what the restart file does not hold: a term can be switched on at a
+                        // restart
                         model.allocate(*patch, restartTime_);
+                        solver.allocate(model, *patch, restartTime_);
                     }
 
                     model.initializeExternalField(*level, restartTime_);
