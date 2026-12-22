@@ -157,8 +157,10 @@ class MagnetosphereTest(interior.PlanetInteriorTest):
         ]
 
     def test_a_dipole_in_the_core_is_stable_and_out_of_reach_of_the_wind(self):
-        steps = 300
-        sim = self.deck("magnetosphere", steps)
+        # at twice this time step the Hall limiter, stronger, sets the field at the surface: the
+        # largest value then goes from 8 to 14 with the seed of the ions, here from 7 to 8.5
+        steps = 600
+        sim = self.deck("magnetosphere", steps, time_step=0.025)
         simulator = Simulator(sim).initialize()
         largest = []
         for _ in range(steps):
