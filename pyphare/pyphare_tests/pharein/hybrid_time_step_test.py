@@ -84,11 +84,13 @@ class DissipationTest(unittest.TestCase):
     def tearDown(self):
         global_vars.sim = None
 
-    def declare_run(self, B=1.0, density=1.0, external_field=None, **kwargs):
+    def declare_run(
+        self, b=(1.0, 0.0, 0.0), populations=None, external_field=None, **kwargs
+    ):
         sim = declare_simulation(**kwargs)
         if external_field is not None:
             external_field()
-        ph.MaxwellianFluidModel(bx=B, protons={"density": density})
+        ph.MaxwellianFluidModel(*b, **(populations or {"protons": {}}))
         return sim
 
     @data(
@@ -115,21 +117,25 @@ class DissipationTest(unittest.TestCase):
 
     def test_spatial_hyper_resistivity_takes_the_total_field_and_the_density(self):
         def density(x, y):
-            return np.where(x < 1.0, 0.9, 0.4)
+            return np.where(x < 1.0, 0.7, 0.2)
 
         def uniform_external_field():
             ph.UserDefinedExternalField(a0z=lambda x, y: 2.0 * y)
 
         sim = self.declare_run(
-            density=density,
+            b=(1.0, 4.0, 12.0),  # |B| = 13 with the external field
+            populations={
+                "protons": {"density": density},
+                "alphas": {"density": 0.1, "charge": 2.0, "mass": 4.0},
+            },
             external_field=uniform_external_field,
             hyper_resistivity=1e-4,
             hyper_mode="spatial",
             refinement_boxes={"L0": {"B0": [(5, 5), (14, 14)]}},  # f/4 balances the 4
         )
         smallest, largest = dissipation_number_range(sim)
-        self.assertAlmostEqual(smallest, 0.064 * (3 / 1.0 + 1))
-        self.assertAlmostEqual(largest, 0.064 * (3 / 0.5 + 1))
+        self.assertAlmostEqual(smallest, 0.064 * (13 / 1.0 + 1))
+        self.assertAlmostEqual(largest, 0.064 * (13 / 0.5 + 1))
 
     def test_accepts_a_number_within_the_budget(self):
         with warnings.catch_warnings():
@@ -145,6 +151,12 @@ class DissipationTest(unittest.TestCase):
     def test_refuses_a_number_above_the_boundary(self):
         with self.assertRaisesRegex(ValueError, "2.01"):
             check_dissipation(self.declare_run(resistivity=2.01 / (dt * self.S)))
+
+    def test_round_off_does_not_refuse_a_number_on_the_boundary(self):
+        sim = self.declare_run(resistivity=2.0 * (1 + 1e-14) / (dt * self.S))
+        self.assertGreater(dissipation_number_range(sim)[0], 2.0)
+        with self.assertWarns(UserWarning):
+            check_dissipation(sim)
 
     def test_accepts_a_run_of_no_step(self):
         check_dissipation(self.declare_run(resistivity=100.0, time_step_nbr=0))
