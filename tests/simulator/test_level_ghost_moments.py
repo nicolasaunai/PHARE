@@ -338,6 +338,33 @@ class LevelGhostMomentsTest(SimulatorTest):
                     tenuous += ((n_on_B > 0) & (n_on_B < 1e-2)).sum()
         return tenuous
 
+    @data((1, 1), (2, 1))
+    def test_ion_current_is_the_averaged_charge_flux_after_a_synchronisation(self, case):
+        """On the nodes Ohm reads at the start of the next step. Under the refined level the coarse
+        flux has just been replaced by the fine one"""
+        ndim, interp = case
+        self.simulator = Simulator(two_slabs_crossing_the_border(ndim, interp))
+        self.simulator.initialize()
+        for _ in range(10):
+            self.simulator.advance()
+
+        wrangler = self.simulator.data_wrangler()
+        for level in (wrangler.getPatchLevel(ilvl) for ilvl in (0, 1)):
+            for v in "xyz":
+                on_E = E_centering[v][:ndim]
+                for flux, current in zip(level.getChargeFlux(v), level.getChargeFluxE(v)):
+                    self.assertEqual(list(flux.lower), list(current.lower))
+                    read = nodes_ohm_reads(flux, on_E)
+                    expected = average(
+                        ghost_box_array(flux, primal[:ndim]), primal[:ndim], on_E
+                    )[read]
+                    np.testing.assert_allclose(
+                        ghost_box_array(current, on_E)[read],
+                        expected,
+                        rtol=0,
+                        atol=1e-14 * np.abs(expected).max(),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
