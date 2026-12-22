@@ -127,9 +127,9 @@ namespace amr
                                                      core::ParticleBoundaryStage const stage)
             = 0;
 
-        // ghost nodes of the total ion charge density and E-node charge flux, read by Ohm one
-        // node beyond the patch: same-level copies and, on level ghosts, coarse values refined in
-        // space and time (#1577)
+        // ghost nodes of the total ion charge density and charge flux: same-level copies, coarse
+        // values refined in space and time on level ghosts, boundary conditions beyond physical
+        // faces. Then the flux is averaged to the E nodes, for Ohm (#1577)
         virtual void fillIonMomentGhosts(IonsT& ions, level_t& level, double const fillTime) = 0;
 
         // same, on a level being created or regridded: its inter-level schedules are built only

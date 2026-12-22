@@ -89,7 +89,7 @@ FaceProfile<dim> chargeWeightedMean(std::vector<double> const& charges,
 /**
  * @brief Charge-weighted velocity of an inflow wind: V_q = sum_s q_s n_s V_s / sum_s q_s n_s.
  *
- * Ohm's law takes the electron velocity Ve = (sum_s q_s F_s - J) / Ne (Electrons). In the uniform
+ * Ohm's law has Ve = Ji / n - J / nHall (ohm.hpp), Ji = sum_s q_s F_s. In the uniform
  * wind J = 0, so Ve = V_q, and E = -V_q x B is what Ohm's law gives on the other side of the face.
  * With a single velocity for every population, V_q is that velocity.
  *

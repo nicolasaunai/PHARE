@@ -149,7 +149,6 @@ struct ElectronsTest : public ::testing::Test
     using IonPopulationND  = IonPopulation<ParticleArray_t, VecFieldND, SymTensorFieldND>;
     using IonsT            = Ions<IonPopulationND, GridYee>;
     using PartPackND       = ParticlesPack<ParticleArray_t>;
-    using StandardHybridElectronFluxComputerT = StandardHybridElectronFluxComputer<IonsT>;
 
 
     GridYee layout = NDlayout<dim, interp>::create();
@@ -222,7 +221,7 @@ struct ElectronsTest : public ::testing::Test
         , ions{_ions(F, ionChargeDensity, ionMassDensity, protonParticleDensity,
                      protonChargeDensity, Vi, chargeFlux, ionTensor, protonTensor, pack,
                      chargeFluxE)}
-        , electrons{createDict<dim>(hallLimiter)["electrons"], ions, J}
+        , electrons{createDict<dim>(hallLimiter)["electrons"], ions}
     {
         auto&& emm = std::get<0>(electrons.getCompileTimeResourcesViewList());
         auto&& pc                 = std::get<1>(emm.getCompileTimeResourcesViewList());
@@ -734,7 +733,7 @@ TYPED_TEST(ElectronsTest, ThatTheHallLimiterCoefficientMustBeFiniteAndPositive)
 {
     for (auto const C : {-0.1, std::numeric_limits<double>::quiet_NaN()})
         EXPECT_THROW((Electrons<typename TestFixture::IonsT>{
-                         createDict<TestFixture::dim>(C)["electrons"], this->ions, this->J}),
+                         createDict<TestFixture::dim>(C)["electrons"], this->ions}),
                      std::runtime_error);
 }
 
@@ -849,7 +848,7 @@ struct TwoPopulationElectronsTest : public ::testing::Test
         , Pe{"Pe", HybridQuantity::Scalar::P, layout.allocSize(HybridQuantity::Scalar::P)}
         , popBuffers{{{pops[0].name, layout}, {pops[1].name, layout}}}
         , ions{makeIons()}
-        , electrons{dict["electrons"], ions, J}
+        , electrons{dict["electrons"], ions}
     {
         auto&& emm = std::get<0>(electrons.getCompileTimeResourcesViewList());
         auto&& fc  = std::get<0>(emm.getCompileTimeResourcesViewList());

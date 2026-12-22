@@ -432,9 +432,8 @@ namespace solver
                     for (auto& patch : *hierarchy->getPatchLevel(ilvl))
                     {
                         load_balancer_manager_->allocate(*patch, restartTime_);
-                        // what the restart file does not hold: a term of the solver can be
-                        // switched on at a restart. Not in the check below, a solver makes its
-                        // fields again at each step
+                        // allocated, not checked below: the solver recomputes its fields at each
+                        // step, and a restart may switch on a term the file never held
                         getSolver_(ilvl).allocate(getModel_(ilvl), *patch, restartTime_);
                     }
                 }

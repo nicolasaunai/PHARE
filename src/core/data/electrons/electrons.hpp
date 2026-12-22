@@ -26,12 +26,10 @@ public:
     using VecField   = Ions::vecfield_type;
     using Field      = Ions::field_type;
     using GridLayout = Ions::gridlayout_type;
-    using Scalar     = GridLayout::Scalar;
 
-    StandardHybridElectronFluxComputer(Ions& ions, VecField& J, HallDensity const& hallDensity)
+    StandardHybridElectronFluxComputer(Ions& ions, HallDensity const& hallDensity)
         : hallDensity_{hallDensity}
         , ions_{ions}
-        , J_{J}
     {
         // the differential drift term of Ohm's law is zero unless the charges differ: its field
         // exists, and is allocated, only then
@@ -47,22 +45,19 @@ public:
 
     NO_DISCARD bool isUsable() const
     {
-        return ions_.isUsable() && J_.isUsable()
+        return ions_.isUsable()
                && core::all(driftTerm_, [](auto const& G) { return G.isUsable(); });
     }
 
     NO_DISCARD bool isSettable() const
     {
-        return ions_.isSettable() && J_.isSettable()
+        return ions_.isSettable()
                && core::all(driftTerm_, [](auto const& G) { return G.isSettable(); });
     }
 
-    NO_DISCARD auto getCompileTimeResourcesViewList() const
-    {
-        return std::forward_as_tuple(ions_, J_);
-    }
+    NO_DISCARD auto getCompileTimeResourcesViewList() const { return std::forward_as_tuple(ions_); }
 
-    NO_DISCARD auto getCompileTimeResourcesViewList() { return std::forward_as_tuple(ions_, J_); }
+    NO_DISCARD auto getCompileTimeResourcesViewList() { return std::forward_as_tuple(ions_); }
 
     // the drift term field, when there is one
     NO_DISCARD std::vector<VecField>& getRunTimeResourcesViewList() { return driftTerm_; }
@@ -109,7 +104,6 @@ public:
 private:
     HallDensity hallDensity_;
     Ions ions_;
-    VecField J_;
     std::vector<VecField> driftTerm_; // empty, or the G of the drift term
 };
 
@@ -217,8 +211,8 @@ class ElectronMomentModel
     using FluxComputer = StandardHybridElectronFluxComputer<Ions>;
 
 public:
-    ElectronMomentModel(PHARE::initializer::PHAREDict const& dict, Ions& ions, VecField& J)
-        : fluxComput_{ions, J, HallDensity::FROM(dict)}
+    ElectronMomentModel(PHARE::initializer::PHAREDict const& dict, Ions& ions)
+        : fluxComput_{ions, HallDensity::FROM(dict)}
         , pressureClosure_{dict["pressure_closure"], fluxComput_.getIons(),
                            ElectronDensityFloor::FROM(dict)}
     {
@@ -291,8 +285,8 @@ class Electrons
     using GridLayout = Ions::gridlayout_type;
 
 public:
-    Electrons(PHARE::initializer::PHAREDict const& dict, Ions& ions, VecField& J)
-        : momentModel_{dict, ions, J}
+    Electrons(PHARE::initializer::PHAREDict const& dict, Ions& ions)
+        : momentModel_{dict, ions}
     {
     }
 

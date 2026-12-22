@@ -468,10 +468,8 @@ namespace amr
          * charge flux, then averages this flux to the E nodes: Ohm reads the density and the
          * averaged flux one node beyond the patch (#1577).
          *
-         * The averaged flux has no ghosts of its own to communicate. Refined from the coarser
-         * level as E is, it would take coarse nodes the density does not take, some with negative
-         * weights: at the edge of a void their ratio is then no mean of ion velocities and has no
-         * bound. The density and the flux on the moment nodes are refined with the same weights.
+         * The averaged flux is never communicated: refined on its own, with other weights than the
+         * density, their ratio has no bound at the edge of a void.
          *
          * The level ghost particles complete every domain node, border included, but not the node
          * beyond the level. Same-level ghosts are copied from the neighbour's domain, level ghosts
@@ -483,28 +481,19 @@ namespace amr
         void fillIonMomentGhosts(IonsT& ions, level_t& level, double const fillTime) override
         {
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::fillIonMomentGhosts");
-            if (level.getLevelNumber() == rootLevelNumber)
-                fillIonMomentsBeyondFaces_(level, fillTime);
-            else
-                fillIonMomentGhostsCheckingNaN_(ions, level, [&]() {
-                    momentGhostsRefiners_.fill(level.getLevelNumber(), fillTime);
-                });
-            averageChargeFluxToENodes_(ions, level);
+            fillIonMomentGhosts_(ions, level, fillTime, [&]() {
+                momentGhostsRefiners_.fill(level.getLevelNumber(), fillTime);
+            });
         }
 
         void fillIonMomentGhosts(hierarchy_ptr const& hierarchy, IonsT& ions, level_t& level,
                                  double const fillTime) override
         {
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::fillIonMomentGhosts(transient)");
-            auto const levelNumber = level.getLevelNumber();
-            if (levelNumber == rootLevelNumber)
-                fillIonMomentsBeyondFaces_(level, fillTime);
-            else
-                fillIonMomentGhostsCheckingNaN_(ions, level, [&]() {
-                    momentGhostsRefiners_.fillTransient(
-                        hierarchy, hierarchy->getPatchLevel(levelNumber), fillTime);
-                });
-            averageChargeFluxToENodes_(ions, level);
+            fillIonMomentGhosts_(ions, level, fillTime, [&]() {
+                momentGhostsRefiners_.fillTransient(
+                    hierarchy, hierarchy->getPatchLevel(level.getLevelNumber()), fillTime);
+            });
         }
 
 
@@ -905,10 +894,10 @@ namespace amr
                     makeMagneticRefineKernel<GridLayoutT, GridT>(config.order));
             };
 
-            fieldRefineOp_  = fieldKernel();
-            BInitRefineOp_  = magKernel();
-            BRefineOp_      = magKernel();
-            EfieldRefineOp_ = vecKernel();
+            fieldRefineOp_    = fieldKernel();
+            BInitRefineOp_    = magKernel();
+            BRefineOp_        = magKernel();
+            EfieldRefineOp_   = vecKernel();
             vecFieldRefineOp_ = vecKernel();
         }
 
@@ -1208,6 +1197,16 @@ namespace amr
             for ([[maybe_unused]] auto& patch : resourcesManager_->enumerate(level, vf))
                 for (auto& field : vf)
                     setNaNsOnFieldGhosts(field);
+        }
+
+        void fillIonMomentGhosts_(IonsT& ions, level_t& level, double const time,
+                                  auto&& fillFromNeighborsAndCoarser)
+        {
+            if (level.getLevelNumber() == rootLevelNumber)
+                fillIonMomentsBeyondFaces_(level, time);
+            else
+                fillIonMomentGhostsCheckingNaN_(ions, level, fillFromNeighborsAndCoarser);
+            averageChargeFluxToENodes_(ions, level);
         }
 
         // The refine operators write only nodes that are still NaN (composite_field_refiner.hpp),

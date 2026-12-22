@@ -185,8 +185,8 @@ namespace solver
 
         // the moments from the particles: the domain ones, the level ghost ones (held by every
         // patch whose ghost box covers them, deposited by one of them), the border sums, then
-        // the totals. Moments are not time interpolated: their level ghost nodes come from the
-        // level ghost particles
+        // the totals. The level ghost nodes stay incomplete: fillIonMomentGhosts_ refines those of
+        // the totals
         void depositMoments_(int const levelNumber, auto& level, HybridModel& model,
                              HybridMessenger& messenger, double const time)
         {

@@ -35,7 +35,7 @@ namespace core
             : electromag{dict["electromag"]}
             , ions{dict["ions"]}
             , J{"J", HybridQuantity::Vector::J}
-            , electrons{dict["electrons"], ions, J}
+            , electrons{dict["electrons"], ions}
         {
         }
 

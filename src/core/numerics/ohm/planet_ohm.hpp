@@ -75,12 +75,13 @@ public:
         if (not actsOnPatch())
             return false;
 
-        constexpr auto iB  = static_cast<std::size_t>(bAxis);
+        constexpr auto iB   = static_cast<std::size_t>(bAxis);
+        constexpr auto next = (iB + 1) % 3, afterNext = (iB + 2) % 3;
         auto const amrNode = layout_.localToAMR(bNode.template as<int>());
 
         // Bz is in the middle of a face with Ex on its two sides along y, and Ey along x
-        return hasEpointInside_((iB + 1) % 3, (iB + 2) % 3, E, amrNode)
-               or hasEpointInside_((iB + 2) % 3, (iB + 1) % 3, E, amrNode);
+        return hasEpointInside_(E[next], amrNode, afterNext)
+               or hasEpointInside_(E[afterNext], amrNode, next);
     }
 
     //! points out of the planet are not touched
@@ -113,19 +114,19 @@ private:
         });
     }
 
-    //! true if one of the two points of the E component iE around a node of B, along iSide, is in
+    //! true if one of the two points of this E component around a node of B, along sideAxis, is in
     //! the planet. There is one such point only along an invariant direction
-    bool hasEpointInside_(std::size_t const iE, std::size_t const iSide, auto const& E,
-                          Point<int, dimension> const& amrBnode) const
+    bool hasEpointInside_(auto const& Ecomponent, Point<int, dimension> const& amrBnode,
+                          std::size_t const sideAxis) const
     {
-        if (isInside_(E[iE], amrBnode))
+        if (isInside_(Ecomponent, amrBnode))
             return true;
-        if (iSide >= dimension)
+        if (sideAxis >= dimension)
             return false;
 
         auto otherSide = amrBnode;
-        ++otherSide[iSide];
-        return isInside_(E[iE], otherSide);
+        ++otherSide[sideAxis];
+        return isInside_(Ecomponent, otherSide);
     }
 
     Point<int, dimension> localToAMR_(auto const&... ijk) const
