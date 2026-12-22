@@ -480,7 +480,11 @@ class PlanetInAPlasmaTest(PlanetInAPlasmaBase):
                 planet,
                 steps=steps,
                 time_step=0.125,
-                restart_options={"mode": "overwrite", **restart},
+                restart_options={
+                    "mode": "overwrite",
+                    "dir": "phare_outputs/planet_interior/added_mantle_files",
+                    **restart,
+                },
             )
             simulator = Simulator(sim).run()
             for component in "xyz":
@@ -498,7 +502,11 @@ class PlanetInAPlasmaTest(PlanetInAPlasmaBase):
                 steps=steps,
                 time_step=0.125,  # exact in binary
                 refinement_boxes=self.boxes["enclosing"],
-                restart_options={"mode": "overwrite", **restart},
+                restart_options={
+                    "mode": "overwrite",
+                    "dir": "phare_outputs/planet_interior/restart_files",
+                    **restart,
+                },
             )
             simulator = Simulator(sim).run()
             state = [
