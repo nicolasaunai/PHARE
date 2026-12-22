@@ -119,16 +119,16 @@ public:
         if (planet)
             absorbedIonsRestart_ = std::make_unique<AbsorbedIonsRestart<Ions>>(state.ions);
 
-        // Boundary conditions are registered for B and E, for the ion charge density and current
-        // that Ohm's law reads one node beyond the domain (the current is centred as J), and one
-        // particle condition per ion population.
+        // Boundary conditions are registered for B and E, for the ion charge density and charge
+        // flux that Ohm's law needs one node beyond the domain, and one particle condition per ion
+        // population.
         std::vector<core::HybridQuantity::Scalar> const scalarQuantities = {
             core::HybridQuantity::Scalar::rho,
         };
         std::vector<core::HybridQuantity::Vector> const vectorQuantities = {
             core::HybridQuantity::Vector::B,
             core::HybridQuantity::Vector::E,
-            core::HybridQuantity::Vector::J,
+            core::HybridQuantity::Vector::V,
         };
 
         if (dict.contains("grid"))
@@ -288,13 +288,13 @@ void HybridModel<GridLayoutT, Electromag, Ions, Electrons, AMR_Types, Grid_t>::f
     auto& hybridInfo = dynamic_cast<amr::HybridMessengerInfo&>(*info);
 
     // only the charge density and the charge flux are communicated: Ohm reads the density and
-    // the charge flux averaged to the E nodes. The mass density and the bulk velocity are
+    // the charge flux averaged to the E nodes, an average made after each communication
+    // (fillIonMomentGhosts, postSynchronize). The mass density and the bulk velocity are
     // diagnostics only
     hybridInfo.modelMagnetic       = state.electromag.B.name();
     hybridInfo.modelElectric       = state.electromag.E.name();
     hybridInfo.modelIonDensity     = state.ions.chargeDensityName();
     hybridInfo.modelIonChargeFlux  = state.ions.chargeFlux().name();
-    hybridInfo.modelIonChargeFluxE = state.ions.chargeFluxE().name();
 
     hybridInfo.initElectric.emplace_back(state.electromag.E.name());
     hybridInfo.initMagnetic.emplace_back(state.electromag.B.name());
@@ -320,10 +320,8 @@ void HybridModel<GridLayoutT, Electromag, Ions, Electrons, AMR_Types, Grid_t>::f
 
     hybridInfo.rebalancedMomentFields
         = {state.ions.chargeDensityName(), state.ions.massDensityName()};
-    // the E-node charge flux too: Ohm reads it
     hybridInfo.rebalancedMomentVecFields
-        = {state.ions.chargeFlux().name(), state.ions.chargeFluxE().name(),
-           state.ions.velocity().name()};
+        = {state.ions.chargeFlux().name(), state.ions.velocity().name()};
     for (auto const& pop : state.ions)
     {
         hybridInfo.rebalancedMomentFields.emplace_back(pop.particleDensity().name());

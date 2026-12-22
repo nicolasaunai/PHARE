@@ -103,13 +103,13 @@ Deposit, then sum over patch borders
   (``fillFluxBorders``, ``fillDensityBorders``,
   :src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L411-L426`).
 * **Totals**: ``computeDensitiesAndFluxes`` forms the charge density Σ q·n, the mass density
-  Σ m·n, the bulk velocity Σ m·F / Σ m·n, the charge flux Σ q·F on the nodes, and the ion
-  current on the E edges ``chargeFluxE``: the charge flux averaged to the E positions, up to
-  one node beyond the patch, where Ohm reads it
-  (:src:`src/core/data/ions/ions.hpp#L167-L209`, average:
-  :src:`src/core/data/ions/ions.hpp#L324-L335`).
+  Σ m·n, the bulk velocity Σ m·F / Σ m·n and the charge flux Σ q·F
+  (:src:`src/core/data/ions/ions.hpp#L167-L209`).
 * **Ghosts beyond a refined level**: ``fillIonMomentGhosts`` fills the ghosts of the
-  charge density and ``chargeFluxE`` (next section).
+  charge density and of the charge flux (next section).
+* **Ion current on the E edges**, ``chargeFluxE``: the charge flux averaged to the E positions, up
+  to one node beyond the patch, where Ohm reads it. Made last, from the filled ghosts
+  (:src:`src/core/data/ions/ions.hpp#L324-L335`).
 
 This runs after each of the two pushes of a step (:doc:`/dev/ppc_order`), when a level is
 created and when a finer level is regridded (``depositMoments_``,
@@ -153,19 +153,23 @@ Ghosts beyond a refined level
 
 * The level ghost particles (orange, one cell wide at order 1) complete every domain node,
   the edge node 6 included, but not node 7: the particles of the next cell are not there.
-* ``fillIonMomentGhosts`` sets the ghost nodes of the charge density and ``chargeFluxE`` to
+* ``fillIonMomentGhosts`` sets the ghost nodes of the charge density and of the charge flux to
   NaN, copies them from a same-level neighbour where there is one, and refines the rest from
   the coarser level; domain nodes are not touched
   (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L429-L460`,
   :src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L1091-L1130`).
 * In time, the fill interpolates between the coarse copies ``chargeDensityOld_`` /
-  ``chargeFluxEOld_`` saved by ``prepareStep`` and the coarse values already at the new time, like E
+  ``chargeFluxOld_`` saved by ``prepareStep`` and the coarse values already at the new time, like E
   (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L869-L879`).
 * It runs right after the totals, in ``moveIons_``
   (:src:`src/amr/solvers/solver_ppc.hpp#L660-L666`). On the root level the
   ghosts are complete after the border sums, but beyond a physical face: there, on all the
   levels, the two moments take the values of the face's boundary condition, a zero gradient
-  (odd normal current at a reflective face).
+  (odd normal flux at a reflective face).
+* The ion current is never refined, coarsened nor copied between patches: averaged from the flux
+  each time the ghosts of the flux change, it takes the moment nodes of the density it is divided
+  by, with the same weights. Refined as E is, it took others, and at the edge of a void that
+  crosses a level border Ji / n had no bound.
 
 The tricks
 ----------
@@ -237,7 +241,8 @@ A NaN left is caught in debug builds
 copy or refinement reaches would keep its NaN, and Ohm reads it.
 **Fix.** In debug builds, a NaN left in these ghosts after the fill throws
 (``throwIfNaNLeftInOhmMoments_``, :src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L1120-L1130`). Release
-builds skip the scan: a missed ghost is a bug in the fill, not a runtime condition. 
+builds skip the scan: a missed ghost is a bug in the fill, not a runtime condition.
+
 Go deeper
 ---------
 

@@ -156,7 +156,7 @@ namespace solver
         }
 
         // the level ghost particles complete the domain nodes, border included, but not the
-        // node beyond the level that Ohm reads: the total density and E-node flux ghosts are
+        // node beyond the level that Ohm reads: the total density and charge flux ghosts are
         // refined from the coarser level in space and time, like E and B. On all the levels, the
         // node beyond a physical face takes the value of the face's boundary condition
         void fillIonMomentGhosts_(hierarchy_ptr const& hierarchy, auto& level, HybridModel& model,
@@ -214,8 +214,8 @@ namespace solver
 
             // every domain node complete, the totals. The ghost node beyond a refined level
             // that Ohm reads is not: fillIonMomentGhosts_
-            for (auto& patch : rm.enumerate(level, ions))
-                ions.computeDensitiesAndFluxes(amr::layoutFromPatch<GridLayoutT>(*patch));
+            for ([[maybe_unused]] auto& patch : rm.enumerate(level, ions))
+                ions.computeDensitiesAndFluxes();
         }
 
         // J is never communicated: Ampere on physical+1 (the layer Ohm reads) on every level and

@@ -74,8 +74,8 @@ One step, four stages
 * Predictor 2 uses the predicted moments; corrector uses those of push 2
   (``predictor2_``, ``corrector_``, :src:`src/amr/solvers/solver_ppc.hpp#L449-L532`).
 * After each push: level ghost Old/New deposits, border sums, totals, then, on a
-  refined level, the ghosts of the charge density and E-edge ion current from the
-  coarser level (:doc:`/dev/moments`); after push 2 only, before the totals: neighbours
+  refined level, the ghosts of the charge density and charge flux from the coarser
+  level, then the ion current on the E edges (:doc:`/dev/moments`); after push 2 only, before the totals: neighbours
   grab the leavers (:doc:`/dev/grabbing_particles`).
 
 The tricks

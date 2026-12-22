@@ -96,10 +96,10 @@ border sums in ``BorderSumRefiner``, :src:`src/amr/messengers/refiner.hpp#L377-L
    * - ``GhostField``
      - copy from the level, refine elsewhere (:doc:`/dev/ghost_cells`)
      - ``magGhostsRefiners_``, ``elecGhostsRefiners_``, ``momentGhostsRefiners_``
-       (ion charge density and E-edge current, refined levels, :doc:`/dev/moments`)
+       (ion charge density and charge flux, refined levels, :doc:`/dev/moments`)
    * - ``PatchGhostField``
      - copy from the level only
-     - ``chargeDensityPatchGhostsRefiners_``, ``chargeFluxEPatchGhostsRefiners_``
+     - ``chargeDensityPatchGhostsRefiners_``, ``chargeFluxPatchGhostsRefiners_``
    * - ``InitField``
      - refine everything from the coarser level
      - ``electricInitRefiners_``, ``momentRebalanceRefiners_``

@@ -623,10 +623,17 @@ there:
 * **At the edge of a refined level** nobody deposits the whole layer: the level ghost particles
   are one cell wide at order 1, so the first ghost node gets only part of its density (half of
   it at order 1). ``fillIonMomentGhosts`` refills the ghost nodes of the charge density and of
-  ``chargeFluxE`` from the coarser level, in space and time, like E
+  the charge flux from the coarser level, in space and time, then averages the flux to the E edges
   (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L429-L460`; drawing on
   :doc:`/dev/moments`). Without it, the Hall field on the edge row of a refined level would be
   computed from a partial density and flux.
+
+  :math:`\mathbf{J}_i` itself must not be refined. Along an E edge the refinement takes
+  :math:`J_I \pm (J_{I+1} - J_{I-1})/8`: coarse nodes the density does not take, some with a
+  negative weight. At the edge of a void :math:`\mathbf{J}_i / n` then has no bound (measured in
+  the wake of a planet: 500 times the Alfvén speed, the fastest ion being at 10). Density and flux refined with the same weights, then averaged, give the same positive
+  weights to the same moment nodes in both: the ratio is a mean of ion velocities, as it is inside
+  the level.
 
 What it gives
 -------------
@@ -724,9 +731,10 @@ Simulation tests:
 
 * **Ghosts beyond a refined level** (``tests/simulator/test_level_ghost_moments.py``, orders 1
   to 3): a fine ghost node that sits on a coarse node holds exactly the coarse density and
-  ``chargeFluxE``, the first ghost node is close to the average of its two coarse neighbours,
+  charge flux, the first ghost node is close to the average of its two coarse neighbours,
   and the flux on the level border is complete; without ``fillIonMomentGhosts`` the ghost nodes
-  hold a partial deposit and the test fails.
+  hold a partial deposit and the test fails. At the edge of a void that crosses the border,
+  :math:`\mathbf{J}_i / n` is never faster than the fastest ion.
 * **The energy budget** is this page's own run (`What it gives`_), re-run by
   ``run_doc_runs.py`` when the validation data are regenerated.
 * **A strong shock** (``tests/functional/shock/shock.py``, orders 1 to 3, B jump 0.125 → 4):

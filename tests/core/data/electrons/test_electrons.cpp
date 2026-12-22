@@ -903,7 +903,8 @@ TYPED_TEST(TwoPopulationElectronsTest, ThatElectronVelocityIsChargeWeighted)
     auto& electrons = this->electrons;
     auto& layout    = this->layout;
 
-    ions.computeDensitiesAndFluxes(layout);
+    ions.computeDensitiesAndFluxes();
+    ions.computeChargeFluxOnENodes(layout);
     electrons.update(layout);
 
     double Ne = 0;
@@ -948,7 +949,7 @@ TYPED_TEST(TwoPopulationElectronsTest, ThatDriftTermIsComputedWithMixedCharges)
     auto& ions      = this->ions;
     auto& electrons = this->electrons;
 
-    ions.computeDensitiesAndFluxes(this->layout);
+    ions.computeDensitiesAndFluxes();
     electrons.update(this->layout);
     ASSERT_NE(electrons.driftTerm(), nullptr);
 

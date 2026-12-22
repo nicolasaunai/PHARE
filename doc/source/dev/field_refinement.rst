@@ -152,9 +152,9 @@ Who is refined, with which operator
      - none: deposited from particles (:doc:`/dev/level_ghost_particles`)
      - none
    * - hybrid
-     - total charge density, E-edge ion current
-     - domain: density summed from the populations; ion current = charge flux summed on the
-       moment nodes, then averaged to the E edges; ghost nodes: composite rule above
+     - total charge density and charge flux
+     - domain: summed from the populations; ghost nodes: composite rule above. The ion current on
+       the E edges is averaged from the flux, ghost nodes included: it is never refined
      - composite rule above, in time (``fillIonMomentGhosts``, :doc:`/dev/moments`)
    * - MHD
      - :math:`\rho`, :math:`\rho \mathbf v`, :math:`E_\text{tot}`

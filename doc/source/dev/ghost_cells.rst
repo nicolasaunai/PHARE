@@ -129,7 +129,7 @@ Hybrid level; predictor 1, predictor 2, corrector are the solver stages
    * - density and flux, per population
      - summed across patch borders, plus level ghost particles
      - after each push (:doc:`/dev/moments`)
-   * - total charge density, E-edge ion current
+   * - total charge density and charge flux (the E-edge ion current is averaged from it)
      - refined levels: copy + refine, in time (``fillIonMomentGhosts``); after
        synchronization: patch ghosts copied; beyond a physical face, all levels: boundary condition
      - after each push, at level creation and regrid; ``postSynchronize``

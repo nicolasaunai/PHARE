@@ -43,7 +43,7 @@ The two coarse values
 
 * **Old** is a copy the coarse level makes at the start of each of its own steps
   (``prepareStep``), stamped with that time. Hybrid saves B, E, the ion charge
-  density and the ion current on the E edges (``chargeDensityOld_``, ``chargeFluxEOld_``: Ohm reads
+  density and charge flux (``chargeDensityOld_``, ``chargeFluxOld_``: Ohm needs
   these moments one node beyond a refined level, see :doc:`moments`); MHD saves
   :math:`\rho`, :math:`\rho \mathbf v`, :math:`E_\text{tot}` and B
   (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L611-L631`,
@@ -132,8 +132,8 @@ Which fields, and when they are filled
      - model E (not the coarse :math:`E_\text{avg}`)
      - middle of the sub-step
    * - hybrid
-     - ion charge density, ion current on the E edges
-     - ``chargeDensityOld_``, ``chargeFluxEOld_`` (messenger)
+     - ion charge density and charge flux
+     - ``chargeDensityOld_``, ``chargeFluxOld_`` (messenger)
      - model moments
      - end of the sub-step
    * - MHD

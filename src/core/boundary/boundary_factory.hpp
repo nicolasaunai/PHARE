@@ -382,7 +382,7 @@ private:
                             quantity, motionalElectricField(Vq, totalFaceField(B, data)),
                             DirichletExtrapolation::Constant);
                         break;
-                    case (physical_quantity_type::Vector::J):
+                    case (physical_quantity_type::Vector::V):
                         boundary
                             ->template registerFieldCondition<FieldBoundaryConditionType::Neumann>(
                                 quantity);
@@ -449,12 +449,11 @@ private:
         }
     }
 
-    /** @brief Hybrid fields of a face: B gets @p BType, E gets @p EType. Ohm's law reads the ion
-     *  charge density and the ion current (centred as J, see Ions::chargeFluxE) one node beyond the
-     *  face, where few or no particles are deposited: the current gets @p IonCurrentType, the
-     *  density a zero gradient. */
+    /** @brief Hybrid fields of a face: B gets @p BType, E gets @p EType. Ohm's law needs the ion
+     *  charge density and charge flux one node beyond the face, where few or no particles are
+     *  deposited: the flux gets @p IonFluxType, the density a zero gradient. */
     template<FieldBoundaryConditionType BType, FieldBoundaryConditionType EType,
-             FieldBoundaryConditionType IonCurrentType>
+             FieldBoundaryConditionType IonFluxType>
     static void register_hybrid_fields_(boundary_ptr_type& boundary,
                                         _model_menu_type const& quantities)
     {
@@ -465,8 +464,8 @@ private:
                 boundary->template registerFieldCondition<BType>(quantity);
             else if (quantity == physical_quantity_type::Vector::E)
                 boundary->template registerFieldCondition<EType>(quantity);
-            else if (quantity == physical_quantity_type::Vector::J)
-                boundary->template registerFieldCondition<IonCurrentType>(quantity);
+            else if (quantity == physical_quantity_type::Vector::V)
+                boundary->template registerFieldCondition<IonFluxType>(quantity);
             else
                 boundary->template registerFieldCondition<FieldBoundaryConditionType::None>(
                     quantity);

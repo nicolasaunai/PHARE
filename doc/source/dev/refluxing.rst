@@ -57,7 +57,7 @@ When it runs
 
 .. flow::
 
-   synchronize | hybrid: coarsen E, charge density, charge flux on the nodes and on the E edges. MHD: nothing | /dev/coarsening
+   synchronize | hybrid: coarsen E, charge density, charge flux. MHD: nothing | /dev/coarsening
    then
    messenger.reflux | coarsen the summed flux onto the coarse level, refill coarse patch ghosts
    then
@@ -139,7 +139,7 @@ field redone with it.
 .. claim C-rf-08
 
 * The coarse B is never coarsened from the fine B: B is not in any
-  synchronizer, only E, charge density and the charge flux (on the nodes and on the E edges) are
+  synchronizer, only E, charge density and the charge flux are
   (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L994-L1011`).
   The coarse edge E is an average of fine edges or a copy, so the change of the
   flux through a coarse face is the sum of the changes of its fine faces

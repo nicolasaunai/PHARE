@@ -159,7 +159,7 @@ Coarse level runs ahead, ghosts are interpolated in time
 
 **Problem.** Fine ghosts are needed at times between two coarse steps.
 
-**Fix.** ``prepareStep`` saves B, E, the ion charge density and the E-edge ion current
+**Fix.** ``prepareStep`` saves B, E, the ion charge density and the ion charge flux
 at :math:`t` (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L600-L631`);
 fine fills interpolate between them and the new coarse values
 (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L862-L915`), at
