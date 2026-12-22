@@ -95,8 +95,8 @@ shocked plasma and density behind it, M_A = 5.7. The jump conditions without any
 
 With the older code the scheme made energy at the front (22 % of the box's in 18 / Omega_ci at dx = 1), and in the first `scan` the bow shock
 ran away. Now dx = 1 and 0.5 agree to 2 %, both 5 to 7 % slow. The density is a mean over a few cells at one time: two runs with
-the same front differ by 0.2 or more. So the whole shock is on level 0, and level 1 of `scan` holds the planet and the magnetopause only: no shock
-crosses a level edge. Not tried: a curved or oblique shock against the mesh, which the flanks are.
+the same front differ by 0.2 or more. So level 1 of `scan` holds the planet and the magnetopause only. The shock
+crosses its edge on its way out, near t = 15; then the whole shock is on level 0. Not tried: a curved or oblique shock against the mesh, which the flanks are.
 
 ### The outflow face
 
