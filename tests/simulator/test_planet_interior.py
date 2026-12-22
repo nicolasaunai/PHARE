@@ -142,7 +142,7 @@ def decay_rate_error(test, radius, core_fraction, in_plane, exterior_ratio=40.0)
     steps_before, steps_measured = (round(x / rate / time_step) for x in (0.3, 0.6))
     core = {"core_radius": core_radius} if core_radius else {}
     sim = test.declare_deck(
-        "diffusion",
+        f"diffusion_{radius}",  # two test files may run this at the same time
         dict(
             center=(center, center),
             radius=radius,
