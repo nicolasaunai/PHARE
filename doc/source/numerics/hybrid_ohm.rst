@@ -4,7 +4,8 @@ Ohm's law that conserves energy
 
 **Goal:** know why the hybrid solver's Ohm's law is written the way it is on the grid, and what it
 guarantees: in a plasma with no resistivity and cold electrons, the energy E takes from the
-magnetic field is the energy the ions gain, up to the time-integration error. The physics of
+magnetic field is the energy the ions gain, up to the time-integration error, unless a density
+floor or a Hall limiter acts (`With a Hall limiter, or below the density floor`_). The physics of
 Ohm's law is on :doc:`/theory/hybridpic`; where it sits in a time step, on
 :doc:`hybrid_time_integration`.
 
@@ -428,6 +429,41 @@ gives it back: nothing is created, but nothing is zero on its own either. The sa
 the curl step of the budget, which is exact only summed over the grid; that one is in every Yee
 scheme.
 
+With a Hall limiter, or below the density floor
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The two currents may be divided by two densities (:doc:`/user_guide/electrons`):
+:math:`\mathbf{V}_e = \hat{\mathbf{J}}_i/\hat n - \hat{\mathbf{J}}/n_H`, with
+:math:`n_H = \max(\hat n, n_f, C|\mathbf{B}|)` on the same B node. The Hall part alone keeps
+:math:`\sum\mathbf{J}\cdot\mathbf{E}_\mathrm{Hall} = 0`, whatever :math:`n_H` is. But where
+:math:`n_H > \hat n` the electron flux and :math:`\mathbf{V}_e` are no longer parallel, and
+
+.. math::
+
+   \sum_\text{E nodes}(\mathbf{J}_i - \mathbf{J})\cdot\mathbf{E}
+   = -\sum_\text{B nodes}\left(1 - \frac{\hat n}{n_H}\right)
+     \mathbf{V}\cdot(\mathbf{J}\times\mathbf{B}),
+   \qquad \mathbf{V} = \hat{\mathbf{J}}_i/\hat n,
+
+where the :math:`B_z` nodes carry :math:`B_z (\mathbf{V}\times\mathbf{J})_z`, and so on. This is
+the change of the ions + B energy, exact on the grid. In words:
+
+* the field works with the whole force :math:`\mathbf{J}\times\mathbf{B}`, the ions get the part
+  :math:`\hat n/n_H` of it;
+* ions pushed by the field gain less than the field loses; ions that push it, a wind in front of
+  an obstacle, lose less than it gains: energy is then created;
+* the limiter is an added inertia :math:`n_H - \hat n`, like a capped Alfvén speed: for small
+  motions, :math:`n_H V^2/2 + B^2/2` is conserved. The energy created or lost is that of this
+  inertia.
+
+The other choice, :math:`n_H` under both currents, conserves ions + B, but then ions and field no
+longer drift together: a uniform drift would feel the force
+:math:`(1 - \hat n/n_H)\,\mathbf{V}\times\mathbf{B}`.
+
+The limiter bounds the frequency of the whistlers: :math:`\omega\,\Delta t \le 1` in 1D, 2 in 2D
+and 3D. The proof is for a periodic mesh, with n and B frozen during the step. It says nothing of the
+border of a refined level, nor of an open or inflow face.
+
 Fix 2: read E through the moment nodes
 --------------------------------------
 
@@ -714,6 +750,9 @@ Unit tests on the production code:
   periodic patch; :math:`|\sum\mathbf{G}\cdot\mathbf{E}| < 10^{-13}` relative to
   :math:`\sum|G_iE_i|`, 1D to 3D, orders 1 to 3; the older form fails the same test
   (:src:`tests/core/numerics/ohm/test_main.cpp#L821-L841`).
+* **The energy of the Hall limiter**: the same random fields with :math:`n_H > n` on a part of the
+  nodes: :math:`\sum(\mathbf{J}_i - \mathbf{J})\cdot\mathbf{E}` is minus the work kept from the
+  ions, to :math:`10^{-13}` (``ThatTheHallDensityKeepsFromTheIonsAPartOfTheWorkOfJxB``).
 * **The gather is the transpose of the average**: random particles, including some in the
   ghost cells, with random E and B, 1D to 3D, orders 1 to 3; the particle work read by the
   production gather equals :math:`\sum (P_{\text{nodes}\to E}\mathbf{F})\cdot\mathbf{E}`, with
