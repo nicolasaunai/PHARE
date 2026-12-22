@@ -8,6 +8,22 @@
 namespace PHARE::solver
 {
 
+// What Ohm's law reads of the electrons (velocity, pressure term, Hall term when it is limited), on
+// all the patches of a level.
+// B1: the evolved magnetic field, the electrons take the total one
+template<typename Model>
+void updateElectrons(typename Model::amr_types::level_t& level, Model& model,
+                     typename Model::vecfield_type& B1)
+{
+    auto& electrons     = model.state.electrons;
+    auto& externalField = model.externalFieldManager.state();
+    for (auto& patch : model.resourcesManager->enumerate(level, electrons, B1, externalField))
+    {
+        core::TotalMagneticField const B{externalField, B1};
+        electrons.update(amr::layoutFromPatch<typename Model::gridlayout_type>(*patch), *B);
+    }
+}
+
 
 template<typename Model>
 class OhmLevelTransformer
@@ -39,6 +55,7 @@ public:
             auto& Ve    = electrons.velocity();
             core::TotalMagneticField const B{externalField, B1};
             (*this)(layout, n, Ve, electrons.pressureTerm(), *B, J, electrons.driftTerm(), E);
+            electrons.addLimitedHallTerm(E, layout);
         }
     }
 

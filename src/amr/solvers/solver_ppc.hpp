@@ -236,14 +236,6 @@ private:
         return *level;
     }
 
-    void update_electrons(auto& level, auto& model)
-    {
-        auto& rm = *model.resourcesManager;
-        for (auto& patch : rm.enumerate(level, model.state.electrons))
-            model.state.electrons.update(amr::layoutFromPatch<GridLayout>(*patch));
-    }
-
-
     using Boxing_t = core::UpdaterSelectionBoxing<IonUpdater_t, GridLayout>;
     struct LevelBoxing
     {
@@ -546,7 +538,7 @@ void SolverPPC<HybridModel, AMR_Types>::predictor1_(level_t& level, HybridModel&
     Ohm_t ohm{ohm_info, level, model};
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::predictor1_.ohm");
-        update_electrons(level, model);
+        updateElectrons(level, model, electromagPred_.B);
         ohm(electromagPred_.B, electromagPred_.E, model.state.electrons);
         setTime(electromagPred_.E);
     }
@@ -584,7 +576,7 @@ void SolverPPC<HybridModel, AMR_Types>::predictor2_(level_t& level, HybridModel&
     Ohm_t ohm{ohm_info, level, model};
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::predictor2_.ohm");
-        update_electrons(level, model);
+        updateElectrons(level, model, electromagPred_.B);
         ohm(electromagPred_.B, electromagPred_.E, model.state.electrons);
         setTime(electromagPred_.E);
     }
@@ -636,7 +628,7 @@ void SolverPPC<HybridModel, AMR_Types>::corrector_(level_t& level, HybridModel& 
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.ohm");
 
-        update_electrons(level, model);
+        updateElectrons(level, model, electromag.B);
         ohm(electromag.B, electromag.E, model.state.electrons);
         setTime(model.state.electromag.E);
     }

@@ -215,8 +215,7 @@ namespace solver
             TimeSetter setTime{level, model, time};
             auto& E         = model.state.electromag.E;
             auto& electrons = model.state.electrons;
-            for (auto& patch : model.resourcesManager->enumerate(level, electrons))
-                electrons.update(amr::layoutFromPatch<GridLayoutT>(*patch));
+            updateElectrons(level, model, model.state.electromag.B);
             Ohm_t{ohm_info, level, model}(model.state.electromag.B, model.state.J, E, electrons);
             setTime(E);
             messenger.fillElectricGhosts(E, level, 0.);

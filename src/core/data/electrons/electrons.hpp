@@ -4,6 +4,7 @@
 #include "core/def.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
 #include "core/data/electrons/density_floor.hpp"
+#include "core/data/electrons/hall_limiter.hpp"
 #include "core/data/vecfield/vecfield_component.hpp"
 #include "core/numerics/pressure_term/pressure_term.hpp"
 #include "core/numerics/ion_friction/ion_friction.hpp"
@@ -28,8 +29,10 @@ public:
     using Scalar     = GridLayout::Scalar;
 
     StandardHybridElectronFluxComputer(Ions& ions, VecField& J,
-                                       ElectronDensityFloor const& densityFloor)
+                                       ElectronDensityFloor const& densityFloor,
+                                       LimitedHallTerm<VecField, GridLayout> const& limitedHallTerm)
         : densityFloor_{densityFloor}
+        , limitedHallTerm_{limitedHallTerm}
         , ions_{ions}
         , J_{J}
         , Ve_{"StandardHybridElectronFluxComputer_Ve", HybridQuantity::Vector::V}
@@ -48,24 +51,25 @@ public:
 
     NO_DISCARD bool isUsable() const
     {
-        return ions_.isUsable() && J_.isUsable() && Ve_.isUsable()
+        return ions_.isUsable() && J_.isUsable() && Ve_.isUsable() && limitedHallTerm_.isUsable()
                && core::all(driftTerm_, [](auto const& G) { return G.isUsable(); });
     }
 
     NO_DISCARD bool isSettable() const
     {
         return Ve_.isSettable() && ions_.isSettable() && J_.isSettable()
+               && limitedHallTerm_.isSettable()
                && core::all(driftTerm_, [](auto const& G) { return G.isSettable(); });
     }
 
     NO_DISCARD auto getCompileTimeResourcesViewList() const
     {
-        return std::forward_as_tuple(Ve_, ions_, J_);
+        return std::forward_as_tuple(Ve_, ions_, J_, limitedHallTerm_);
     }
 
     NO_DISCARD auto getCompileTimeResourcesViewList()
     {
-        return std::forward_as_tuple(Ve_, ions_, J_);
+        return std::forward_as_tuple(Ve_, ions_, J_, limitedHallTerm_);
     }
 
     // the drift term field, when there is one
@@ -87,6 +91,7 @@ public:
     NO_DISCARD Field& density() { return ions_.chargeDensity(); }
 
 
+    // with the Hall limiter, this is the F / Ne part only: the current is in the limited Hall term
     NO_DISCARD VecField& velocity() { return Ve_; }
 
 
@@ -126,6 +131,15 @@ public:
     }
 
 
+    // B: the total magnetic field, external part included
+    void computeLimitedHallTerm(GridLayout const& layout, VecField const& B)
+    {
+        limitedHallTerm_.compute(layout, density(), J_, B);
+    }
+
+    NO_DISCARD auto const& limitedHallTerm() const { return limitedHallTerm_; }
+
+
     // G of the differential drift term D = eta G of Ohm's law (IonDrift in ion_friction.hpp),
     // from the ion moments. Nothing to do when the charges are all equal (D = 0)
     void computeDriftTerm()
@@ -143,15 +157,19 @@ public:
     auto& getIons() const { return ions_; }
 
 private:
-    // F / n - J / max(n, n_f), 0 for the ion part where there is no ion. With a common
-    // denominator, so that n >= n_f gives (F - J) / n to the last bit
+    // F / n - J / max(n, n_f), F / n with the Hall limiter, 0 for the ion part where there is no
+    // ion. With a common denominator, so that n >= n_f gives (F - J) / n to the last bit
     double electronVelocity_(double const F, double const J, double const n) const
     {
+        if (limitedHallTerm_.isOn())
+            return n == 0. ? 0. : F / n;
+
         auto const nHall = densityFloor_.floored(n);
         return n == 0. ? -J / nHall : (F - J * (n / nHall)) / n;
     }
 
     ElectronDensityFloor densityFloor_;
+    LimitedHallTerm<VecField, GridLayout> limitedHallTerm_;
     Ions ions_;
     VecField J_;
     VecField Ve_;
@@ -310,6 +328,11 @@ public:
 
     void computeDensity() { fluxComput_.computeDensity(); }
     void computeBulkVelocity(GridLayout const& layout) { fluxComput_.computeBulkVelocity(layout); }
+    void computeLimitedHallTerm(GridLayout const& layout, VecField const& B)
+    {
+        fluxComput_.computeLimitedHallTerm(layout, B);
+    }
+    NO_DISCARD auto const& limitedHallTerm() const { return fluxComput_.limitedHallTerm(); }
     void computeDriftTerm() { fluxComput_.computeDriftTerm(); }
     void computePressure(GridLayout const& layout) { pressureClosure_.computePressure(layout); }
 
@@ -326,7 +349,8 @@ private:
     // the Hall current and the pressure term take the same floor
     ElectronMomentModel(PHARE::initializer::PHAREDict const& dict, Ions& ions, VecField& J,
                         ElectronDensityFloor const& densityFloor)
-        : fluxComput_{ions, J, densityFloor}
+        : fluxComput_{ions, J, densityFloor,
+                      LimitedHallTerm<VecField, GridLayout>::FROM(dict, densityFloor)}
         , pressureClosure_{dict["pressure_closure"], fluxComput_.getIons(), densityFloor}
     {
     }
@@ -351,13 +375,15 @@ public:
     }
 
 
-    void update(GridLayout const& layout)
+    // B: the total magnetic field, external part included. Only the Hall limiter reads it
+    void update(GridLayout const& layout, VecField const& B)
     {
         if (!isUsable())
             throw std::runtime_error("Error - Electron is not usable");
 
         momentModel_.computeDensity();
         momentModel_.computeBulkVelocity(layout);
+        momentModel_.computeLimitedHallTerm(layout, B);
         momentModel_.computeDriftTerm();
         momentModel_.computePressure(layout);
         momentModel_.computePressureTerm(layout);
@@ -405,6 +431,12 @@ public:
 
     // G of the differential drift term of Ohm's law, nullptr when the charges are all equal
     NO_DISCARD VecField const* driftTerm() const { return momentModel_.driftTerm(); }
+
+    // Ohm's Hall term, when the Hall limiter is on: velocity() does not hold the current then
+    void addLimitedHallTerm(VecField& E, GridLayout const& layout) const
+    {
+        momentModel_.limitedHallTerm().addTo(E, layout);
+    }
 
 private:
     ElectronMomentModel<Ions> momentModel_;
