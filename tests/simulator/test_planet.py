@@ -573,7 +573,8 @@ class PlanetRestartTest(PlanetTest):
 
     def test_restarted_run_ends_as_the_uninterrupted_one(self):
         steps, restarted_at = 20, 1.25
-        options = {"mode": "overwrite"}
+        # its own directory: other test files restart at the same times, maybe at the same moment
+        options = {"mode": "overwrite", "dir": "phare_outputs/planet/restart_files"}
         whole, sim = self.run_to(
             "restart",
             self.disc,
@@ -599,7 +600,7 @@ class PlanetRestartTest(PlanetTest):
                 np.testing.assert_array_equal(getattr(found, name), getattr(expected, name))
 
     def test_planet_added_at_a_restart_absorbs_what_it_covers(self):
-        options = {"mode": "overwrite"}
+        options = {"mode": "overwrite", "dir": "phare_outputs/planet/added_files"}
         self.run_to(
             "added", None, 2, restart_options={**options, "timestamps": [0.25]}
         )
