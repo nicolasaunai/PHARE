@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""
+Checks of the 2D deck that need no run: python3 test_mercury_2d.py, a few seconds, one core.
+
+Needs pyphare in the PYTHONPATH (<repo>/pyphare), no compiled module. What only a run can show is
+listed in README.md, "To check at the first run".
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import warnings
+from dataclasses import replace
+from pathlib import Path
+
+os.environ.setdefault("MPLBACKEND", "Agg")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import derive_bow_shock_2d as gas
+import h5py
+import mercury_2d as deck
+import mercury_2d_look as look
+import mercury_references as references
+import numpy as np
+from mercury_budget import Budget, BudgetError
+from mercury_fields import MagnetosphereSides
+from mercury_parameters import (
+    CASES,
+    DENSITY_AT_REST,
+    PLANET_MARGIN_CELLS,
+    PLANET_RADIUS,
+    SCAN,
+    SHOWCASE,
+    WIND,
+    Region,
+    variant,
+)
+
+import pyphare.pharein as ph
+from pyphare.pharein.hybrid_time_step import dissipation_number_range
+from pyphare.pharesee.run import Run
+
+ROUND_OFF = 1e-10  # of fields of order 1 to 50, divided by cells of 1
+
+# the scans of milestone M6
+SCANS = (
+    SCAN,
+    variant(SCAN, has_core=False),
+    variant(SCAN, refined_regions=(), measures_bow_shock=False),
+    variant(SCAN, mantle_resistivity_factor=0.5),
+    variant(SCAN, mantle_resistivity_factor=1.9),
+    variant(SCAN, half_width_factor=1.25),
+    variant(SCAN, time_step_factor=0.5, hyper_resistivity_factor=1.0, max_core_hours=400.0),
+    variant(SCAN, dipole_strength_factor=0.7),
+    variant(SCAN, dipole_strength_factor=1.4, max_core_hours=300.0),
+    variant(SCAN, dipole_strength_factor=2.8, max_core_hours=700.0),
+)
+ALL_RUNS = (*CASES.values(), *SCANS[1:])
+
+
+def x_faces(parameters):
+    """Where Bx is on level 0: open mesh of (x, y)."""
+    (nx, ny), dx = parameters.cells, parameters.mesh_size
+    return np.meshgrid(np.arange(nx + 1) * dx, (np.arange(ny) + 0.5) * dx, indexing="ij")
+
+
+def y_faces(parameters):
+    (nx, ny), dx = parameters.cells, parameters.mesh_size
+    return np.meshgrid((np.arange(nx) + 0.5) * dx, np.arange(ny + 1) * dx, indexing="ij")
+
+
+def cell_centres(parameters):
+    (nx, ny), dx = parameters.cells, parameters.mesh_size
+    return np.meshgrid((np.arange(nx) + 0.5) * dx, (np.arange(ny) + 0.5) * dx, indexing="ij")
+
+
+def distance_to_planet(parameters, x, y):
+    return np.hypot(x - parameters.centre[0], y - parameters.centre[1])
+
+
+class BudgetTest(unittest.TestCase):
+    def test_every_run_of_the_plan_passes(self):
+        for parameters in ALL_RUNS:
+            with self.subTest(parameters.name):
+                Budget(parameters).check()
+
+    def test_dissipation_is_counted_on_the_finest_level(self):
+        """eta S dt = 15 * 8 * 0.004 = 0.48 on all levels. The hyper-resistivity nu S^2 dt, 0.0192
+        on level 0 with nu = 2 * 0.0006 * 62.5, is 4 times larger on each finer level."""
+        budget = Budget(SHOWCASE)
+        for level, expected in enumerate((0.4992, 0.5568, 0.7872)):
+            self.assertAlmostEqual(budget.dissipation_number(level), expected, places=12)
+
+    def test_whistler_numbers(self):
+        budget = Budget(SCAN)
+        self.assertAlmostEqual(budget.whistler_number(1.0, 1.0, limited=False), 0.016)
+        self.assertAlmostEqual(budget.whistler_number(10.0, 0.0, limited=True), 1.0)
+
+    def test_limiter_radius_is_where_the_field_reaches_the_density(self):
+        budget = Budget(SCAN)
+        n = 0.3
+        r = budget.limiter_radius(n)
+        M, R0 = SCAN.dipole_strength, SCAN.standoff
+        self.assertLess(r, R0)
+        self.assertAlmostEqual(SCAN.limiter_constant * M * (1 / r**2 + 0.557 / R0**2), n)
+
+    def test_limiter_is_off_at_the_start_and_at_the_magnetopause(self):
+        """At t = 0 the plasma is denser than C |B| at the surface already. Just inside the
+        subsolar magnetopause |B| = sqrt(2) V, so the limiter acts below n = 0.11 there."""
+        budget = Budget(SCAN)
+        self.assertLess(SCAN.limiter_constant * budget.largest_surface_field, DENSITY_AT_REST)
+        self.assertAlmostEqual(
+            SCAN.limiter_constant * references.ram_pressure_field(WIND.V), 0.113, 3
+        )
+
+    def test_broken_budgets_are_refused(self):
+        for changes, message in (
+            ({"mantle_resistivity_factor": 2.0}, "level 1: dissipation"),
+            ({"hyper_resistivity_factor": 0.9}, "hyper-resistivity"),
+            ({"half_width_factor": 0.8}, "side faces"),
+            ({"upstream_length": 2.7}, "inflow face"),
+            ({"run_length": 20.0}, "settling times"),
+            ({"max_core_hours": 10.0}, "core-hours"),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(BudgetError, message):
+                Budget(replace(SCAN, **changes)).check()
+
+    def test_a_budget_broken_on_the_finest_level_only(self):
+        """0.91 of mantle resistivity leaves room for the hyper-resistivity of level 1 (0.077), not
+        for that of level 2 (0.307)."""
+        resistive = replace(SHOWCASE, mantle_resistivity_factor=1.9)
+        with self.assertRaisesRegex(BudgetError, "level 2: dissipation"):
+            Budget(resistive).check()
+        self.assertLess(Budget(resistive).dissipation_number(1), 1.0)
+
+    def test_time_step_scan_keeps_the_hyper_resistivity(self):
+        """The smallest one goes as 1 / C, so as 1 / dt: half the time step with factor 1 has the nu of
+        the scan deck with factor 2."""
+        halved = variant(SCAN, time_step_factor=0.5, hyper_resistivity_factor=1.0)
+        self.assertAlmostEqual(halved.hyper_resistivity, SCAN.hyper_resistivity)
+
+    def test_a_dipole_too_weak_for_the_start_is_a_broken_budget(self):
+        with self.assertRaisesRegex(BudgetError, "the start needs more than 17.0"):
+            Budget(variant(SCAN, dipole_strength_factor=0.5))
+        Budget(variant(SCAN, dipole_strength_factor=0.7)).check()
+
+    def test_a_shock_on_a_coarse_mesh_is_refused(self):
+        with self.assertRaisesRegex(BudgetError, "bow shock is on a mesh of 1"):
+            Budget(replace(SCAN, refined_regions=("magnetopause",))).check()
+        with self.assertRaisesRegex(BudgetError, "bow shock is on a mesh of 1"):
+            Budget(replace(SCAN, refined_regions=())).check()
+
+    def test_cost_of_the_stopped_base_run(self):
+        """Level 1 around the magnetopause only, 16 ranks, 6460 s for 16640 steps: 28.7 core-hours."""
+        around_the_magnetopause = Budget(replace(SCAN, refined_regions=("magnetopause",)))
+        measured = 28.7 * SCAN.nbr_steps / 16640
+        lowest, highest = around_the_magnetopause.core_hours
+        self.assertTrue(0.9 * lowest < measured < 1.1 * highest, (lowest, measured, highest))
+
+
+class GeometryTest(unittest.TestCase):
+    def test_refinement_boxes_hold_the_planet_with_its_margin(self):
+        for parameters in ALL_RUNS:
+            for level in range(1, parameters.nbr_levels):
+                with self.subTest(parameters.name, level=level):
+                    coarse = parameters.mesh_size_of(level - 1)
+                    lower, upper = np.array(parameters.refinement_box(level))
+                    margin = PLANET_MARGIN_CELLS * parameters.mesh_size_of(level)
+                    centre = np.array(parameters.centre)
+                    self.assertTrue(np.all(lower * coarse <= centre - PLANET_RADIUS - margin))
+                    self.assertTrue(np.all((upper + 1) * coarse >= centre + PLANET_RADIUS + margin))
+
+    def test_levels_are_nested_in_the_domain(self):
+        for parameters in ALL_RUNS:
+            for level in range(1, parameters.nbr_levels):
+                with self.subTest(parameters.name, level=level):
+                    lower, upper = np.array(parameters.refinement_box(level))
+                    if level == 1:
+                        coarser = np.zeros(2), np.array(parameters.cells) - 1
+                    else:
+                        coarser_lower, coarser_upper = np.array(
+                            parameters.refinement_box(level - 1)
+                        )
+                        coarser = 2 * coarser_lower, 2 * coarser_upper + 1
+                    self.assertTrue(np.all(lower > coarser[0]) and np.all(upper < coarser[1]))
+
+    def test_regions_against_the_expected_boundaries(self):
+        farthest = max(references.BowShock2D.NOSE) * SCAN.standoff
+        self.assertGreater(SCAN.domain.upstream, 1.2 * farthest)
+        for parameters in (SCAN, SHOWCASE):
+            self.assertGreater(parameters.refined_region(1).upstream, 1.1 * farthest)
+
+    def test_dipole_clamp_is_strictly_in_the_core(self):
+        for parameters in ALL_RUNS:
+            with self.subTest(parameters.name):
+                reach = parameters.planet.dipole_north_offset + parameters.dipole.uniform_radius
+                gap = parameters.planet.core_radius - reach
+                self.assertGreaterEqual(gap / parameters.mesh_size_of(parameters.nbr_levels - 1), 3)
+
+    def test_strengths_of_the_readme(self):
+        self.assertAlmostEqual(SCAN.dipole_strength, 1430, delta=0.5)
+        self.assertAlmostEqual(variant(SCAN, has_core=False).dipole_strength, 1673, delta=0.5)
+        for parameters in (SCAN, variant(SCAN, has_core=False)):
+            self.assertAlmostEqual(parameters.standoff, 1.45 * PLANET_RADIUS, places=9)
+
+    def test_standoff_with_core_is_the_fixed_point_of_the_induced_moment(self):
+        M, a, R = 2000.0, 12.0, 20.0
+        for _ in range(200):
+            seen = references.strength_with_induced_moment(M, a, R, 2, 0.557)
+            R = references.standoff_distance(seen, 5.0, 2, 2.0)
+        self.assertAlmostEqual(references.standoff_with_core(M, 5.0, a, 0.557, 2.0), R, places=9)
+
+    def test_dumps_are_on_the_time_steps(self):
+        for parameters in ALL_RUNS:
+            steps = np.array(parameters.dump_times) / parameters.time_step
+            np.testing.assert_allclose(steps, np.round(steps), atol=1e-6)
+            self.assertAlmostEqual(parameters.dump_times[-1], parameters.final_time)
+            self.assertAlmostEqual(parameters.restart_times[-1], parameters.final_time)
+            self.assertTrue(set(parameters.restart_times) <= set(parameters.dump_times))
+
+    def test_first_dumps_of_smoke(self):
+        """Every 0.05, the time step being 0.016: 3 steps. Then the regular dumps, 62 steps apart."""
+        times = CASES["smoke"].dump_times
+        np.testing.assert_allclose(times[:3], (0.0, 0.048, 0.096))
+        np.testing.assert_allclose(np.diff(times[-3:]), 0.992)
+        self.assertTrue(np.all(np.diff(times) > 0))
+
+
+class StartOnTheDecksMeshTest(unittest.TestCase):
+    def test_no_divergence_on_level_0(self):
+        for parameters in (*CASES.values(), SCANS[-1]):
+            with self.subTest(parameters.name):
+                bx, by, _ = parameters.start.magnetic_functions()
+                div = np.diff(bx(*x_faces(parameters)), axis=0) + np.diff(
+                    by(*y_faces(parameters)), axis=1
+                )
+                self.assertLess(np.max(np.abs(div)) / parameters.mesh_size, ROUND_OFF)
+
+    def test_nothing_in_the_core(self):
+        """B1 is a difference over one cell: 0 half a cell inside the core."""
+        for parameters in CASES.values():
+            for component, points in zip(
+                parameters.start.magnetic_functions(),
+                (x_faces(parameters), y_faces(parameters), cell_centres(parameters)),
+            ):
+                r = distance_to_planet(parameters, *points)
+                inside = r < parameters.planet.core_radius - 0.5 * parameters.mesh_size
+                self.assertGreater(np.count_nonzero(inside), 0)
+                np.testing.assert_array_equal(component(*points)[inside], 0.0)
+
+    def test_no_field_crosses_the_plane(self):
+        """The normal field left on it, over the field just behind it, sqrt(2) V: the middle of
+        the smooth front is where the plane is, the field is 0 at its upstream edge."""
+        start = SCAN.start
+        _, y = x_faces(SCAN)
+        y = y[0]
+        upstream_edge = start.x_plane - 0.5 * start.transition_width - SCAN.mesh_size
+        x = np.full_like(y, upstream_edge)
+        Bx = start.magnetic_functions()[0](x, y) + SCAN_B0(x, y)[0]
+        self.assertLess(np.max(np.abs(Bx)), ROUND_OFF)
+
+    def test_total_field_and_plasma_are_the_winds_on_the_prescribed_faces(self):
+        """Tangential E = -V x B is then uniform along each face: nothing moves the normal field."""
+        length_x, length_y = (cells * SCAN.mesh_size for cells in SCAN.cells)
+        along_x = (np.arange(SCAN.cells[0]) + 0.5) * SCAN.mesh_size
+        along_y = (np.arange(SCAN.cells[1]) + 0.5) * SCAN.mesh_size
+        faces = {
+            "xlower": (0.0 * along_y, along_y),
+            "ylower": (along_x, 0.0 * along_x),
+            "yupper": (along_x, 0.0 * along_x + length_y),
+        }
+        for location, points in faces.items():
+            with self.subTest(location):
+                B1 = np.array([b(*points) for b in SCAN.start.magnetic_functions()])
+                total = B1 + SCAN_B0(*points)
+                np.testing.assert_allclose(
+                    total, np.outer((0, 0, 1), np.ones(points[0].size)), atol=ROUND_OFF
+                )
+                on_face = np.array([b(*points) for b in SCAN.start.inflow_face_functions(location)])
+                np.testing.assert_allclose(on_face, total - SCAN_B0(*points), atol=ROUND_OFF)
+                np.testing.assert_allclose(SCAN.start.density_function()(*points), 1.0)
+                np.testing.assert_allclose(SCAN.start.velocity_functions()[0](*points), WIND.V)
+
+    def test_without_sides_the_normal_field_of_a_side_face_grows(self):
+        """Why the start has sides. Ez = -V By imposed on the face with the By of the start gives
+        dBy/dt = -V dBy/dx, constant in time: over the run it would exceed the IMF."""
+        start = replace(SCAN.start, sides=None)
+        x = np.linspace(0.0, SCAN.cells[0] * SCAN.mesh_size, 400)
+        y = 0.0 * x
+        By = start.magnetic_functions()[1](x, y) + SCAN_B0(x, y)[1]
+        growth = WIND.V * np.max(np.abs(np.gradient(By, x))) * SCAN.final_time
+        self.assertGreater(growth, 1.0)
+
+    def test_sides_leave_the_magnetosphere_alone(self):
+        """Up to 'inner', B1 is that of the start without sides."""
+        x, y = cell_centres(SCAN)
+        inside = np.abs(y - SCAN.centre[1]) < SCAN.start.sides.inner - SCAN.mesh_size
+        without = replace(SCAN.start, sides=None)
+        for confined, infinite in zip(
+            SCAN.start.magnetic_functions(), without.magnetic_functions()
+        ):
+            np.testing.assert_allclose(
+                confined(x, y)[inside], infinite(x, y)[inside], atol=ROUND_OFF
+            )
+
+    def test_exact_start_with_sides_is_the_limit_of_the_discrete_one(self):
+        """The analytic curl and the difference of the potential agree to second order."""
+        rng = np.random.default_rng(7)
+        x = rng.uniform(1.0, SCAN.cells[0] - 1.0, 4000)
+        y = rng.uniform(1.0, SCAN.cells[1] - 1.0, 4000)
+        exact = np.array(
+            [b(x, y) for b in replace(SCAN.start, mesh_size=None).magnetic_functions()]
+        )
+
+        def error(mesh):
+            start = replace(SCAN.start, mesh_size=(mesh, mesh))
+            return np.max(np.abs([b(x, y) for b in start.magnetic_functions()] - exact))
+
+        self.assertAlmostEqual(np.log2(error(0.1) / error(0.05)), 2.0, delta=0.2)
+
+    def test_sides_are_refused_with_an_in_plane_imf(self):
+        southward = replace(SCAN.start.wind, IMF=(0.0, -1.0, 0.0))
+        with self.assertRaises(ValueError):
+            replace(SCAN.start, wind=southward)
+        with self.assertRaises(ValueError):
+            MagnetosphereSides(inner=10.0, outer=5.0)
+
+    def test_signs(self):
+        """Southward dipole: the field on the dayside equator points north, and is about twice
+        the dipole's at the magnetopause."""
+        x_subsolar = SCAN.centre[0] - SCAN.standoff + SCAN.start.transition_width
+        point = np.array([x_subsolar]), np.array([SCAN.centre[1] + SCAN.planet.dipole_north_offset])
+        By = SCAN.start.magnetic_functions()[1](*point) + SCAN_B0(*point)[1]
+        distance = SCAN.standoff - SCAN.start.transition_width
+        dipole_alone = SCAN.dipole_strength / distance**2
+        self.assertTrue(1.0 < By[0] / dipole_alone < 2.0)
+
+
+def SCAN_B0(x, y):
+    """The discrete curl PHARE makes on level 0 of the scan deck."""
+    from mercury_fields import centred_curl
+
+    return centred_curl(SCAN.dipole.potential, (x, y), (SCAN.mesh_size,) * 2)
+
+
+class BowShockTest(unittest.TestCase):
+    def test_numbers_of_the_references(self):
+        """A mesh three times coarser gives the steady shock within 2 %, and the lag stated at
+        SETTLING_TIME. The nose is there before the flanks."""
+        for i, shape in enumerate(("circle", "open")):
+            with self.subTest(shape):
+                run = gas.flow_past(shape, gas.fast_mach(), 72.0, along=40, away=35)
+                nose = references.BowShock2D.NOSE[i]
+                height = references.BowShock2D.HEIGHT_DOWNSTREAM[i]
+                steady_height = run.shock_height(references.BowShock2D.DOWNSTREAM)
+                self.assertAlmostEqual(run.nose_distances[-1], nose, delta=0.02 * nose)
+                self.assertAlmostEqual(steady_height, height, delta=0.02 * height)
+                lagging = run.nose_distance(references.BowShock2D.SETTLING_TIME)
+                self.assertAlmostEqual(lagging, run.nose_distances[-1], delta=0.035 * nose)
+
+    def test_solver_against_the_measured_shock_of_a_cylinder(self):
+        """gamma = 1.4: 1 + 0.386 exp(4.67 / M^2) = 1.56 (Billig 1967, a fit of measurements)."""
+        mach = gas.fast_mach()
+        run = gas.flow_past("circle", mach, 24.0, along=60, away=60, gamma=1.4)
+        measured = 1.0 + 0.386 * np.exp(4.67 / mach**2)
+        self.assertAlmostEqual(run.nose_distances[-1], measured, delta=0.03 * measured)
+
+    def test_compression_on_the_axis_is_the_shock_relation_of_the_gas(self):
+        """r = 3 M^2 / (2 + M^2) for gamma = 2: 2.59, against 2.62 with isothermal electrons."""
+        mach = gas.fast_mach()
+        self.assertAlmostEqual(3 * mach**2 / (2 + mach**2), 2.59, places=2)
+        self.assertAlmostEqual(
+            references.perpendicular_shock_compression(5.0, 0.65, 0.65), 2.62, places=2
+        )
+
+
+class SimulationTest(unittest.TestCase):
+    """pharein takes every deck. Its dictionary is not written: that needs the compiled dictator."""
+
+    def tearDown(self):
+        ph.global_vars.sim = None
+
+    def declare(self, parameters, **restart):
+        ph.global_vars.sim = None
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            warnings.catch_warnings(record=True) as caught,
+        ):
+            warnings.simplefilter("always")
+            outputs = Path(directory)
+            sim = deck.declare_simulation(parameters, outputs, outputs / "checkpoints", **restart)
+        return sim, [str(warning.message) for warning in caught]
+
+    def test_pharein_takes_every_run(self):
+        for parameters in ALL_RUNS:
+            with self.subTest(parameters.name):
+                sim, warned = self.declare(parameters)
+                self.assertEqual(sim.time_stepper.time_step_nbr, parameters.nbr_steps)
+                self.assertAlmostEqual(sim.time_stepper.time_step, parameters.time_step)
+                self.assertEqual(sim.max_nbr_levels, parameters.nbr_levels)
+                self.assertAlmostEqual(
+                    sim.electrons.hall_limiter_coefficient, parameters.limiter_constant
+                )
+                # the outflow face is the only thing pharein warns about
+                self.assertTrue(all("open faces" in message for message in warned), warned)
+
+    def test_every_diagnostic_is_registered(self):
+        """pharein prints the error of a refused diagnostic and goes on without it."""
+        sim, _ = self.declare(SCAN)
+        quantities = {diagnostic.quantity for diagnostic in sim.diagnostics.values()}
+        self.assertEqual(
+            quantities,
+            {
+                "/EM_E", "/EM_B", "/EM_B1", "/ions/charge_density", "/ions/bulkVelocity",
+                "/absorbed_ions",
+            },
+        )  # fmt: skip
+        sim, _ = self.declare(variant(SCAN, dump_particles=True))
+        self.assertEqual(len(sim.diagnostics), 7)
+
+    def test_dissipation_against_pharein(self):
+        """pharein takes the larger of the mantle's number and of the hyper-resistivity's, which do
+        not act at the same place. The budget adds them, so it is the stricter of the two."""
+        for parameters in CASES.values():
+            finest = parameters.nbr_levels - 1
+            mesh = (parameters.mesh_size_of(finest),) * 2
+            dt = parameters.time_step_of(finest)
+            alone = (
+                references.diffusion_number(parameters.mantle_resistivity, 0.0, dt, mesh),
+                references.diffusion_number(0.0, parameters.hyper_resistivity, dt, mesh),
+            )
+            sim, _ = self.declare(parameters)
+            np.testing.assert_allclose(dissipation_number_range(sim), max(alone))
+            self.assertAlmostEqual(Budget(parameters).dissipation_number(finest), sum(alone))
+
+    def test_planet(self):
+        sim, _ = self.declare(SCAN)
+        self.assertEqual((sim.planet.core_radius, sim.planet.mantle_resistivity), (12.0, 15.0))
+        sim, _ = self.declare(variant(SCAN, has_core=False))
+        self.assertIsNone(sim.planet.core_radius)
+
+    def test_open_side_faces(self):
+        sim, _ = self.declare(variant(SCAN, side_faces="open"))
+        self.assertEqual(sim.domain_boundaries["ylower"].type, "open")
+
+
+# ----------------------------------------------------------------- the analysis, on a made-up run
+
+
+class MadeUpRun:
+    """The files a scan run would write, with a known answer: the start of the deck, which has its
+    current sheet at the standoff, and a bow shock added in front of it at 'shock_distance'.
+    Two levels, one patch each. Bz follows the density in the wind."""
+
+    shock_distance = 62.0
+    compression = references.perpendicular_shock_compression(5.0, 0.65, 0.65)
+    absorbed_per_time = 30.0  # 1/5 of n V 2 R_M = 150
+    times = (0.0, 1.0, 2.0, 3.0)
+    ghosts = 2
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        deck.save_parameters(SCAN, self.directory)
+        self._write("EM_B1", "EM_B1", self._magnetic_field(total=False), YEE_B)
+        self._write("EM_B", "EM_B", self._magnetic_field(total=True), YEE_B)
+        V = [lambda x, y: SCAN.start.velocity_functions()[0](x, y) / self._shock_density(x)]
+        V += [lambda x, y: 0.0 * x] * 2
+        self._write("ions_bulkVelocity", "bulkVelocity", V, NODES * 3)
+        self._write("ions_charge_density", "charge_density", [self._density], NODES)
+        self._write_absorbed_ions()
+
+    def _shock_density(self, x):
+        ramp = np.tanh((x - SCAN.centre[0] + self.shock_distance) / 2.0)
+        return 1.0 + 0.5 * (self.compression - 1.0) * (1.0 + ramp)
+
+    def _density(self, x, y):
+        return SCAN.start.density_function()(x, y) * self._shock_density(x)
+
+    def _magnetic_field(self, total):
+        def component(i):
+            def value(x, y):
+                B = SCAN.start.magnetic_functions()[i](x, y)
+                if i == 2:
+                    B = B * self._shock_density(x)
+                return B + (SCAN_B0(x, y)[i] if total else 0.0)
+
+            return value
+
+        return [component(i) for i in range(3)]
+
+    def _patches(self):
+        yield 0, (0, 0), np.array(SCAN.cells) - 1
+        lower, upper = np.array(SCAN.refinement_box(1))
+        yield 1, 2 * lower, 2 * upper + 1
+
+    def _write(self, stem, dataset, components, centerings):
+        with h5py.File(self.directory / f"{stem}.h5", "w") as file:
+            file.attrs.update(
+                cell_width=[SCAN.mesh_size] * 2,
+                domain_box=np.array(SCAN.cells, dtype=np.int32) - 1,
+                dimension=np.uint64(2),
+                interpOrder=np.uint64(1),
+                layoutType="yee",
+                origin=[0.0, 0.0],
+                periodicities=np.array([0, 0], dtype=np.int32),
+            )
+            if stem == "EM_B":
+                file.attrs["external_field_in_B"] = np.uint64(1)
+            for time in self.times:
+                for level, lower, upper in self._patches():
+                    patch = file.create_group(f"t/{time:.10f}/pl{level}/p0#0")
+                    self._fill(patch, dataset, components, centerings, level, lower, upper)
+
+    def _fill(self, patch, dataset, components, centerings, level, lower, upper):
+        dx = SCAN.mesh_size_of(level)
+        patch.attrs.update(
+            lower=np.array(lower, dtype=np.int32),
+            upper=np.array(upper, dtype=np.int32),
+            nbrCells=np.array(upper - lower + 1, dtype=np.uint32),
+            origin=np.array(lower) * dx,
+            mpi_rank=np.uint64(0),
+        )
+        names = [dataset] if len(components) == 1 else [f"{dataset}_{c}" for c in "xyz"]
+        for name, component, centering in zip(names, components, centerings, strict=True):
+            x, y = np.meshgrid(
+                *(
+                    (np.arange(lo - self.ghosts, hi + 1 + self.ghosts + is_primal)
+                     + (0.0 if is_primal else 0.5)) * dx
+                    for lo, hi, is_primal in zip(lower, upper, centering)
+                ),
+                indexing="ij",
+            )  # fmt: skip
+            values = patch.create_dataset(name, data=component(x, y).astype(np.float32))
+            values.attrs["ghosts"] = np.uint64(self.ghosts)
+
+    def _write_absorbed_ions(self):
+        with h5py.File(self.directory / "absorbed_ions.h5", "w") as file:
+            for time in self.times:
+                mass = self.absorbed_per_time * time
+                file.create_group(f"t/{time:.10f}/protons").attrs.update(
+                    particles=int(mass), mass=mass, momentum=[mass, 0.0, 0.0], kinetic_energy=mass
+                )
+
+
+# where each component is on the mesh: (primal along x, primal along y)
+YEE_B = ((True, False), (False, True), (False, False))
+NODES = ((True, True),)
+
+
+class LookTest(unittest.TestCase):
+    """mercury_2d_look.py through pharesee's own reader."""
+
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.path = Path(directory.name)
+        MadeUpRun(cls.path)
+        cls.run_ = Run(str(cls.path))
+        cls.times = np.array(MadeUpRun.times)
+
+    def test_boundaries(self):
+        history = look.subsolar_history(self.run_, SCAN, self.times)
+        shock, magnetopause = look.boundaries(history, SCAN, (0.0, 3.0))
+        self.assertAlmostEqual(shock.distance, MadeUpRun.shock_distance, delta=0.1)
+        # the middle of the sheet of the start, to a cell of level 1
+        self.assertAlmostEqual(magnetopause.distance, SCAN.standoff, delta=0.5)
+        self.assertAlmostEqual(magnetopause.drift, 0.0)
+
+    def test_absorbed_flux(self):
+        self.assertAlmostEqual(look.absorbed_flux(self.run_, (0.0, 3.0)), 0.2)
+
+    def test_total_field_and_planet(self):
+        frame = look.read_frame(self.run_, 3.0)
+        at_dipole_equator = np.argmin(np.abs(frame.y - SCAN.centre[1] - 3.0))
+        at_surface = np.argmin(np.abs(frame.x - SCAN.centre[0] - 16.0))
+        self.assertGreater(frame.B[1, at_surface, at_dipole_equator], 5.0)
+        self.assertEqual(frame.n.shape, frame.J[0].shape)
+        planet_area = (
+            np.count_nonzero(~look.outside_planet(SCAN, frame)) * SCAN.mesh_size_of(1) ** 2
+        )
+        self.assertAlmostEqual(planet_area, np.pi * PLANET_RADIUS**2, delta=5.0)
+
+    def test_limiter_does_nothing_at_the_start(self):
+        """Budget says so on the surface; here on every node."""
+        frame = look.read_frame(self.run_, 0.0)
+        self.assertFalse(look.limiter_map(SCAN, frame).any())
+        self.assertEqual(look.lost_force(SCAN, frame), 0.0)
+
+    def test_whole_script(self):
+        look.look(self.path, window=(0.0, 3.0), movie=True)
+        pictures = self.path / "look"
+        self.assertTrue((pictures / "maps.png").exists() and (pictures / "subsolar.png").exists())
+        self.assertEqual(len(list((pictures / "movie").glob("*.png"))), len(MadeUpRun.times))
+        if keep := os.environ.get("MERCURY_KEEP_PICTURES"):
+            shutil.copytree(pictures, keep, dirs_exist_ok=True)
+
+
+class CommandLineTest(unittest.TestCase):
+    def parameters(self, *arguments):
+        return deck.parameters_from(deck.parse_arguments(arguments))
+
+    def test_options(self):
+        parameters = self.parameters(
+            "--case", "scan", "--no-core", "--dipole-strength-factor", "1.4", "--no-fine-level"
+        )
+        self.assertFalse(parameters.has_core)
+        self.assertEqual(parameters.nbr_levels, 1)
+        self.assertEqual(
+            parameters.name,
+            "scan_dipole_strength_factor-1.4_has_core-False_refined_regions-none",
+        )
+
+    def test_the_case_alone_is_the_case(self):
+        for name, case in CASES.items():
+            self.assertEqual(self.parameters("--case", name), case)
+
+    def test_parameters_are_read_back(self):
+        for parameters in ALL_RUNS:
+            with tempfile.TemporaryDirectory() as directory:
+                deck.save_parameters(parameters, Path(directory))
+                self.assertEqual(deck.load_parameters(directory), parameters)
+
+    def test_a_directory_holds_one_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = Path(directory)
+            deck.refuse_to_mix_runs(outputs)
+            deck.save_parameters(SCAN, outputs)
+            with self.assertRaises(FileExistsError):
+                deck.refuse_to_mix_runs(outputs)
+
+    def test_checkpoints_after_the_restart_only(self):
+        options = deck.restart_options(SCAN, Path("x"), restart_time=SCAN.restart_times[1])
+        self.assertEqual(options["timestamps"], SCAN.restart_times[2:])
+
+    def test_region(self):
+        self.assertTrue(Region(2, 2, 2).contains(Region(2, 1, 1)))
+        self.assertFalse(Region(2, 2, 2).contains(Region(1, 3, 1)))
+
+
+if __name__ == "__main__":
+    unittest.main()
