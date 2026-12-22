@@ -231,7 +231,7 @@ struct Patch
     UsableVecField<dim> E, B;
     typename S::Electromag em{"EM"};
     typename S::Grid ionChargeDensity, ionMassDensity;
-    UsableVecField<dim> Vi, chargeFlux;
+    UsableVecField<dim> Vi, chargeFlux, chargeFluxE;
     UsableTensorField<dim> M;
     std::vector<std::unique_ptr<Pop>> pops;
     typename S::Ions ions;
@@ -277,6 +277,7 @@ struct Patch
                          layout.allocSize(HybridQuantity::Scalar::rho), 0.}
         , Vi{"bulkVel", layout, HybridQuantity::Vector::V}
         , chargeFlux{"chargeFlux", layout, HybridQuantity::Vector::V}
+        , chargeFluxE{"chargeFluxE", layout, HybridQuantity::Vector::J}
         , M{"momentumTensor", layout, HybridQuantity::Tensor::M}
         , ions{dict["ions"]}
         , boxing{layout,
@@ -289,9 +290,10 @@ struct Patch
         E.set_on(em.E);
         B.set_on(em.B);
 
-        auto const& [V, m, cd, md, cf] = ions.getCompileTimeResourcesViewList();
+        auto const& [V, m, cd, md, cf, cfE] = ions.getCompileTimeResourcesViewList();
         Vi.set_on(V);
         chargeFlux.set_on(cf);
+        chargeFluxE.set_on(cfE);
         M.set_on(m);
         cd.setBuffer(&ionChargeDensity);
         md.setBuffer(&ionMassDensity);

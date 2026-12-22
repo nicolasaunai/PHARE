@@ -149,8 +149,9 @@ Mesh and adaptive mesh refinement
    coarsening
       Replacing coarse-level values by values taken from the finer level, where
       a finer level exists. In the hybrid solver the electric field is averaged
-      along each edge from the fine edges, the ion moments are copied from the
-      fine node that sits on the coarse node, and the magnetic field is not
+      along each edge from the fine edges, and so is the ion current on the E
+      edges; the charge density is copied from the fine node that sits on the
+      coarse node, and the magnetic field is not
       coarsened: it is recomputed by :term:`reflux`. See :doc:`/dev/coarsening`.
 
    tagging
@@ -179,6 +180,16 @@ Mesh and adaptive mesh refinement
    regridding
       Rebuilding the finer levels from the tagged cells, so that refined
       regions follow the solution.
+
+   regrid offer
+      A point of the run where SAMRAI's time integrator proposes to rebuild the
+      levels finer than a given level: every second step of that level, for an
+      even refinement ratio. See :doc:`/dev/tagging_regridding`.
+
+   gridding algorithm
+      The SAMRAI object that builds and rebuilds the levels of the patch
+      hierarchy from the tagged cells. SAMRAI's time integrator calls it only
+      through an interface, so PHARE can wrap it. See :ref:`dev-regrid-wrapper`.
 
    fill pattern
       A rule that decides which values a data copy between patches may write.
@@ -300,7 +311,7 @@ Running and code
    collective call
       An MPI operation that every rank must make, in the same order. If one
       rank skips it, the others wait forever. PHARE's helpers for these are
-      in :src:`src/mpi/mpi_utils.hpp#L22-L47` (for example ``mpi::collect``).
+      in :src:`src/mpi/mpi_utils.hpp#L24-L52` (for example ``mpi::collect``).
 
    load balancing
       Moving patches between ranks so that each rank has a similar amount of

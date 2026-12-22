@@ -598,7 +598,7 @@ void SolverPPC<HybridModel, AMR_Types>::predictor1_(level_t& level, HybridModel&
     Ohm_t ohm{ohm_info, level, model};
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::predictor1_.ohm");
-        updateElectrons(level, model, electromagPred_.B);
+        updateElectrons(level, model);
         ohm(electromagPred_.B, electromagPred_.E, model.state.electrons);
         setTime(electromagPred_.E);
     }
@@ -636,7 +636,7 @@ void SolverPPC<HybridModel, AMR_Types>::predictor2_(level_t& level, HybridModel&
     Ohm_t ohm{ohm_info, level, model};
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::predictor2_.ohm");
-        updateElectrons(level, model, electromagPred_.B);
+        updateElectrons(level, model);
         ohm(electromagPred_.B, electromagPred_.E, model.state.electrons);
         setTime(electromagPred_.E);
     }
@@ -688,7 +688,7 @@ void SolverPPC<HybridModel, AMR_Types>::corrector_(level_t& level, HybridModel& 
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.ohm");
 
-        updateElectrons(level, model, electromag.B);
+        updateElectrons(level, model);
         ohm(electromag.B, electromag.E, model.state.electrons);
         setTime(model.state.electromag.E);
     }
@@ -852,8 +852,12 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     }
 
     for (auto& patch : rm.enumerate(level, ions))
-        ionUpdater_.updateIons(ions);
+        ionUpdater_.updateIons(ions, amr::layoutFromPatch<GridLayout>(*patch));
 
+    {
+        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonMomentGhosts");
+        fromCoarser.fillIonMomentGhosts(ions, level, newTime);
+    }
     // no need to update time, since it has been done before
 }
 

@@ -9,20 +9,14 @@
 namespace PHARE::solver
 {
 
-// What Ohm's law reads of the electrons (velocity, pressure term, Hall term when it is limited), on
-// all the patches of a level.
-// B1: the evolved magnetic field, the electrons take the total one
+// What Ohm's law reads of the electrons besides the ion moments (pressure and drift terms), on all
+// the patches of a level
 template<typename Model>
-void updateElectrons(typename Model::amr_types::level_t& level, Model& model,
-                     typename Model::vecfield_type& B1)
+void updateElectrons(typename Model::amr_types::level_t& level, Model& model)
 {
-    auto& electrons     = model.state.electrons;
-    auto& externalField = model.externalFieldManager.state();
-    for (auto& patch : model.resourcesManager->enumerate(level, electrons, B1, externalField))
-    {
-        core::TotalMagneticField const B{externalField, B1};
-        electrons.update(amr::layoutFromPatch<typename Model::gridlayout_type>(*patch), *B);
-    }
+    auto& electrons = model.state.electrons;
+    for (auto& patch : model.resourcesManager->enumerate(level, electrons))
+        electrons.update(amr::layoutFromPatch<typename Model::gridlayout_type>(*patch));
 }
 
 
@@ -39,7 +33,7 @@ void setElectricFieldInsidePlanet(typename Model::amr_types::level_t& level, Mod
     auto& E         = model.state.electromag.E;
     auto& J         = model.state.J;
     auto& electrons = model.state.electrons;
-    updateElectrons(level, model, model.state.electromag.B);
+    updateElectrons(level, model);
     for (auto& patch : model.resourcesManager->enumerate(level, electrons, J, E))
     {
         auto const layout = amr::layoutFromPatch<typename Model::gridlayout_type>(*patch);
@@ -65,24 +59,23 @@ public:
     {
     }
 
-    void operator()(GridLayout& layout, auto&&... args) { core_type{info_, layout}(args...); }
-
     // B1: the evolved magnetic field. Ohm's law takes the total one, B0 + B1; J = curl B1
     void operator()(auto& B1, auto& J, auto& E, auto& electrons)
     {
         auto& rm            = *model_.resourcesManager;
+        auto& ions          = model_.state.ions;
         auto& externalField = model_.externalFieldManager.state();
-        for (auto& patch : rm.enumerate(level_, electrons, B1, J, E, externalField))
+        for (auto& patch : rm.enumerate(level_, electrons, ions, B1, J, E, externalField))
         {
-            auto layout = amr::layoutFromPatch<GridLayout>(*patch);
-            auto& n     = electrons.density();
-            auto& Ve    = electrons.velocity();
+            auto const layout = amr::layoutFromPatch<GridLayout>(*patch);
             core::TotalMagneticField const B{externalField, B1};
             core::PlanetOhm const planetOhm{model_.planet, layout};
 
-            stopElectronsFeedingPlanetE_(electrons, planetOhm, E, layout);
-            (*this)(layout, n, Ve, electrons.pressureTerm(), *B, J, electrons.driftTerm(), E);
-            electrons.addLimitedHallTerm(E, layout);
+            // Ohm takes the ion current on the E nodes, where J and E live (#1577), not the
+            // velocities on the moment nodes
+            core_type{info_, layout, electrons.hallDensity(),
+                      planetOhm}(ions.chargeDensity(), ions.chargeFluxE(), electrons.pressureTerm(),
+                                 *B, J, electrons.driftTerm(), E);
             planetOhm(electrons.pressureTerm(), J, E);
         }
     }
@@ -93,15 +86,6 @@ public:
     }
 
 private:
-    static void stopElectronsFeedingPlanetE_(auto& electrons, auto const& planetOhm, auto const& E,
-                                             GridLayout const& layout)
-    {
-        if (planetOhm.actsOnPatch())
-            electrons.stopWhere(
-                [&](auto const&... node) { return planetOhm.feedsElectricFieldInside(E, node...); },
-                layout);
-    }
-
     info_type info_;
     level_t& level_;
     Model& model_;

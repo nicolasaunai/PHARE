@@ -119,12 +119,12 @@ a density large enough for :math:`\omega\,\Delta t \le 1`:
 :math:`C` from the time step and the mesh; it is the same on all levels, since
 the time step is divided by 4 when the cell size is divided by 2.
 
-With this option :math:`\mathbf{J}\times\mathbf{B}/n_H` is computed on the nodes of the
-mesh, then averaged to the edges where :math:`\mathbf{E}` is; without it,
-:math:`\mathbf{V}_e\times\mathbf{B}` is computed on the edges. Both are second-order
-accurate, but only the first stays stable where a strong field reverses over a few
-cells in a tenuous plasma. The two options therefore differ, by the truncation error,
-even where the density is large.
+The division by :math:`n_H` is made where each component of :math:`\mathbf{B}` is known
+(the middle of a cell face), with the :math:`|\mathbf{B}|` of that same place. The bound
+:math:`|\mathbf{B}|/n_H \le 1/C` then holds point by point, whatever the profiles of the density
+and of the field: :math:`\omega\,\Delta t \le 2`, the stability limit, even where a strong field
+reverses over a few cells in a tenuous plasma. Where :math:`n_H = n_e` the option changes
+nothing, to the last bit.
 
 **What it costs.** Where :math:`n_e < C\,|\mathbf{B}|`:
 

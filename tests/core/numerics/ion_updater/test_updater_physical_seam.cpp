@@ -100,7 +100,7 @@ struct Patch
     Electromag em{"EM"};
 
     Grid density, chargeDensity, ionChargeDensity, ionMassDensity;
-    UsableVecField<dim> flux, Vi, chargeFlux;
+    UsableVecField<dim> flux, Vi, chargeFlux, chargeFluxE;
     UsableTensorField<dim> M, popM;
     ParticleArray domain, patchGhost, levelGhost, levelGhostOld, levelGhostNew;
     ParticlesPack<ParticleArray> pack;
@@ -127,6 +127,7 @@ struct Patch
         , flux{"protons_flux", layout, HybridQuantity::Vector::V}
         , Vi{"bulkVel", layout, HybridQuantity::Vector::V}
         , chargeFlux{"chargeFlux", layout, HybridQuantity::Vector::V}
+        , chargeFluxE{"chargeFluxE", layout, HybridQuantity::Vector::J}
         , M{"momentumTensor", layout, HybridQuantity::Tensor::M}
         , popM{"protons_momentumTensor", layout, HybridQuantity::Tensor::M}
         , domain{grow(box, mapMargin)}
@@ -145,9 +146,10 @@ struct Patch
         E.set_on(em.E);
         B.set_on(em.B);
 
-        auto const& [V, m, cd, md, cf] = ions.getCompileTimeResourcesViewList();
+        auto const& [V, m, cd, md, cf, cfE] = ions.getCompileTimeResourcesViewList();
         Vi.set_on(V);
         chargeFlux.set_on(cf);
+        chargeFluxE.set_on(cfE);
         M.set_on(m);
         cd.setBuffer(&ionChargeDensity);
         md.setBuffer(&ionMassDensity);

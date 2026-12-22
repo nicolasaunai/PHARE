@@ -10,7 +10,7 @@ an angle a of the x axis:
     w = |k| |k . b| B/n    k = 2/dx (sin(kx dx/2), sin(ky dx/2))
                            b = (cos(a) cos(ky dx/2), sin(a) cos(kx dx/2))
 
-(the cosines come from the averages of J and Ve between edges and nodes). The largest value is
+(the cosines come from the averages of J from the edges to the nodes of B, and back). The largest value is
 K = 4, for B along an axis. The electrons are cold and the ions at rest, so that nothing moves but
 the waves of the small out-of-plane field given at the start.
 """

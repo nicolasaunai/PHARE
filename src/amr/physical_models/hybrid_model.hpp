@@ -7,6 +7,7 @@
 #include "amr/physical_models/external_field_manager.hpp"
 #include "amr/physical_models/physical_model.hpp"
 #include "amr/resources_manager/resources_manager.hpp"
+#include "amr/physical_models/hybrid_lazy_moments.hpp"
 
 #include "core/boundary/boundary_manager.hpp"
 #include "core/data/ions/particle_initializers/particle_initializer_factory.hpp"
@@ -65,6 +66,9 @@ public:
     std::shared_ptr<resources_manager_type> resourcesManager;
     std::shared_ptr<boundary_manager_type> boundaryManager;
 
+    // the ion momentum tensors, which only outputs need, computed when a diagnostic asks for them
+    amr::HybridLazyMoments<resources_manager_type, Ions, GridLayoutT> lazyMoments;
+
 
     void initialize(level_t& level) override;
 
@@ -77,6 +81,12 @@ public:
     {
         resourcesManager->allocate(state, patch, allocateTime);
         resourcesManager->allocate(externalFieldManager.state(), patch, allocateTime);
+    }
+
+
+    std::vector<std::pair<std::string, int>> restartPatchData() const override
+    {
+        return resourcesManager->restart_patch_data(externalFieldManager.state());
     }
 
 
@@ -109,14 +119,16 @@ public:
         if (planet)
             absorbedIonsRestart_ = std::make_unique<AbsorbedIonsRestart<Ions>>(state.ions);
 
-        // Boundary conditions are registered for rho, B and E, and one particle condition per ion
-        // population. The ion flux has none: the moments are not read in the physical ghosts.
+        // Boundary conditions are registered for B and E, for the ion charge density and current
+        // that Ohm's law reads one node beyond the domain (the current is centred as J), and one
+        // particle condition per ion population.
         std::vector<core::HybridQuantity::Scalar> const scalarQuantities = {
             core::HybridQuantity::Scalar::rho,
         };
         std::vector<core::HybridQuantity::Vector> const vectorQuantities = {
             core::HybridQuantity::Vector::B,
             core::HybridQuantity::Vector::E,
+            core::HybridQuantity::Vector::J,
         };
 
         if (dict.contains("grid"))
@@ -275,12 +287,14 @@ void HybridModel<GridLayoutT, Electromag, Ions, Electrons, AMR_Types, Grid_t>::f
 {
     auto& hybridInfo = dynamic_cast<amr::HybridMessengerInfo&>(*info);
 
-    // only the charge density and the charge flux, which give the electron velocity,
-    // are communicated. The mass density and the bulk velocity are diagnostics only
-    hybridInfo.modelMagnetic      = state.electromag.B.name();
-    hybridInfo.modelElectric      = state.electromag.E.name();
-    hybridInfo.modelIonDensity    = state.ions.chargeDensityName();
-    hybridInfo.modelIonChargeFlux = state.ions.chargeFlux().name();
+    // only the charge density and the charge flux are communicated: Ohm reads the density and
+    // the charge flux averaged to the E nodes. The mass density and the bulk velocity are
+    // diagnostics only
+    hybridInfo.modelMagnetic       = state.electromag.B.name();
+    hybridInfo.modelElectric       = state.electromag.E.name();
+    hybridInfo.modelIonDensity     = state.ions.chargeDensityName();
+    hybridInfo.modelIonChargeFlux  = state.ions.chargeFlux().name();
+    hybridInfo.modelIonChargeFluxE = state.ions.chargeFluxE().name();
 
     hybridInfo.initElectric.emplace_back(state.electromag.E.name());
     hybridInfo.initMagnetic.emplace_back(state.electromag.B.name());
@@ -306,8 +320,10 @@ void HybridModel<GridLayoutT, Electromag, Ions, Electrons, AMR_Types, Grid_t>::f
 
     hybridInfo.rebalancedMomentFields
         = {state.ions.chargeDensityName(), state.ions.massDensityName()};
+    // the E-node charge flux too: Ohm reads it
     hybridInfo.rebalancedMomentVecFields
-        = {state.ions.chargeFlux().name(), state.ions.velocity().name()};
+        = {state.ions.chargeFlux().name(), state.ions.chargeFluxE().name(),
+           state.ions.velocity().name()};
     for (auto const& pop : state.ions)
     {
         hybridInfo.rebalancedMomentFields.emplace_back(pop.particleDensity().name());

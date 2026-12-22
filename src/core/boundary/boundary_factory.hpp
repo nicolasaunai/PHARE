@@ -135,11 +135,10 @@ private:
     {
         if constexpr (IsHybridQuantity<physical_quantity_type>)
         {
-            // B and E follow a perfect conductor, as in MHD. The ion moments are not read in the
-            // physical ghost cells: the particles give their values on the domain nodes.
+            // B and E follow a perfect conductor, as in MHD. No ion crosses the face.
             register_hybrid_fields_<FieldBoundaryConditionType::DivergenceFreeTransverseNeumann,
-                                    FieldBoundaryConditionType::AntiSymmetric>(boundary,
-                                                                               quantities);
+                                    FieldBoundaryConditionType::AntiSymmetric,
+                                    FieldBoundaryConditionType::Symmetric>(boundary, quantities);
             register_particles_<ParticleBoundaryConditionType::Reflective>(boundary, quantities);
         }
         else if constexpr (!IsMHDQuantity<physical_quantity_type>)
@@ -186,9 +185,9 @@ private:
         if constexpr (IsHybridQuantity<physical_quantity_type>)
         {
             // Zero-gradient B and E. Particles: outflow, the updater erases those that cross the
-            // face, nothing is kept beyond it. The ion moments are not read in the physical
-            // ghost cells.
+            // face, nothing is kept beyond it.
             register_hybrid_fields_<FieldBoundaryConditionType::DivergenceFreeTransverseNeumann,
+                                    FieldBoundaryConditionType::Neumann,
                                     FieldBoundaryConditionType::Neumann>(boundary, quantities);
             register_particles_<ParticleBoundaryConditionType::Outflow>(boundary, quantities);
         }
@@ -340,7 +339,8 @@ private:
      *
      *  The wind is usually made of a few populations only (protons, alphas). The others must
      *  not be drawn at this face, but their particles may still leave through it.
-     *  The ion moments are not imposed: the particles give them.
+     *  The ion moments are not imposed: the particles give them on the domain nodes, and the ghost
+     *  nodes take the values inside (zero gradient).
      */
     static void
     register_super_magnetofast_hybrid_inflow_conditions_(boundary_ptr_type& boundary,
@@ -366,7 +366,7 @@ private:
                 = windChargeVelocity<dimension>(data["populations"], quantities.populations);
             auto const B = face_B_(data);
 
-            register_scalars_none_(boundary, quantities);
+            register_charge_density_(boundary, quantities);
             for (auto const quantity : quantities.vectors)
             {
                 switch (quantity)
@@ -381,6 +381,11 @@ private:
                             FieldBoundaryConditionType::Dirichlet>(
                             quantity, motionalElectricField(Vq, totalFaceField(B, data)),
                             DirichletExtrapolation::Constant);
+                        break;
+                    case (physical_quantity_type::Vector::J):
+                        boundary
+                            ->template registerFieldCondition<FieldBoundaryConditionType::Neumann>(
+                                quantity);
                         break;
                     default:
                         boundary->template registerFieldCondition<FieldBoundaryConditionType::None>(
@@ -444,31 +449,38 @@ private:
         }
     }
 
-    /** @brief Hybrid fields of a face: B gets @p BType, E gets @p EType, the other vectors and
-     *  all the scalars get None. */
-    template<FieldBoundaryConditionType BType, FieldBoundaryConditionType EType>
+    /** @brief Hybrid fields of a face: B gets @p BType, E gets @p EType. Ohm's law reads the ion
+     *  charge density and the ion current (centred as J, see Ions::chargeFluxE) one node beyond the
+     *  face, where few or no particles are deposited: the current gets @p IonCurrentType, the
+     *  density a zero gradient. */
+    template<FieldBoundaryConditionType BType, FieldBoundaryConditionType EType,
+             FieldBoundaryConditionType IonCurrentType>
     static void register_hybrid_fields_(boundary_ptr_type& boundary,
                                         _model_menu_type const& quantities)
     {
-        register_scalars_none_(boundary, quantities);
+        register_charge_density_(boundary, quantities);
         for (auto const quantity : quantities.vectors)
         {
             if (quantity == physical_quantity_type::Vector::B)
                 boundary->template registerFieldCondition<BType>(quantity);
             else if (quantity == physical_quantity_type::Vector::E)
                 boundary->template registerFieldCondition<EType>(quantity);
+            else if (quantity == physical_quantity_type::Vector::J)
+                boundary->template registerFieldCondition<IonCurrentType>(quantity);
             else
                 boundary->template registerFieldCondition<FieldBoundaryConditionType::None>(
                     quantity);
         }
     }
 
-    /** @brief Register a no-op condition for every scalar quantity. */
-    static void register_scalars_none_(boundary_ptr_type& boundary,
-                                       _model_menu_type const& quantities)
+    /** @brief The ion charge density, the only scalar of the hybrid model, has a zero gradient at
+     *  all the faces. */
+    static void register_charge_density_(boundary_ptr_type& boundary,
+                                         _model_menu_type const& quantities)
     {
         for (auto const quantity : quantities.scalars)
-            boundary->template registerFieldCondition<FieldBoundaryConditionType::None>(quantity);
+            boundary->template registerFieldCondition<FieldBoundaryConditionType::Neumann>(
+                quantity);
     }
 
     /** @brief Register the particle condition @p type, built from @p args, for every population.

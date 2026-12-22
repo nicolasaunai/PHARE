@@ -93,6 +93,7 @@ namespace solver
             keepOwnedParticles_(hierarchy, 0, level, model);
             model.removeIonsInsidePlanet(level);
             depositMoments_(0, level, model, messenger, time);
+            fillIonMomentGhosts_(hierarchy, level, model, messenger, time);
             computeJ_(level, model, time);
             computeE_(level, model, messenger, time);
             messenger.prepareStep(model, level, time);
@@ -110,6 +111,7 @@ namespace solver
                                          "its old level");
             auto& level = amr_types::getLevel(*hierarchy, 0);
             messenger.regrid(hierarchy, 0, oldLevel, model, time);
+            fillIonMomentGhosts_(hierarchy, level, model, messenger, time);
             keepOwnedParticles_(hierarchy, 0, level, model);
             computeJ_(level, model, time);
             messenger.prepareStep(model, level, time);
@@ -147,9 +149,26 @@ namespace solver
             keepOwnedParticles_(hierarchy, levelNumber, level, model);
             model.removeIonsInsidePlanet(level);
             depositMoments_(levelNumber, level, model, messenger, time);
+            fillIonMomentGhosts_(hierarchy, level, model, messenger, time);
             computeJ_(level, model, time);
             setElectricFieldInsidePlanet(level, model);
             messenger.prepareStep(model, level, time);
+        }
+
+        // the level ghost particles complete the domain nodes, border included, but not the
+        // node beyond the level that Ohm reads: the total density and E-node flux ghosts are
+        // refined from the coarser level in space and time, like E and B. On all the levels, the
+        // node beyond a physical face takes the value of the face's boundary condition
+        void fillIonMomentGhosts_(hierarchy_ptr const& hierarchy, auto& level, HybridModel& model,
+                                  HybridMessenger& messenger, double const time)
+        {
+            auto& ions = model.state.ions;
+            {
+                // the time interpolation weight comes from the destination's time stamp
+                TimeSetter setIonsTime{level, model, time};
+                setIonsTime(ions);
+            }
+            messenger.fillIonMomentGhosts(hierarchy, ions, level, time);
         }
 
         // overlapping patches were each filled over their whole domain, keep particles only on
@@ -193,13 +212,10 @@ namespace solver
             messenger.fillFluxBorders(ions, level, time);
             messenger.fillDensityBorders(ions, level, time);
 
-            // every domain node complete, the totals
+            // every domain node complete, the totals. The ghost node beyond a refined level
+            // that Ohm reads is not: fillIonMomentGhosts_
             for (auto& patch : rm.enumerate(level, ions))
-            {
-                ions.computeChargeDensity();
-                ions.computeBulkVelocity();
-                ions.computeChargeFlux();
-            }
+                ions.computeDensitiesAndFluxes(amr::layoutFromPatch<GridLayoutT>(*patch));
         }
 
         // J is never communicated: Ampere on physical+1 (the layer Ohm reads) on every level and
@@ -219,7 +235,7 @@ namespace solver
             TimeSetter setTime{level, model, time};
             auto& E         = model.state.electromag.E;
             auto& electrons = model.state.electrons;
-            updateElectrons(level, model, model.state.electromag.B);
+            updateElectrons(level, model);
             Ohm_t{ohm_info, level, model}(model.state.electromag.B, model.state.J, E, electrons);
             setTime(E);
             messenger.fillElectricGhosts(E, level, 0.);

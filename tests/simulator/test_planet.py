@@ -507,7 +507,7 @@ class PlanetInAMovingHierarchyTest(PlanetTest):
                 Bz=self.wide_slab_field,
                 threshold=0.8,
                 max_nbr_levels=max_nbr_levels,
-                steps=20,
+                steps=30,
             )
             for max_nbr_levels in (1, 2)
         }

@@ -1,7 +1,7 @@
 #include "phare_core.hpp"
 #include "simulator/simulator_def.hpp"
 
-#include "core/data/electrons/hall_limiter.hpp"
+#include "core/data/electrons/hall_density.hpp"
 #include "core/numerics/faraday/faraday.hpp"
 #include "core/numerics/ion_friction/ion_friction.hpp"
 #include "core/numerics/ohm/ohm.hpp"
@@ -29,8 +29,6 @@ struct PlanetOhmTest : public ::testing::Test
     using GridLayout_t = PHARE_Types<PHARE::SimOpts{dim, 1}>::Hybrid::GridLayout_t;
     using Grid_t       = Grid<NdArrayVector<dim>, HybridQuantity::Scalar>;
     using VecField_t   = UsableVecField<dim>;
-    using View_t       = VecField_t::Super;
-    using Hall_t       = LimitedHallTerm<View_t, GridLayout_t>;
     using Index_t      = std::array<std::uint32_t, dim>;
 
     static constexpr double dx                = 0.25;
@@ -44,21 +42,19 @@ struct PlanetOhmTest : public ::testing::Test
                               ConstArray<double, dim>(0.)};
 
     Grid_t n{"n", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho)};
-    VecField_t Ve{"Ve", layout, HybridQuantity::Vector::V};
+    VecField_t Ji{"Ji", layout, HybridQuantity::Vector::J};
     VecField_t B{"B", layout, HybridQuantity::Vector::B};
     VecField_t J{"J", layout, HybridQuantity::Vector::J};
     VecField_t pressureTerm{"pressureTerm", layout, HybridQuantity::Vector::E};
     VecField_t E{"E", layout, HybridQuantity::Vector::E};
 
-    VecField_t hallOnNodes{"hallOnNodes", layout, HybridQuantity::Vector::V};
-    Hall_t hall{/*C=*/0.1, ElectronDensityFloor{0.05}};
+    HallDensity const limiter{ElectronDensityFloor{0.05}, /*C=*/0.1};
 
     enum class Region { outside, mantle, core };
 
     PlanetOhmTest()
     {
-        hallOnNodes.set_on(hall.getRunTimeResourcesViewList()[0]);
-        for (auto* field : {&Ve, &B, &J})
+        for (auto* field : {&Ji, &B, &J})
             for (auto& component : *field)
                 addNoise(component);
         setDensity([](auto const&) { return 1.; });
@@ -115,23 +111,8 @@ struct PlanetOhmTest : public ::testing::Test
     void computeE(std::optional<Planet<dim>> const& body)
     {
         PlanetOhm const planetOhm{body, layout};
-        hall.compute(layout, *n, J.super(), B.super());
-
-        VecField_t VeOut{"VeOut", layout, HybridQuantity::Vector::V}; // as Electrons::stopWhere
-        VeOut.copyData(Ve.super());
-        auto const isStopped = [&](auto const&... node) {
-            return planetOhm.feedsElectricFieldInside(E.super(), node...);
-        };
-        layout.evalOnBox(VeOut[0], [&](auto const&... node) {
-            if (isStopped(node...))
-                for (auto& component : VeOut)
-                    component(node...) = 0.;
-        });
-        hall.removeWhere(layout, isStopped);
-
-        Ohm<GridLayout_t>{OhmInfo{0.3, 0.01, HyperMode::constant}, layout}(
-            n, VeOut.super(), pressureTerm.super(), B.super(), J.super(), E.super());
-        hall.addTo(E.super(), layout);
+        Ohm<GridLayout_t>{OhmInfo{0.3, 0.01, HyperMode::constant}, layout, limiter, planetOhm}(
+            n, Ji.super(), pressureTerm.super(), B.super(), J.super(), E.super());
         planetOhm(pressureTerm.super(), J.super(), E.super());
     }
 
@@ -226,37 +207,47 @@ TYPED_TEST(PlanetOhmTest, givesTheIonsAFieldWithoutFrictionInside)
 }
 
 
-// B is 0 near the faces of the patch, so that every E point of a node with a Hall term is summed
-TYPED_TEST(PlanetOhmTest, takesNoEnergyFromTheHallTermAtTheSurface)
+// the ideal term with the electrons stopped on the nodes that touch the planet: none inside, and it
+// still gives the ions all the energy it takes from the field, sum (Ji - J).E = 0. The Hall part
+// alone, limited, still gives none to the field, sum J.E = 0.
+// B is 0 near the faces of the patch, so that every E point of a node with a product is summed
+TYPED_TEST(PlanetOhmTest, takesNoEnergyFromTheIdealTermAtTheSurface)
 {
+    using GridLayout_t = TestFixture::GridLayout_t;
+
     for (auto& component : this->B)
         this->layout.evalOnGhostBox(component, [&](auto const&... ijk) {
             if (this->distance(component, {ijk...}) > this->radius + 0.4)
                 component(ijk...) = 0.;
         });
-
-    std::fill(this->n.begin(), this->n.end(), 1.); // no pressure term
-    IsothermalPressureTerm<typename TestFixture::GridLayout_t>{0.}(this->layout, this->n,
-                                                                   this->pressureTerm.super());
+    for (auto& component : this->pressureTerm)
+        std::fill(component.begin(), component.end(), 0.);
     PlanetOhm const planetOhm{std::optional{this->planet(this->radius, 0.)}, this->layout};
-    this->hall.compute(this->layout, *this->n, this->J.super(), this->B.super());
-    this->hall.removeWhere(this->layout, [&](auto const&... node) {
-        return planetOhm.feedsElectricFieldInside(this->E.super(), node...);
-    });
-    this->hall.addTo(this->E.super(), this->layout);
 
-    double power = 0., scale = 0.;
-    this->forEachEPoint([&](auto const c, auto const& index, auto const&... ijk) {
-        auto const JE = this->J[c](ijk...) * this->E[c](ijk...);
-        power += JE;
-        scale += std::abs(JE);
-        if (this->distance(this->E[c], index) <= this->radius)
-        {
-            EXPECT_EQ(this->E[c](ijk...), 0.);
-        }
-    });
-    EXPECT_GT(scale, 1.);
-    EXPECT_NEAR(power, 0., 1e-13 * scale);
+    auto const expectNoWork = [&](HallDensity const& hallDensity) {
+        Ohm<GridLayout_t>{{0., 0., HyperMode::constant}, this->layout, hallDensity, planetOhm}(
+            this->n, this->Ji.super(), this->pressureTerm.super(), this->B.super(), this->J.super(),
+            this->E.super());
+
+        double power = 0., scale = 0.;
+        this->forEachEPoint([&](auto const c, auto const& index, auto const&... ijk) {
+            auto const work = (this->Ji[c](ijk...) - this->J[c](ijk...)) * this->E[c](ijk...);
+            power += work;
+            scale += std::abs(work);
+            if (this->distance(this->E[c], index) <= this->radius)
+            {
+                EXPECT_EQ(this->E[c](ijk...), 0.);
+            }
+        });
+        EXPECT_GT(scale, 1.);
+        EXPECT_NEAR(power, 0., 1e-13 * scale);
+    };
+
+    expectNoWork(HallDensity{ElectronDensityFloor{0.05}}); // nHall = n, which is above 0.5
+
+    for (auto& component : this->Ji)
+        std::fill(component.begin(), component.end(), 0.);
+    expectNoWork(HallDensity{ElectronDensityFloor{0.05}, /*C=*/3.});
 }
 
 
@@ -264,7 +255,7 @@ TYPED_TEST(PlanetOhmTest, takesNoEnergyFromTheHallTermAtTheSurface)
 TYPED_TEST(PlanetOhmTest, keepsThePressureTermCurlFree)
 {
     this->setDensity([&](double const r) { return r > this->radius ? 1. : 0.; });
-    for (auto* field : {&this->Ve, &this->B, &this->J})
+    for (auto* field : {&this->Ji, &this->B, &this->J})
         for (auto& component : *field)
             std::fill(component.begin(), component.end(), 0.);
 

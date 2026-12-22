@@ -41,7 +41,7 @@ using PBC            = ParticleBoundaryConditionType;
 
 // what HybridModel registers
 std::vector<Scalar> const scalars{Scalar::rho};
-std::vector<Vector> const vectors{Vector::B, Vector::E};
+std::vector<Vector> const vectors{Vector::B, Vector::E, Vector::J};
 
 // all components non-zero, so a wrong sign or a swapped component shows
 std::array<double, 3> const faceB{1.0, 0.4, 0.7};
@@ -136,12 +136,15 @@ TEST(SuperMagnetofastHybridInflowFactory, registersTheFieldConditions)
     auto rho = boundary->getFieldCondition(Scalar::rho);
     auto B   = boundary->getFieldCondition(Vector::B);
     auto E   = boundary->getFieldCondition(Vector::E);
+    auto Ji  = boundary->getFieldCondition(Vector::J);
     ASSERT_NE(rho, nullptr);
     ASSERT_NE(B, nullptr);
     ASSERT_NE(E, nullptr);
-    EXPECT_EQ(FBC::None, rho->getType());
+    EXPECT_EQ(FBC::Neumann, rho->getType());
     EXPECT_EQ(FBC::DivergenceFreeTransverseDirichlet, B->getType());
     EXPECT_EQ(FBC::Dirichlet, E->getType());
+    ASSERT_NE(nullptr, Ji);
+    EXPECT_EQ(FBC::Neumann, Ji->getType());
 }
 
 

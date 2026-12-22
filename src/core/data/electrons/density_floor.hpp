@@ -14,8 +14,8 @@ namespace PHARE::core
 /* n_f, the density below which Ohm's law stops dividing by the electron density n.
  *
  * Where ions are few or absent (wake, inside of a planet, expansion into vacuum), J/n and
- * grad(Pe)/n have no bound. Both take n_f as density there: the Hall current (electrons.hpp) and
- * the pressure term (pressure_term.hpp). The motion of the ions, F/n, needs no floor: it is a mean
+ * grad(Pe)/n have no bound. Both take n_f as density there: the Hall current (hall_density.hpp) and
+ * the pressure term (pressure_term.hpp). The motion of the ions, Ji/n, needs no floor: it is a mean
  * of particle velocities (all ions have a positive charge).
  * A plasma with n >= n_f everywhere does not see it, to the last bit.
  */
