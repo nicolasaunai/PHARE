@@ -81,7 +81,65 @@ Ohm's law divides by the density, which has no meaning where there is no ion
 A run where the density stays above :math:`n_f` is not changed at all. If your
 plasma is really more tenuous than 0.05 somewhere, lower the floor. It does not
 protect against a time step too large for the whistler waves, whose speed grows
-as :math:`|\mathbf{B}|/\max(n_e, n_f)`.
+as :math:`|\mathbf{B}|/\max(n_e, n_f)`: this is what the Hall limiter is for.
+
+
+The Hall limiter
+----------------
+
+The fastest wave a hybrid run can hold is the whistler wave with a wavelength of
+two cells. Its frequency, on a mesh whose smallest cell side is
+:math:`\Delta x`, is
+
+.. math::
+
+   \omega = \frac{4\,|\mathbf{B}|}{n_e\,\Delta x^2}
+
+in 1D, 2D and 3D. The run blows up in a few steps where
+:math:`\omega\,\Delta t > 2`: a strong field or a low density, even in a small
+part of the box, sets the time step of the whole run.
+
+.. code-block:: python
+
+   ph.ElectronModel(closure="isothermal", Te=0.01, hall_limiter=True)
+
+The Hall term :math:`\mathbf{J}\times\mathbf{B}/n_e` of Ohm's law is then divided by
+a density large enough for :math:`\omega\,\Delta t \le 1`:
+
+.. math::
+
+   \mathbf{E} = -\frac{\sum_s q_s n_s \mathbf{V}_s}{n_e}\times\mathbf{B}
+                + \frac{\mathbf{J}\times\mathbf{B}}{n_H} + \dots,
+   \qquad
+   n_H = \max\left(n_e,\ n_f,\ C\,|\mathbf{B}|\right),
+   \qquad
+   C = \frac{4\,\Delta t}{\Delta x^2}
+
+:math:`\mathbf{B}` is the total field, external field included. PHARE computes
+:math:`C` from the time step and the mesh; it is the same on all levels, since
+the time step is divided by 4 when the cell size is divided by 2.
+
+With this option :math:`\mathbf{J}\times\mathbf{B}/n_H` is computed on the nodes of the
+mesh, then averaged to the edges where :math:`\mathbf{E}` is; without it,
+:math:`\mathbf{V}_e\times\mathbf{B}` is computed on the edges. Both are second-order
+accurate, but only the first stays stable where a strong field reverses over a few
+cells in a tenuous plasma. The two options therefore differ, by the truncation error,
+even where the density is large.
+
+**What it costs.** Where :math:`n_e < C\,|\mathbf{B}|`:
+
+* the force :math:`\mathbf{J}\times\mathbf{B}` on the ions is reduced by the
+  factor :math:`n_e/n_H`: momentum is lost there;
+* whistler waves are slowed down by the same factor, at all scales.
+
+The convection field :math:`-\mathbf{V}_i\times\mathbf{B}` and the pressure term
+are untouched: ions and field still move together. A smaller time step makes
+the limited region smaller. To know where it is, compare
+:math:`n_e` with :math:`C\,|\mathbf{B}|` in the output.
+
+The limiter is off by default, and does not replace the hyper-resistivity: at the
+edges of refined levels short whistlers can grow slowly even when
+:math:`\omega\,\Delta t < 1`.
 
 
 Why hyper-resistivity
@@ -93,6 +151,13 @@ hyper-resistive term :math:`-\nu\nabla^2\mathbf{J}` damps the smallest scales
 much more than the large ones, so it removes this noise while leaving the
 physics at larger scales almost untouched. This is why it is on by default,
 with a small value.
+
+These two terms have their own limit on the time step. With
+:math:`S = \sum_i 4/\Delta x_i^2`, the run blows up if
+:math:`\Delta t\,(\eta S + \nu S^2) > 2`. PHARE computes this number for the
+finest level when the run starts (with the local factor of the ``"spatial"`` mode, see
+below, in the initial state): it stops if the number is above 2 everywhere and warns
+if it is above 1 somewhere.
 
 ``hyper_mode`` chooses how :math:`\nu` varies:
 
@@ -132,6 +197,10 @@ Options
      - :math:`n_f`, density used by Ohm's law below that value (see above);
        must be > 0
      - 0.05
+   * - ``hall_limiter``
+     - ``True`` to keep the whistler waves slow enough for the time step (see
+       above)
+     - ``False``
 
 In ``Simulation``:
 
@@ -170,6 +239,12 @@ Common mistakes
   not ``"isothermal"``, the only closure that exists. Check the spelling.
 * ``ValueError: Error: hyper_mode should be 'constant' or 'spatial'`` — the
   value is case-sensitive.
+* ``ValueError: Error: the run would blow up: dt (resistivity S + ...`` — the
+  resistivity or hyper-resistivity is too large for the time step and the
+  finest cell size. Lower one of them.
+* The run stops with ions that move more than 2 cells, in a region of low
+  density or strong field — the time step is too large for the whistler waves:
+  lower it or use ``hall_limiter=True``.
 * Grid-scale wiggles in E or B that grow with time — the hyper-resistivity may
   be too small for your cell size and time step. Increase ``hyper_resistivity``
   a little, or try ``hyper_mode="spatial"``.
