@@ -14,8 +14,6 @@ number of coarse macro-particles absorbed (the ions split from the same one are 
 """
 
 import os
-import sys
-import traceback
 import unittest
 
 import numpy as np
@@ -105,20 +103,6 @@ class PlanetTest(SimulatorTest):
     def tearDown(self):
         super().tearDown()
         ph.global_vars.sim = None
-
-    def _callTestMethod(self, method):
-        """On several ranks a failure ends them all: the others may be waiting for this one, and
-        would do it forever."""
-        try:
-            super()._callTestMethod(method)
-        except unittest.SkipTest:
-            raise
-        except BaseException:
-            if cpp.mpi_size() > 1:
-                traceback.print_exc()
-                sys.stderr.flush()
-                cpp.mpi_abort()
-            raise
 
     def declare_deck(
         self,
