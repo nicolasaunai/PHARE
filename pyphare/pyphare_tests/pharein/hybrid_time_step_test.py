@@ -137,6 +137,45 @@ class DissipationTest(unittest.TestCase):
         self.assertAlmostEqual(smallest, 0.064 * (13 / 1.0 + 1))
         self.assertAlmostEqual(largest, 0.064 * (13 / 0.5 + 1))
 
+    def test_the_mantle_of_a_planet_counts_alone_on_every_level(self):
+        planet = dict(center=(1.0, 1.0), radius=0.5)
+        boxes = {"L0": {"B0": [(2, 2), (17, 17)]}}
+        for mantle_resistivity, expected in ((1.25, 1.0), (0.1, 0.8)):
+            sim = self.declare_run(resistivity=1.0, refinement_boxes=boxes)
+            ph.Planet(**planet, mantle_resistivity=mantle_resistivity)
+            for number in dissipation_number_range(sim):
+                self.assertAlmostEqual(number, expected)
+
+        sim = self.declare_run(resistivity=1.0)
+        ph.Planet(**planet)
+        self.assertAlmostEqual(dissipation_number_range(sim)[1], 0.8)
+
+    def test_spatial_hyper_resistivity_does_not_act_in_a_planet_with_an_interior(self):
+        def strong_inside(x, y):
+            return np.where(np.hypot(x - 1.0, y - 1.0) < 0.45, 50.0, 0.9)
+
+        for interior, expected in (({"core_radius": 0.5}, 1.9), ({}, 51.0)):
+            sim = self.declare_run(
+                b=(strong_inside, 0.0, 0.0),
+                populations={"protons": {"density": 0.9}},
+                hyper_resistivity=1e-4,
+                hyper_mode="spatial",
+            )
+            ph.Planet(center=(1.0, 1.0), radius=0.5, **interior)
+            self.assertAlmostEqual(dissipation_number_range(sim)[1], 0.064 * expected)
+
+    def test_warns_then_refuses_a_too_resistive_mantle(self):
+        def run_with(number):
+            sim = self.declare_run()
+            mantle_resistivity = number / (dt * self.S)
+            ph.Planet(center=(1.0, 1.0), radius=0.5, mantle_resistivity=mantle_resistivity)
+            return sim
+
+        with self.assertWarnsRegex(UserWarning, "1.99"):
+            check_dissipation(run_with(1.99))
+        with self.assertRaisesRegex(ValueError, "2.01"):
+            check_dissipation(run_with(2.01))
+
     def test_accepts_a_number_within_the_budget(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
