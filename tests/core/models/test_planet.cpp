@@ -74,6 +74,40 @@ TEST(Planet, isReadFromTheSimulationIfDeclared)
                  std::runtime_error);
 }
 
+TEST(Planet, hasNoInteriorUnlessDeclared)
+{
+    EXPECT_FALSE(Planet<2>::FROM(declaration(2.))->hasInterior());
+
+    auto simulation                            = declaration(2.);
+    simulation["planet"]["mantle_resistivity"] = 5.;
+    auto const allMantle                       = Planet<2>::FROM(simulation);
+    EXPECT_TRUE(allMantle->hasInterior());
+    EXPECT_TRUE(allMantle->isResistive());
+    EXPECT_FALSE(allMantle->coreContains({3., 4.}));
+    EXPECT_EQ(allMantle->resistivityAt({3., 4.}), 5.);
+
+    simulation["planet"]["core_radius"] = 1.;
+    auto const withCore                 = Planet<2>::FROM(simulation);
+    EXPECT_TRUE(withCore->coreContains({3., 5.})); // on its surface
+    EXPECT_FALSE(withCore->coreContains({3., 5.0001}));
+    EXPECT_EQ(withCore->resistivityAt({3., 5.}), 0.);
+    EXPECT_EQ(withCore->resistivityAt({3., 5.0001}), 5.);
+
+    Planet<2> const allCore{{3., 4.}, 2., PlanetInterior{2.}};
+    EXPECT_TRUE(allCore.hasInterior());
+    EXPECT_FALSE(allCore.isResistive());
+}
+
+TEST(Planet, refusesAnImpossibleInterior)
+{
+    auto const nan = std::numeric_limits<double>::quiet_NaN();
+    for (auto const& interior :
+         {PlanetInterior{0., 1.}, PlanetInterior{2.1, 1.}, PlanetInterior{nan, 1.},
+          PlanetInterior{1., 0.}, PlanetInterior{1., nan}, PlanetInterior{std::nullopt, -1.},
+          PlanetInterior{2., 1.}})
+        EXPECT_THROW((Planet<2>{{3., 4.}, 2., interior}), std::runtime_error);
+}
+
 // centre on a cell centre and radius of 2 cells: the centres of the cells (2, 0) and (0, 2) from
 // it are on the surface
 TEST(PlanetCells, areThoseWhoseCentreIsInThePlanet)

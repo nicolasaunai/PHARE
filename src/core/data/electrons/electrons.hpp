@@ -142,6 +142,7 @@ public:
     }
 
     NO_DISCARD auto const& limitedHallTerm() const { return limitedHallTerm_; }
+    NO_DISCARD auto& limitedHallTerm() { return limitedHallTerm_; }
 
 
     // G of the differential drift term D = eta G of Ohm's law (IonDrift in ion_friction.hpp),
@@ -446,6 +447,18 @@ public:
     void addLimitedHallTerm(VecField& E, GridLayout const& layout) const
     {
         momentModel_.limitedHallTerm().addTo(E, layout);
+    }
+
+    // no -Ve x B, Hall term included, from the moment nodes where isStopped(node indexes...), until
+    // the next update
+    void stopWhere(auto const& isStopped, GridLayout const& layout)
+    {
+        auto const& [Vex, Vey, Vez] = velocity()();
+        layout.evalOnBox(Vex, [&](auto const&... node) {
+            if (isStopped(node...))
+                Vex(node...) = Vey(node...) = Vez(node...) = 0.;
+        });
+        momentModel_.limitedHallTerm().removeWhere(layout, isStopped);
     }
 
 private:
