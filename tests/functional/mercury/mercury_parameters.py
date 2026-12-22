@@ -360,7 +360,7 @@ class Mercury2D:
         )
 
 
-# The whole shock is on level 0: it crosses no level edge. A checkpoint every 40 minutes or so on 12 ranks
+# The shock leaves level 1 on its way out, near t = 15, then it is on level 0 as a whole. A checkpoint every 40 minutes or so on 12 ranks
 SCAN = Mercury2D("scan", nbr_restart_files=8, max_core_hours=100.0)
 
 SHOWCASE = Mercury2D(
