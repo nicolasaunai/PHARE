@@ -123,13 +123,18 @@ The division by :math:`n_H` is made where each component of :math:`\mathbf{B}` i
 (the middle of a cell face), with the :math:`|\mathbf{B}|` of that same place. The bound
 :math:`|\mathbf{B}|/n_H \le 1/C` then holds point by point, whatever the profiles of the density
 and of the field: :math:`\omega\,\Delta t \le 2`, the stability limit, even where a strong field
-reverses over a few cells in a tenuous plasma. Where :math:`n_H = n_e` the option changes
+reverses over a few cells in a tenuous plasma. This is proved on a periodic mesh, with the density
+and the field frozen during a step; at the border of a refined level or at an open or inflow face
+it is not. Where :math:`n_H = n_e` the option changes
 nothing, to the last bit.
 
 **What it costs.** Where :math:`n_e < C\,|\mathbf{B}|`:
 
 * the force :math:`\mathbf{J}\times\mathbf{B}` on the ions is reduced by the
   factor :math:`n_e/n_H`: momentum is lost there;
+* the energy of the ions and of the field is not conserved: the plasma moves as if it
+  had an added inertia :math:`n_H - n_e`, and ions that push against the field create
+  energy (:doc:`/numerics/hybrid_ohm`);
 * whistler waves are slowed down by the same factor, at all scales.
 
 The convection field :math:`-\mathbf{V}_i\times\mathbf{B}` and the pressure term

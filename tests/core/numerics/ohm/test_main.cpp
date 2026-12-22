@@ -953,6 +953,36 @@ struct OhmWorkTest : public ::testing::Test
         return {sum, scale};
     }
 
+    // sum over the nodes of B of (1 - n / nHall) V.(J x B), V = Ji / n: the part of the work of the
+    // force J x B that nHall keeps from the ions. The component c of B has its own nodes, and
+    // V.(J x B) = sum_c B_c (V x J)_c
+    double workKeptFromTheIons(HallDensity const& hallDensity) const
+    {
+        double sum      = 0.;
+        auto onNodesOfB = [&]<auto Bc, auto Ea, auto Eb>(std::uint8_t const c) {
+            auto const a = (c + 1) % 3, b = (c + 2) % 3;
+            layout.domain_amr_lcl_idx(B[c], [&](auto const& amr, auto const& lcl) {
+                for (std::size_t d = 0; d < dim; ++d)
+                    if (amr[d] == period[d])
+                        return;
+                auto const nOnB     = GridYee::template project<Scalar::rho, Bc>(n, lcl);
+                auto const normOfB  = norm(GridYee::template project<Scalar::Bx, Bc>(B[0], lcl),
+                                           GridYee::template project<Scalar::By, Bc>(B[1], lcl),
+                                           GridYee::template project<Scalar::Bz, Bc>(B[2], lcl));
+                auto const VcrossJc = (GridYee::template project<Ea, Bc>(Ji[a], lcl)
+                                           * GridYee::template project<Eb, Bc>(J[b], lcl)
+                                       - GridYee::template project<Eb, Bc>(Ji[b], lcl)
+                                             * GridYee::template project<Ea, Bc>(J[a], lcl))
+                                      / nOnB;
+                sum += (1. - nOnB / hallDensity(nOnB, normOfB)) * B[c](lcl) * VcrossJc;
+            });
+        };
+        onNodesOfB.template operator()<Scalar::Bx, Scalar::Ey, Scalar::Ez>(0);
+        onNodesOfB.template operator()<Scalar::By, Scalar::Ez, Scalar::Ex>(1);
+        onNodesOfB.template operator()<Scalar::Bz, Scalar::Ex, Scalar::Ey>(2);
+        return sum;
+    }
+
     // the density floor out of reach of n, no Hall limiter: nHall = n
     static HallDensity noLimit() { return HallDensity{ElectronDensityFloor{1e-9}}; }
 
@@ -1115,6 +1145,22 @@ TYPED_TEST(OhmWorkTest, ThatTheLimitedHallTermDoesNoWorkAndIsBounded)
             largest = std::max(largest, std::abs(component(ijk...)));
         });
     EXPECT_LE(largest, 2. / C); // |J| <= 1
+}
+
+
+// Where nHall > n, E does work on the electrons, that is ions + field do not keep their energy: by
+// the work of the force the ions do not get, sum (Ji - J).E = -sum (1 - n / nHall) V.(J x B),
+// exactly, the first sum over the nodes of E and the second over those of B (hall_density.hpp).
+// With the averages P transposes of each other, sum (Ji - J).E = sum_c B_c (Ve x (P Ji - P J))_c
+// over the nodes of B, and Ve = P Ji / n - P J / nHall
+TYPED_TEST(OhmWorkTest, ThatTheHallDensityKeepsFromTheIonsAPartOfTheWorkOfJxB)
+{
+    HallDensity const limited{ElectronDensityFloor{0.1}, 0.5}; // above n on a part of the nodes
+    this->computeIdealE(limited);
+    auto const [work, scale] = this->work();
+    auto const keptFromIons  = this->workKeptFromTheIons(limited);
+    EXPECT_GT(std::abs(keptFromIons), 1e-4 * scale);
+    EXPECT_LT(std::abs(work + keptFromIons), 1e-13 * scale);
 }
 
 
