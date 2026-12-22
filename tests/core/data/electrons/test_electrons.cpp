@@ -24,6 +24,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <numeric>
 #include <string_view>
 
 using namespace PHARE::core;
@@ -67,7 +69,7 @@ void setPopulation(PHARE::initializer::PHAREDict& dict, std::string const& popKe
 
 
 template<int dim>
-PHARE::initializer::PHAREDict createDict()
+PHARE::initializer::PHAREDict createDict(double const hallLimiter = 0.)
 {
     using InitFunctionT = PHARE::initializer::InitFunction<dim>;
 
@@ -98,6 +100,7 @@ PHARE::initializer::PHAREDict createDict()
     dict["electrons"]["pressure_closure"]["name"] = std::string{"isothermal"};
     dict["electrons"]["pressure_closure"]["Te"]   = Te;
     dict["electrons"]["density_floor"]            = densityFloor;
+    dict["electrons"]["hall_limiter_coefficient"] = hallLimiter;
 
     return dict;
 }
@@ -200,7 +203,7 @@ struct ElectronsTest : public ::testing::Test
     }
 
 
-    ElectronsTest()
+    explicit ElectronsTest(double const hallLimiter = 0.)
         : electromag{createDict<dim>()["electromag"]}
         , J{"J", layout, HybridQuantity::Vector::J}
         , F{"protons_flux", layout, HybridQuantity::Vector::V}
@@ -384,7 +387,7 @@ TYPED_TEST(ElectronsTest, ThatElectronsDensityEqualIonDensity)
     auto& layout    = this->layout;
     auto& ions      = this->ions;
 
-    electrons.update(layout);
+    electrons.update(layout, this->B);
 
     auto& Ne = electrons.density();
     auto& Ni = ions.chargeDensity();
@@ -553,7 +556,7 @@ TYPED_TEST(ElectronsTest, ThatElectronsPressureEqualsNeTe)
     auto& electrons = this->electrons;
     auto& layout    = this->layout;
 
-    electrons.update(layout);
+    electrons.update(layout, this->B);
 
     auto& Ne_ = electrons.density();
     auto& Pe_ = electrons.pressure();
@@ -616,7 +619,7 @@ TYPED_TEST(ElectronsTest, ThatIsothermalPressureTermIsMinusTeGradLnNe)
     auto& electrons = this->electrons;
     auto& layout    = this->layout;
 
-    electrons.update(layout);
+    electrons.update(layout, this->B);
 
     auto expected = UsableVecField<dim>{"expected", layout, HybridQuantity::Vector::E};
     IsothermalPressureTerm<GridYee>{Te}(layout, electrons.density(), expected);
@@ -844,7 +847,7 @@ TYPED_TEST(TwoPopulationElectronsTest, ThatDriftTermIsComputedWithMixedCharges)
     ions.computeChargeDensity();
     ions.computeBulkVelocity();
     ions.computeChargeFlux();
-    electrons.update(this->layout);
+    electrons.update(this->layout, this->B);
     ASSERT_NE(electrons.driftTerm(), nullptr);
 
     double Ne = 0, S = 0;

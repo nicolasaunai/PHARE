@@ -1,4 +1,5 @@
 from . import global_vars
+from .hybrid_time_step import hall_limiter_coefficient
 
 
 class IsothermalClosure:
@@ -29,6 +30,12 @@ def check_density_floor(density_floor):
     return density_floor
 
 
+def check_hall_limiter(hall_limiter):
+    if not isinstance(hall_limiter, bool):
+        raise ValueError("Error: hall_limiter should be True or False")
+    return hall_limiter
+
+
 class ElectronModel:
     """
     ElectronModel sets the closure used to compute the fluid electron
@@ -56,6 +63,12 @@ class ElectronModel:
           electric field finite where there are few or no ions, down to a density of 0. A plasma
           that stays above the floor is not changed by it. Must be > 0: lower it if the run has
           a real plasma more tenuous than the floor.
+        * **hall_limiter** (``bool``), default=False. The time step a hybrid run can take is
+          limited by its fastest whistler waves, of frequency 4B/(n dx^2): the run blows up where
+          n is too small. If True, the density that divides J x B in Ohm's law (and there only)
+          is at least 4 dt B/dx^2, dx being the smallest cell size and B the local total magnetic
+          field: these waves are then slow enough for the time step. Where the limiter acts, the
+          force J x B on the ions is reduced by the ratio of the two densities.
     """
 
     def __init__(self, **kwargs):
@@ -69,6 +82,10 @@ class ElectronModel:
         self.density_floor = check_density_floor(
             kwargs.get("density_floor", default_density_floor)
         )
+        self.hall_limiter = check_hall_limiter(kwargs.get("hall_limiter", False))
+        self.hall_limiter_coefficient = (
+            hall_limiter_coefficient(global_vars.sim) if self.hall_limiter else 0.0
+        )
 
         global_vars.sim.set_electrons(self)
 
@@ -76,4 +93,7 @@ class ElectronModel:
         return [
             ("electrons/pressure_closure/" + k, v)
             for k, v in self.closure.dict_path().items()
-        ] + [("electrons/density_floor", self.density_floor)]
+        ] + [
+            ("electrons/density_floor", self.density_floor),
+            ("electrons/hall_limiter_coefficient", self.hall_limiter_coefficient),
+        ]
