@@ -1,4 +1,6 @@
 import os
+import sys
+import traceback
 import unittest
 from datetime import datetime
 
@@ -9,8 +11,6 @@ from pyphare.pharein import ElectronModel
 
 
 def parse_cli_args(pop_from_sys=True):
-    import sys
-
     r = sys.argv[1:].copy()
     if pop_from_sys:  # args can interfere with other things
         sys.argv = [sys.argv[0]]
@@ -257,6 +257,22 @@ class SimulatorTest(unittest.TestCase):
     def run(self, result=None):
         self._outcome = result
         super().run(result)
+
+    def _callTestMethod(self, method):
+        """On several ranks a failure ends them all: the others may be waiting for this one, and
+        would do it forever. The next tests of the file do not run."""
+        from pyphare import cpp
+
+        try:
+            super()._callTestMethod(method)
+        except unittest.SkipTest:
+            raise
+        except BaseException:
+            if cpp.mpi_size() > 1:
+                traceback.print_exc()
+                sys.stderr.flush()
+                cpp.mpi_abort()
+            raise
 
     def unique_diag_dir(self, sim):
         from pyphare import cpp

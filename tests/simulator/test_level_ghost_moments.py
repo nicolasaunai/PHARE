@@ -39,6 +39,7 @@ import numpy as np
 from ddt import data, ddt
 
 import pyphare.pharein as ph
+from pyphare import cpp
 from pyphare.core.box import Box1D
 from pyphare.simulator.simulator import Simulator
 from tests.simulator import SimulatorTest
@@ -182,6 +183,11 @@ def nodes_ohm_reads(patch, centering):
 
 @ddt
 class LevelGhostMomentsTest(SimulatorTest):
+    def setUp(self):
+        super().setUp()
+        if cpp.mpi_size() > 1:
+            self.skipTest("compares nodes and ions that several ranks would share")
+
     def tearDown(self):
         if hasattr(self, "simulator"):
             self.simulator.reset()
