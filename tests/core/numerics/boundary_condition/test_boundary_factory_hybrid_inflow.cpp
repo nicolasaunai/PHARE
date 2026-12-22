@@ -148,6 +148,23 @@ TEST(SuperMagnetofastHybridInflowFactory, registersTheFieldConditions)
 }
 
 
+// Ohm's law reads the ion density and charge flux one node beyond these faces too. No ion crosses a
+// reflective one: its normal flux is 0 there (Symmetric)
+TEST(HybridFaceFactory, theIonMomentsHaveAConditionAtReflectiveAndOpenFaces)
+{
+    for (auto const& [face, fluxCondition] :
+         {std::pair{BoundaryType::Reflective, FBC::Symmetric}, {BoundaryType::Open, FBC::Neumann}})
+    {
+        PHAREDict dict;
+        dict["type"]        = static_cast<int>(face);
+        auto const boundary = create(dict);
+        ASSERT_NE(boundary, nullptr);
+        EXPECT_EQ(FBC::Neumann, boundary->getFieldCondition(Scalar::rho)->getType());
+        EXPECT_EQ(fluxCondition, boundary->getFieldCondition(Vector::V)->getType());
+    }
+}
+
+
 // the E that the boundary imposes in the ghosts of the lower face
 void expectMotionalEInTheGhosts(PHAREDict const& dict, std::array<double, 3> const& B)
 {
