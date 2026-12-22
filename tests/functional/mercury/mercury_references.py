@@ -262,14 +262,18 @@ def diffusion_number(resistivity, hyper_resistivity, dt, mesh_size):
     """(eta k^2 + nu k^4) dt at the largest k of the mesh, k^2 = sum(4 / dx_i^2). The two add up.
 
     hyper_resistivity is the one applied on that level: with PHARE's 'spatial' mode, multiply by
-    spatial_hyper_resistivity_factor and by 1 / 4^level."""
+    spatial_hyper_resistivity_factor and by 1 / 4^level. With dt / 4 on each finer level the number
+    is then the same on all of them."""
     k2_max = sum(4.0 / dx**2 for dx in mesh_size)
     return (resistivity * k2_max + hyper_resistivity * k2_max**2) * dt
 
 
+SPATIAL_MODE_DENSITY = 0.1  # min_density of ohm.hpp
+
+
 def spatial_hyper_resistivity_factor(B, n):
     """What PHARE's 'spatial' mode multiplies nu by, before 1 / 4^level (ohm.hpp)."""
-    return B / (n + 0.1) + 1.0
+    return B / (n + SPATIAL_MODE_DENSITY) + 1.0
 
 
 def largest_resistivity(dt, mesh_size, hyper_resistivity=0.0):
@@ -284,7 +288,16 @@ def largest_resistivity(dt, mesh_size, hyper_resistivity=0.0):
 EDGE_NOISE_HYPER_RESISTIVITY = 0.0006
 
 
-def smallest_hyper_resistivity(dt, dx):
-    """The level-0 hyper-resistivity that holds this noise wherever the limiter acts, that is for
-    the largest B / n_H it lets through, 1 / C."""
-    return EDGE_NOISE_HYPER_RESISTIVITY * dx**2 / hall_limiter_constant(dt, dx)
+def smallest_hyper_resistivity(dx, density_floor):
+    """The nu of the 'spatial' mode that holds this noise at every B and n, the void included.
+    dx is the mesh size of level 0.
+
+    Asked on level l:   nu (B / (n + 0.1) + 1) / 4^l  >=  0.0006 (B / n_H) (dx / 2^l)^2,
+    where 4^l drops out. n_H, the density under the Hall current, is n or more and n_floor or more:
+
+        (B / (n + 0.1) + 1) n_H / B  >  n_H / (n + 0.1)  >=  n_H / (n_H + 0.1)
+                                                         >=  n_floor / (n_floor + 0.1).
+
+    The Hall limiter only raises n_H: its constant, so the time step, does not enter."""
+    guaranteed = density_floor / (density_floor + SPATIAL_MODE_DENSITY)
+    return EDGE_NOISE_HYPER_RESISTIVITY * dx**2 / guaranteed

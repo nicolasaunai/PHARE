@@ -29,6 +29,7 @@ from mercury_fields import MagnetosphereSides
 from mercury_parameters import (
     CASES,
     DENSITY_AT_REST,
+    DENSITY_FLOOR,
     PLANET_MARGIN_CELLS,
     PLANET_RADIUS,
     SCAN,
@@ -50,12 +51,14 @@ SCANS = (
     variant(SCAN, has_core=False),
     variant(SCAN, refined_regions=(), measures_bow_shock=False),
     variant(SCAN, mantle_resistivity_factor=0.5),
-    variant(SCAN, mantle_resistivity_factor=1.9),
+    variant(SCAN, mantle_resistivity_factor=1.5),
     variant(SCAN, half_width_factor=1.25),
-    variant(SCAN, time_step_factor=0.5, hyper_resistivity_factor=1.0, max_core_hours=400.0),
+    variant(SCAN, time_step_factor=0.5, max_core_hours=200.0),
     variant(SCAN, dipole_strength_factor=0.7),
-    variant(SCAN, dipole_strength_factor=1.4, max_core_hours=300.0),
-    variant(SCAN, dipole_strength_factor=2.8, max_core_hours=700.0),
+    variant(SCAN, dipole_strength_factor=1.4, max_core_hours=150.0),
+    variant(
+        SCAN, dipole_strength_factor=2.8, hyper_resistivity_factor=0.5, max_core_hours=350.0
+    ),
 )
 ALL_RUNS = (*CASES.values(), *SCANS[1:])
 
@@ -86,12 +89,36 @@ class BudgetTest(unittest.TestCase):
             with self.subTest(parameters.name):
                 Budget(parameters).check()
 
-    def test_dissipation_is_counted_on_the_finest_level(self):
-        """eta S dt = 15 * 8 * 0.004 = 0.48 on all levels. The hyper-resistivity nu S^2 dt, 0.0192
-        on level 0 with nu = 2 * 0.0006 * 62.5, is 4 times larger on each finer level."""
+    def test_dissipation_number(self):
+        """eta S dt = 15 * 8 * 0.004 = 0.48. The hyper-resistivity of an empty cell where |B| = 9.9
+        is nu (9.9 / 0.1 + 1) = 100 nu = 1: S^2 dt = 0.256. The same on all levels."""
         budget = Budget(SHOWCASE)
-        for level, expected in enumerate((0.4992, 0.5568, 0.7872)):
-            self.assertAlmostEqual(budget.dissipation_number(level), expected, places=12)
+        for level in range(3):
+            self.assertAlmostEqual(budget.dissipation_number(9.9, level), 0.48 + 0.256, places=12)
+        self.assertAlmostEqual(budget.dissipation_number(budget.largest_field_in_budget), 1.0)
+
+    def test_the_damping_layer_counts_as_the_mantle(self):
+        """With half the resistivity in the mantle, the largest one is the layer's."""
+        self.assertEqual(Budget(variant(SCAN, mantle_resistivity_factor=0.5)).largest_resistivity, 15.0)
+        self.assertEqual(Budget(variant(SCAN, mantle_resistivity_factor=1.5)).largest_resistivity, 22.5)
+
+    def test_hyper_resistivity_holds_the_noise_at_a_level_edge(self):
+        """0.0006 (B / n_H) dx^2 on each level, for all B and n: void, limiter on or off. The worst point
+        is n = n_floor, B = n_floor / C, where the limiter comes on: the smallest nu gives there
+        1 + C (n_floor + 0.1) / n_floor = 1 + 3 C times what is needed."""
+        densities = np.r_[0.0, np.geomspace(1e-4, 20.0, 400), DENSITY_FLOOR]
+        for case in (*CASES.values(), variant(SCAN, time_step_factor=0.5)):
+            smallest = references.smallest_hyper_resistivity(case.mesh_size, DENSITY_FLOOR)
+            C = case.limiter_constant
+            fields = np.r_[np.geomspace(1e-3, 60.0, 400), DENSITY_FLOOR / C]
+            B, n = np.meshgrid(fields, densities)
+            n_H = np.maximum(np.maximum(n, DENSITY_FLOOR), C * B)
+            for level in range(case.nbr_levels):
+                applied = references.spatial_hyper_resistivity_factor(B, n) * smallest / 4**level
+                needed = 0.0006 * B / n_H * case.mesh_size_of(level) ** 2
+                with self.subTest(case.name, level=level):
+                    self.assertAlmostEqual(np.min(applied / needed), 1.0 + 3.0 * C, places=9)
+            self.assertAlmostEqual(Budget(case).hyper_resistivity_margin, 0.01 / 0.0018)
 
     def test_whistler_numbers(self):
         budget = Budget(SCAN)
@@ -117,29 +144,17 @@ class BudgetTest(unittest.TestCase):
 
     def test_broken_budgets_are_refused(self):
         for changes, message in (
-            ({"mantle_resistivity_factor": 2.0}, "level 1: dissipation"),
-            ({"hyper_resistivity_factor": 0.9}, "hyper-resistivity"),
+            ({"mantle_resistivity_factor": 2.0}, "dissipation number"),
+            ({"hyper_resistivity_factor": 2.2}, "dissipation number"),
+            ({"hyper_resistivity_factor": 0.17}, "hyper-resistivity"),
             ({"half_width_factor": 0.8}, "side faces"),
             ({"upstream_length": 2.7}, "inflow face"),
             ({"run_length": 20.0}, "settling times"),
             ({"max_core_hours": 10.0}, "core-hours"),
+            ({"downstream_length": 1.8}, "damping layer"),
         ):
             with self.subTest(message), self.assertRaisesRegex(BudgetError, message):
                 Budget(replace(SCAN, **changes)).check()
-
-    def test_a_budget_broken_on_the_finest_level_only(self):
-        """0.91 of mantle resistivity leaves room for the hyper-resistivity of level 1 (0.077), not
-        for that of level 2 (0.307)."""
-        resistive = replace(SHOWCASE, mantle_resistivity_factor=1.9)
-        with self.assertRaisesRegex(BudgetError, "level 2: dissipation"):
-            Budget(resistive).check()
-        self.assertLess(Budget(resistive).dissipation_number(1), 1.0)
-
-    def test_time_step_scan_keeps_the_hyper_resistivity(self):
-        """The smallest one goes as 1 / C, so as 1 / dt: half the time step with factor 1 has the nu of
-        the scan deck with factor 2."""
-        halved = variant(SCAN, time_step_factor=0.5, hyper_resistivity_factor=1.0)
-        self.assertAlmostEqual(halved.hyper_resistivity, SCAN.hyper_resistivity)
 
     def test_a_dipole_too_weak_for_the_start_is_a_broken_budget(self):
         with self.assertRaisesRegex(BudgetError, "the start needs more than 17.0"):
@@ -147,16 +162,15 @@ class BudgetTest(unittest.TestCase):
         Budget(variant(SCAN, dipole_strength_factor=0.7)).check()
 
     def test_a_shock_on_a_coarse_mesh_is_refused(self):
-        with self.assertRaisesRegex(BudgetError, "bow shock is on a mesh of 1"):
-            Budget(replace(SCAN, refined_regions=("magnetopause",))).check()
-        with self.assertRaisesRegex(BudgetError, "bow shock is on a mesh of 1"):
-            Budget(replace(SCAN, refined_regions=())).check()
+        with self.assertRaisesRegex(BudgetError, "bow shock is on a mesh of 2"):
+            Budget(replace(SCAN, mesh_size=2.0)).check()
+        self.assertEqual(Budget(SCAN).mesh_at_the_nose, 1.0)
+        self.assertEqual(Budget(SHOWCASE).mesh_at_the_nose, 0.5)
 
     def test_cost_of_the_stopped_base_run(self):
-        """Level 1 around the magnetopause only, 16 ranks, 6460 s for 16640 steps: 28.7 core-hours."""
-        around_the_magnetopause = Budget(replace(SCAN, refined_regions=("magnetopause",)))
+        """Same levels as now, 16 ranks, 6460 s for 16640 steps: 28.7 core-hours."""
         measured = 28.7 * SCAN.nbr_steps / 16640
-        lowest, highest = around_the_magnetopause.core_hours
+        lowest, highest = Budget(SCAN).core_hours
         self.assertTrue(0.9 * lowest < measured < 1.1 * highest, (lowest, measured, highest))
 
 
@@ -189,8 +203,24 @@ class GeometryTest(unittest.TestCase):
     def test_regions_against_the_expected_boundaries(self):
         farthest = max(references.BowShock2D.NOSE) * SCAN.standoff
         self.assertGreater(SCAN.domain.upstream, 1.2 * farthest)
-        for parameters in (SCAN, SHOWCASE):
-            self.assertGreater(parameters.refined_region(1).upstream, 1.1 * farthest)
+        self.assertGreater(SHOWCASE.refined_region(1).upstream, 1.1 * farthest)
+
+    def test_level_1_of_scan_holds_the_magnetopause_and_no_shock(self):
+        nearest = min(references.BowShock2D.NOSE) * SCAN.standoff
+        upstream = SCAN.refined_region(1).upstream
+        self.assertTrue(1.2 * SCAN.standoff < upstream < 0.8 * nearest)
+
+    def test_the_damping_layer_is_clear_of_the_planet_and_of_level_1(self):
+        for parameters in ALL_RUNS:
+            with self.subTest(parameters.name):
+                layer_begins = (
+                    parameters.cells[0] - parameters.outflow_layer_cells
+                ) * parameters.mesh_size
+                if parameters.nbr_levels > 1:
+                    (_, _), (last_refined_cell, _) = parameters.refinement_box(1)
+                    level_1_ends = (last_refined_cell + 1) * parameters.mesh_size
+                    self.assertGreater(layer_begins, level_1_ends)
+                self.assertGreater(layer_begins, parameters.centre[0] + PLANET_RADIUS)
 
     def test_dipole_clamp_is_strictly_in_the_core(self):
         for parameters in ALL_RUNS:
@@ -403,8 +433,12 @@ class SimulationTest(unittest.TestCase):
                 self.assertAlmostEqual(
                     sim.electrons.hall_limiter_coefficient, parameters.limiter_constant
                 )
-                # the outflow face is the only thing pharein warns about
-                self.assertTrue(all("open faces" in message for message in warned), warned)
+                # The outflow face, and the resistivity of its layer: eta dt / dx^2 = 0.06, above the
+                # 0.003 of pharein's warning, under the 0.24 found stable at milestone M0
+                expected = ("open faces", "damping layer at 'xupper': η = 15")
+                self.assertEqual(len(warned), len(expected), warned)
+                for message, topic in zip(sorted(warned, reverse=True), expected):
+                    self.assertIn(topic, message)
 
     def test_every_diagnostic_is_registered(self):
         """pharein prints the error of a refused diagnostic and goes on without it."""
@@ -420,20 +454,27 @@ class SimulationTest(unittest.TestCase):
         sim, _ = self.declare(variant(SCAN, dump_particles=True))
         self.assertEqual(len(sim.diagnostics), 7)
 
-    def test_dissipation_against_pharein(self):
-        """pharein takes the larger of the mantle's number and of the hyper-resistivity's, which do
-        not act at the same place. The budget adds them, so it is the stricter of the two."""
-        for parameters in CASES.values():
-            finest = parameters.nbr_levels - 1
-            mesh = (parameters.mesh_size_of(finest),) * 2
-            dt = parameters.time_step_of(finest)
-            alone = (
-                references.diffusion_number(parameters.mantle_resistivity, 0.0, dt, mesh),
-                references.diffusion_number(0.0, parameters.hyper_resistivity, dt, mesh),
-            )
+    def test_damping_layer(self):
+        for parameters, cells in ((SCAN, 20), (CASES["smoke"], 10)):
             sim, _ = self.declare(parameters)
-            np.testing.assert_allclose(dissipation_number_range(sim), max(alone))
-            self.assertAlmostEqual(Budget(parameters).dissipation_number(finest), sum(alone))
+            self.assertEqual(
+                sim.domain_boundaries["xupper"].damping_layer,
+                {"thickness": cells, "eta_max": 15.0, "nu_max": 0.0},
+            )
+
+    def test_dissipation_against_pharein(self):
+        """pharein takes the larger of the mantle's number and of the hyper-resistivity's, with the B and
+        n of the start. The budget adds them, for a cell that has lost its ions: the stricter."""
+        for parameters in CASES.values():
+            sim, _ = self.declare(parameters)
+            np.testing.assert_allclose(dissipation_number_range(sim), 0.48)
+            # without the mantle's: the hyper-resistivity's
+            sim, _ = self.declare(replace(parameters, mantle_resistivity_factor=1e-9))
+            in_the_wind = 0.00256 * references.spatial_hyper_resistivity_factor(1.0, 1.0)
+            _, at_the_surface = dissipation_number_range(sim)
+            budget = Budget(parameters)
+            bound = budget.dissipation_number(budget.largest_surface_field) - 0.48
+            self.assertTrue(10 * in_the_wind < at_the_surface < bound, (at_the_surface, bound))
 
     def test_planet(self):
         sim, _ = self.declare(SCAN)
