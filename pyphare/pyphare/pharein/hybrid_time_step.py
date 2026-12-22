@@ -97,7 +97,9 @@ def check_dissipation(sim):
         " 'spatial' (else 4 per finer level). Lower the time step, resistivity or"
         " hyper_resistivity"
     )
-    if smallest > stability_boundary:
+    # a run exactly on the boundary holds: round-off must not refuse it
+    on_the_boundary = np.isclose(smallest, stability_boundary)
+    if smallest > stability_boundary and not on_the_boundary:
         raise ValueError(
             f"Error: the run would blow up: {number} = {smallest:.3g} is above"
             f" {stability_boundary:g}, {advice}"
