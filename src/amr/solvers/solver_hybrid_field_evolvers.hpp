@@ -3,6 +3,7 @@
 
 #include "core/models/total_magnetic_field.hpp"
 #include "core/numerics/ohm/ohm.hpp"
+#include "core/numerics/ohm/planet_ohm.hpp"
 #include "solver_field_evolvers.hpp"
 
 namespace PHARE::solver
@@ -21,6 +22,29 @@ void updateElectrons(typename Model::amr_types::level_t& level, Model& model,
     {
         core::TotalMagneticField const B{externalField, B1};
         electrons.update(amr::layoutFromPatch<typename Model::gridlayout_type>(*patch), *B);
+    }
+}
+
+
+/* E inside the planet, from the moments and the J of the level: after a level is made or regridded,
+ * for E is then refined from a coarser level whose cells are not the same in the planet. The next
+ * step starts from it. The points out of the planet are not touched.
+ */
+template<typename Model>
+void setElectricFieldInsidePlanet(typename Model::amr_types::level_t& level, Model& model)
+{
+    if (not model.planet or not model.planet->hasInterior())
+        return;
+
+    auto& E         = model.state.electromag.E;
+    auto& J         = model.state.J;
+    auto& electrons = model.state.electrons;
+    updateElectrons(level, model, model.state.electromag.B);
+    for (auto& patch : model.resourcesManager->enumerate(level, electrons, J, E))
+    {
+        auto const layout = amr::layoutFromPatch<typename Model::gridlayout_type>(*patch);
+        core::PlanetOhm const planetOhm{model.planet, layout};
+        planetOhm(electrons.pressureTerm(), J, E);
     }
 }
 
@@ -54,14 +78,28 @@ public:
             auto& n     = electrons.density();
             auto& Ve    = electrons.velocity();
             core::TotalMagneticField const B{externalField, B1};
+            core::PlanetOhm const planetOhm{model_.planet, layout};
+
+            stopElectronsFeedingPlanetE_(electrons, planetOhm, E, layout);
             (*this)(layout, n, Ve, electrons.pressureTerm(), *B, J, electrons.driftTerm(), E);
             electrons.addLimitedHallTerm(E, layout);
+            planetOhm(electrons.pressureTerm(), J, E);
         }
     }
 
     void operator()(auto& B1, auto& E, auto& electrons)
     {
         (*this)(B1, model_.state.J, E, electrons);
+    }
+
+private:
+    static void stopElectronsFeedingPlanetE_(auto& electrons, auto const& planetOhm, auto const& E,
+                                             GridLayout const& layout)
+    {
+        if (planetOhm.actsOnPatch())
+            electrons.stopWhere(
+                [&](auto const&... node) { return planetOhm.feedsElectricFieldInside(E, node...); },
+                layout);
     }
 
     info_type info_;

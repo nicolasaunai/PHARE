@@ -139,8 +139,8 @@ namespace solver
         }
 
         // a finer level's particles and fields in place (initLevel or regrid): the particles
-        // kept on their owning patch and out of the planet, the moments deposited, J, the old
-        // copies for the next step
+        // kept on their owning patch and out of the planet, the moments deposited, J, E in the
+        // planet, the old copies for the next step
         void finishRefined_(hierarchy_ptr const& hierarchy, int const levelNumber, auto& level,
                             HybridModel& model, HybridMessenger& messenger, double const time)
         {
@@ -148,6 +148,7 @@ namespace solver
             model.removeIonsInsidePlanet(level);
             depositMoments_(levelNumber, level, model, messenger, time);
             computeJ_(level, model, time);
+            setElectricFieldInsidePlanet(level, model);
             messenger.prepareStep(model, level, time);
         }
 

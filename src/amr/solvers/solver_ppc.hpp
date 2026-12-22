@@ -72,8 +72,8 @@ private:
     VecFieldT Bold_{this->name() + "_Bold", core::HybridQuantity::Vector::B};
     VecFieldT fluxSumE_{this->name() + "_fluxSumE", core::HybridQuantity::Vector::E};
 
-    // ion push with the reaction of the electron friction (core/numerics/ion_friction),
-    // registered and allocated only when Ohm's law is resistive (pushesWithFriction_)
+    // ion push without the resistive part of E (core/numerics/ion_friction),
+    // registered and allocated only when something is resistive (pushesWithCorrectedE_)
     Electromag electromagIons_{"EMIons"};
     VecFieldT Javg_{this->name() + "_Javg", core::HybridQuantity::Vector::J};
 
@@ -195,16 +195,30 @@ private:
                   double const currentTime, double const newTime);
 
 
-    // the ions are pushed with the reaction of the electron friction (resistive Ohm's law)
-    bool pushesWithFriction_() const { return ohm_info.isResistive; }
-    // the friction terms kept between the pushes: read with two populations or more
+    // the ions are pushed with E minus its resistive parts, which are no force on them: the
+    // electron friction, whose reaction they feel, and the eta_m J of the mantle of a planet
+    bool pushesWithCorrectedE_(HybridModel const& model) const
+    {
+        return ohm_info.isResistive or (model.planet and model.planet->isResistive());
+    }
+    // the friction terms kept between the pushes: read with two populations or more, in a
+    // resistive plasma (the mantle of a planet takes no part in the friction between them)
     bool keepsFrictionTerms_(HybridModel const& model) const
     {
-        return pushesWithFriction_() and model.state.ions.size() > 1;
+        return ohm_info.isResistive and model.state.ions.size() > 1;
     }
 
-    void moveIonsWithFriction_(level_t& level, HybridModel& model, auto const& levelBoxing,
-                               double const dt, core::UpdaterMode mode);
+    // on the current patch
+    void pushIonsWithSolverE_(Ions& ions, auto const& externalField, auto const& boxing,
+                              double const dt, core::UpdaterMode mode)
+    {
+        // in place: average_ sets B average again before the next push
+        core::addExternalField(externalField, electromagAvg_.B);
+        ionUpdater_.updatePopulations(ions, electromagAvg_, boxing, dt, mode);
+    }
+
+    void moveIonsWithCorrectedE_(level_t& level, HybridModel& model, auto const& levelBoxing,
+                                 double const dt, core::UpdaterMode mode);
 
     void moveIons_(level_t& level, HybridModel& model, Messenger& fromCoarser,
                    double const currentTime, double const newTime, core::UpdaterMode mode);
@@ -319,10 +333,8 @@ void SolverPPC<HybridModel, AMR_Types>::registerResources(IPhysicalModel_t& mode
     hmodel.resourcesManager->registerResources(Bold_);
     hmodel.resourcesManager->registerResources(fluxSumE_);
 
-    // the friction resources are registered only where they are allocated: a restart requires
-    // every registered resource to be restored
-    // (MultiPhysicsIntegrator::checkRestartRestoredAllData_)
-    if (pushesWithFriction_())
+    // registered under the same conditions as they are allocated
+    if (pushesWithCorrectedE_(hmodel))
     {
         hmodel.resourcesManager->registerResources(electromagIons_);
         hmodel.resourcesManager->registerResources(Javg_);
@@ -352,7 +364,7 @@ void SolverPPC<HybridModel, AMR_Types>::allocate(IPhysicalModel_t& model, patch_
     hmodel.resourcesManager->allocate(fluxSumE_, patch, allocateTime);
 
     // as registerResources
-    if (pushesWithFriction_())
+    if (pushesWithCorrectedE_(hmodel))
     {
         hmodel.resourcesManager->allocate(electromagIons_, patch, allocateTime);
         hmodel.resourcesManager->allocate(Javg_, patch, allocateTime);
@@ -760,20 +772,16 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons");
         auto dt = newTime - currentTime;
-        if (pushesWithFriction_())
+        if (pushesWithCorrectedE_(model))
         {
-            moveIonsWithFriction_(level, model, levelBoxing, dt, mode);
+            moveIonsWithCorrectedE_(level, model, levelBoxing, dt, mode);
         }
         else
         {
             for (auto& patch : rm.enumerate(level, ions, electromagAvg_, externalField))
-            {
-                // in place: average_ sets B average again before the next push
-                core::addExternalField(externalField, electromagAvg_.B);
-                ionUpdater_.updatePopulations(ions, electromagAvg_,
-                                              levelBoxing.at(amr::to_string(patch->getGlobalId())),
-                                              dt, mode);
-            }
+                pushIonsWithSolverE_(ions, externalField,
+                                     levelBoxing.at(amr::to_string(patch->getGlobalId())), dt,
+                                     mode);
         }
     }
     catch (core::DictionaryException const& ex)
@@ -859,14 +867,16 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
  * (domain_only) reads the time-n moments and keeps its terms; the real push restarts from the
  * time-n particles, so it uses the average of these and of the terms of the predicted moments,
  * centered as E average is (core::FrictionPush).
+ * The eta_m J of the mantle of a planet (PlanetOhm) is no friction of the ions: every population is
+ * pushed with E - eta_m J there.
  */
 template<typename HybridModel, typename AMR_Types>
-void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, HybridModel& model,
-                                                              auto const& levelBoxing,
-                                                              double const dt,
-                                                              core::UpdaterMode mode)
+void SolverPPC<HybridModel, AMR_Types>::moveIonsWithCorrectedE_(level_t& level, HybridModel& model,
+                                                                auto const& levelBoxing,
+                                                                double const dt,
+                                                                core::UpdaterMode mode)
 {
-    PHARE_LOG_SCOPE(1, "SolverPPC::moveIonsWithFriction_");
+    PHARE_LOG_SCOPE(1, "SolverPPC::moveIonsWithCorrectedE_");
 
     auto& rm            = *model.resourcesManager;
     auto& ions          = model.state.ions;
@@ -875,13 +885,16 @@ void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, Hy
     // per patch: J = curl of B average on the ghost box shrunk by one (B average ghosts are
     // filled), the push fields take B average, plus the external field. eta is read where Ohm's law
     // reads it: with the damping layers (OhmInfo::etaNuAt), else the ions in a layer would feel
-    // (eta(x) - eta) J
-    auto const prepare = [&](auto const& layout) {
+    // (eta(x) - eta) J. Not in the planet, where Ohm's law is not used
+    auto const prepare = [&](auto const& layout, auto const& planetOhm) {
         core::Ampere<GridLayout, core::AmpereBox{core::AmpereMode::ShrinkedGhost, 1}>{layout}(
             electromagAvg_.B, Javg_);
         electromagIons_.B.copyData(electromagAvg_.B);
         core::addExternalField(externalField, electromagIons_.B);
-        auto const etaAt = [&info = ohm_info, layout](auto const& Ec, auto const&... ijk) {
+        auto const etaAt = [&info = ohm_info, layout, planetOhm](auto const& Ec,
+                                                                 auto const&... ijk) {
+            if (planetOhm.isInPlanet(Ec, ijk...))
+                return 0.;
             if (!info.hasLayers())
                 return info.eta;
             return info
@@ -892,13 +905,36 @@ void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, Hy
         return core::IonFriction<GridLayout, decltype(etaAt)>{layout, etaAt};
     };
 
-    if (ions.size() == 1) // E - eta J: no moment read, the kept terms are not allocated
+    // the ions next to the planet feel some E points of its mantle
+    auto const removeMantleEtaJ = [&](auto const& layout, auto const& planetOhm) {
+        if (not planetOhm.actsOnPatch())
+            return;
+        auto const mantleEtaAt = [&](auto const& Ec, auto const&... ijk) {
+            return planetOhm.isInPlanet(Ec, ijk...) ? planetOhm.resistivityAt(Ec, ijk...) : 0.;
+        };
+        core::IonFriction<GridLayout, decltype(mantleEtaAt)>{layout, mantleEtaAt}.minusEtaJ(
+            Javg_, electromagIons_.E, electromagIons_.E);
+    };
+
+    // most patches, with a resistive planet in a plasma that is not
+    auto const hasNothingToCorrect = [&](auto const& planetOhm) {
+        return not ohm_info.isResistive and not planetOhm.actsOnPatch();
+    };
+
+    if (not keepsFrictionTerms_(model)) // E - eta J: no moment read
     {
         for (auto& patch :
              rm.enumerate(level, ions, electromagAvg_, electromagIons_, Javg_, externalField))
         {
             auto const& boxing = levelBoxing.at(amr::to_string(patch->getGlobalId()));
-            prepare(boxing.layout).minusEtaJ(Javg_, electromagAvg_.E, electromagIons_.E);
+            core::PlanetOhm const planetOhm{model.planet, boxing.layout};
+            if (hasNothingToCorrect(planetOhm))
+            {
+                pushIonsWithSolverE_(ions, externalField, boxing, dt, mode);
+                continue;
+            }
+            prepare(boxing.layout, planetOhm).minusEtaJ(Javg_, electromagAvg_.E, electromagIons_.E);
+            removeMantleEtaJ(boxing.layout, planetOhm);
             ionUpdater_.updatePopulations(ions, electromagIons_, boxing, dt, mode);
         }
         return;
@@ -911,8 +947,9 @@ void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, Hy
     for (auto& patch : rm.enumerate(level, ions, electromagAvg_, electromagIons_, Javg_,
                                     frictionTerms_, externalField))
     {
-        auto const& boxing  = levelBoxing.at(amr::to_string(patch->getGlobalId()));
-        auto const friction = prepare(boxing.layout);
+        auto const& boxing = levelBoxing.at(amr::to_string(patch->getGlobalId()));
+        core::PlanetOhm const planetOhm{model.planet, boxing.layout};
+        auto const friction = prepare(boxing.layout, planetOhm);
 
         // the terms read the moments: all are set before the updater resets them
         friction.weight(ions, W, push);
@@ -926,6 +963,7 @@ void SolverPPC<HybridModel, AMR_Types>::moveIonsWithFriction_(level_t& level, Hy
                 // P is ordered as the populations, held in a vector
                 auto const& Pk = P[static_cast<std::size_t>(&pop - &*std::begin(ions))];
                 friction.field(pop.charge(), W, Pk, Javg_, electromagAvg_.E, electromagIons_.E);
+                removeMantleEtaJ(boxing.layout, planetOhm);
                 return electromagIons_;
             },
             boxing, dt, mode);
