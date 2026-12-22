@@ -12,6 +12,7 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.cpp import validate
 from pyphare.pharein import restarts
+from pyphare.pharein.hybrid_time_step import check_dissipation
 
 from . import monitoring as mon
 
@@ -186,6 +187,10 @@ class Simulator:
            ``PHARE_SIM_MON`` environment variable if left None. Requires the optional ``phlop`` package
            (``python3 -m pip install phlop``); silently does nothing if it isn't installed.
         """
+
+        is_hybrid_run = self.simulation.electrons is not None
+        if is_hybrid_run:
+            check_dissipation(self.simulation)
 
         self._check_init()
 

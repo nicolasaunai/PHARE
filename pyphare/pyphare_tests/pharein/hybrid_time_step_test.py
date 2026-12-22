@@ -1,0 +1,161 @@
+import unittest
+import warnings
+
+import numpy as np
+from ddt import data, ddt, unpack
+
+import pyphare.pharein as ph
+from pyphare.pharein import global_vars
+from pyphare.pharein.hybrid_time_step import (
+    check_dissipation,
+    dissipation_number_range,
+)
+from pyphare.simulator.simulator import Simulator
+
+dt, dl = 0.001, 0.1
+
+
+def declare_simulation(ndim=2, **kwargs):
+    global_vars.sim = None
+    settings = dict(
+        time_step=dt,
+        time_step_nbr=10,
+        cells=(20,) * ndim,
+        dl=(dl,) * ndim,
+        hyper_resistivity=0.0,
+    )
+    return ph.Simulation(**{**settings, **kwargs})
+
+
+def limiter_coefficient(**kwargs):
+    electrons = ph.ElectronModel(closure="isothermal", hall_limiter=True, **kwargs)
+    return dict(electrons.dict_path())["electrons/hall_limiter_coefficient"]
+
+
+@ddt
+class HallLimiterCoefficientTest(unittest.TestCase):
+    def tearDown(self):
+        global_vars.sim = None
+
+    @data(1, 2, 3)
+    def test_is_4_dt_over_dx2_in_any_dimension(self, ndim):
+        declare_simulation(ndim)
+        self.assertAlmostEqual(limiter_coefficient(), 0.4)
+
+    def test_takes_the_smallest_cell_size(self):
+        declare_simulation(3, dl=(0.2, 0.1, 0.4))
+        self.assertAlmostEqual(limiter_coefficient(), 0.4)
+
+    def test_does_not_depend_on_the_levels(self):
+        declare_simulation(refinement_boxes={"L0": {"B0": [(5, 5), (14, 14)]}})
+        self.assertAlmostEqual(limiter_coefficient(), 0.4)
+
+    def test_is_off_by_default(self):
+        declare_simulation()
+        paths = dict(ph.ElectronModel(closure="isothermal").dict_path())
+        self.assertEqual(paths["electrons/hall_limiter_coefficient"], 0.0)
+
+    def test_is_off_if_the_run_makes_no_step(self):
+        declare_simulation(time_step_nbr=0)
+        self.assertEqual(limiter_coefficient(), 0.0)
+
+    @data(1, 0.4, None, "on")
+    def test_the_option_is_a_boolean(self, hall_limiter):
+        declare_simulation()
+        with self.assertRaises(ValueError):
+            ph.ElectronModel(closure="isothermal", hall_limiter=hall_limiter)
+
+    def test_refuses_an_adaptive_time_step(self):
+        declare_simulation(
+            time_step={"mode": "adaptive", "cfl_wave": 0.5},
+            time_step_nbr=None,
+            final_time=1.0,
+        )
+        with self.assertRaises(ValueError):
+            limiter_coefficient()
+
+
+@ddt
+class DissipationTest(unittest.TestCase):
+    """The number is dt (eta S + nu f S^2), S = sum 4/dx^2."""
+
+    S = 800.0  # 2 x 4 / 0.1^2
+
+    def tearDown(self):
+        global_vars.sim = None
+
+    def declare_run(self, B=1.0, density=1.0, external_field=None, **kwargs):
+        sim = declare_simulation(**kwargs)
+        if external_field is not None:
+            external_field()
+        ph.MaxwellianFluidModel(bx=B, protons={"density": density})
+        return sim
+
+    @data(
+        (dict(resistivity=1.0), 0.8),
+        (dict(resistivity=1.0, ndim=1), 0.4),
+        (dict(resistivity=1.0, ndim=3), 1.2),
+        (dict(resistivity=1.0, dl=(0.1, 0.2)), 0.5),
+        (dict(hyper_resistivity=0.001), 0.64),
+        (dict(resistivity=1.0, hyper_resistivity=0.001), 1.44),
+    )
+    @unpack
+    def test_number_on_level_0(self, deck, expected):
+        for number in dissipation_number_range(self.declare_run(**deck)):
+            self.assertAlmostEqual(number, expected)
+
+    @data(("resistivity", 1.0, 0.8), ("hyper_resistivity", 0.0001, 0.064 * 4**2))
+    @unpack
+    def test_number_on_the_finest_level(self, term, value, expected):
+        """dt/4 and dx/2 on each level: constant for eta, 4 times larger for nu."""
+        boxes = {"L0": {"B0": [(5, 5), (14, 14)]}, "L1": {"B0": [(14, 14), (25, 25)]}}
+        sim = self.declare_run(refinement_boxes=boxes, **{term: value})
+        for number in dissipation_number_range(sim):
+            self.assertAlmostEqual(number, expected)
+
+    def test_spatial_hyper_resistivity_takes_the_total_field_and_the_density(self):
+        def density(x, y):
+            return np.where(x < 1.0, 0.9, 0.4)
+
+        def uniform_external_field():
+            ph.UserDefinedExternalField(a0z=lambda x, y: 2.0 * y)
+
+        sim = self.declare_run(
+            density=density,
+            external_field=uniform_external_field,
+            hyper_resistivity=1e-4,
+            hyper_mode="spatial",
+            refinement_boxes={"L0": {"B0": [(5, 5), (14, 14)]}},  # f/4 balances the 4
+        )
+        smallest, largest = dissipation_number_range(sim)
+        self.assertAlmostEqual(smallest, 0.064 * (3 / 1.0 + 1))
+        self.assertAlmostEqual(largest, 0.064 * (3 / 0.5 + 1))
+
+    def test_accepts_a_number_within_the_budget(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check_dissipation(self.declare_run(resistivity=0.99 / (dt * self.S)))
+
+    @data(1.01, 1.99)
+    def test_warns_between_the_budget_and_the_boundary(self, number):
+        sim = self.declare_run(resistivity=number / (dt * self.S))
+        with self.assertWarnsRegex(UserWarning, f"{number:.3g}"):
+            check_dissipation(sim)
+
+    def test_refuses_a_number_above_the_boundary(self):
+        with self.assertRaisesRegex(ValueError, "2.01"):
+            check_dissipation(self.declare_run(resistivity=2.01 / (dt * self.S)))
+
+    def test_accepts_a_run_of_no_step(self):
+        check_dissipation(self.declare_run(resistivity=100.0, time_step_nbr=0))
+
+    def test_is_done_before_the_run(self):
+        """before anything compiled is loaded"""
+        sim = self.declare_run(resistivity=100.0)
+        ph.ElectronModel(closure="isothermal")
+        with self.assertRaisesRegex(ValueError, "would blow up"):
+            Simulator(sim).run()
+
+
+if __name__ == "__main__":
+    unittest.main()
