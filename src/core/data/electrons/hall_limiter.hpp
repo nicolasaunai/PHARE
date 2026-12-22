@@ -90,6 +90,20 @@ public:
         });
     }
 
+    // no Hall term on the moment nodes where isRemoved(node indexes...). Done on the nodes, the sum
+    // of J.E stays 0
+    void removeWhere(GridLayout const& layout, auto const& isRemoved)
+    {
+        if (!isOn())
+            return;
+
+        auto const& [hallEx, hallEy, hallEz] = nodalHallE_()();
+        layout.evalOnBox(hallEx, [&](auto const&... node) {
+            if (isRemoved(node...))
+                hallEx(node...) = hallEy(node...) = hallEz(node...) = 0.;
+        });
+    }
+
     // the limited Hall term as computed last on this patch
     void addTo(VecField& E, GridLayout const& layout) const
     {
