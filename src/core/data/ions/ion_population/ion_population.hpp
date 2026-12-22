@@ -7,6 +7,7 @@
 
 
 #include "core/def.hpp"
+#include "core/data/ions/absorbed_ions.hpp"
 #include "particle_pack.hpp"
 #include "initializer/data_provider.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
@@ -46,6 +47,10 @@ namespace core
         NO_DISCARD double charge() const { return charge_; }
 
         NO_DISCARD std::string const& name() const { return name_; }
+
+        //! what the planet has absorbed of this population, on this rank
+        NO_DISCARD AbsorbedIons const& absorbed() const { return absorbed_; }
+        NO_DISCARD AbsorbedIons& absorbed() { return absorbed_; }
 
 
 
@@ -137,6 +142,7 @@ namespace core
         std::string name_;
         double mass_;
         double charge_;
+        AbsorbedIons absorbed_;
         VecField flux_;
         TensorField momentumTensor_;
         field_type particleDensity_;
