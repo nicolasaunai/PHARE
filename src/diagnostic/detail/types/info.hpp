@@ -44,6 +44,19 @@ public:
         DiagnosticProperties&, Attributes&,
         std::unordered_map<std::size_t, std::vector<std::pair<std::string, Attributes>>>&,
         std::size_t maxLevel) override;
+
+private:
+    using PatchAttributes
+        = std::unordered_map<std::size_t, std::vector<std::pair<std::string, Attributes>>>;
+
+    void writeParticleCounts_(DiagnosticProperties& diagnostic, Attributes& fileAttributes,
+                              PatchAttributes& patchAttributes, std::size_t maxLevel);
+
+    // totals over the domain, without the tree of levels and patches
+    void writeAbsorbedIonsFile_(DiagnosticProperties& diagnostic, Attributes& fileAttributes);
+
+    // one group per population: what the planet has absorbed of it since the start of the run
+    void writeAbsorbedIons_(HighFiveFile& file);
 };
 
 
@@ -51,7 +64,7 @@ template<typename H5Writer>
 void InfoDiagnosticWriter<H5Writer>::createFiles(DiagnosticProperties& diagnostic)
 {
     std::string tree{"/"};
-    checkCreateFileFor_(diagnostic, fileData_, tree, "particle_count");
+    checkCreateFileFor_(diagnostic, fileData_, tree, "particle_count", "absorbed_ions");
 }
 
 
@@ -86,6 +99,19 @@ void InfoDiagnosticWriter<H5Writer>::writeAttributes(
         patchAttributes,
     std::size_t maxLevel)
 {
+    if (diagnostic.quantity == "/absorbed_ions")
+        writeAbsorbedIonsFile_(diagnostic, fileAttributes);
+    else
+        writeParticleCounts_(diagnostic, fileAttributes, patchAttributes, maxLevel);
+}
+
+
+template<typename H5Writer>
+void InfoDiagnosticWriter<H5Writer>::writeParticleCounts_(DiagnosticProperties& diagnostic,
+                                                          Attributes& fileAttributes,
+                                                          PatchAttributes& patchAttributes,
+                                                          std::size_t maxLevel)
+{
     auto& h5Writer = this->h5Writer_;
 
     std::size_t lvl_idx = -1, p_idx = 0;
@@ -115,6 +141,36 @@ void InfoDiagnosticWriter<H5Writer>::writeAttributes(
 
     writeAttributes_(diagnostic, Super::h5FileForQuantity(diagnostic), fileAttributes,
                      patchAttributes, maxLevel, defaultPatchAttributes);
+}
+
+
+template<typename H5Writer>
+void InfoDiagnosticWriter<H5Writer>::writeAbsorbedIonsFile_(DiagnosticProperties& diagnostic,
+                                                            Attributes& fileAttributes)
+{
+    auto& file = Super::h5FileForQuantity(diagnostic);
+    writeAbsorbedIons_(file);
+    Super::writeFileAttributes_(diagnostic, file, fileAttributes);
+}
+
+
+template<typename H5Writer>
+void InfoDiagnosticWriter<H5Writer>::writeAbsorbedIons_(HighFiveFile& file)
+{
+    for (auto const& pop : h5Writer_.modelView().getIons())
+    {
+        auto const& absorbed = pop.absorbed();
+        std::vector<double> momentum;
+        for (double const component : absorbed.momentum)
+            momentum.push_back(mpi::sum(component));
+
+        Attributes totals;
+        totals["particles"]      = mpi::sum(static_cast<double>(absorbed.particles));
+        totals["mass"]           = mpi::sum(absorbed.mass);
+        totals["momentum"]       = momentum;
+        totals["kinetic_energy"] = mpi::sum(absorbed.kineticEnergy);
+        h5Writer_.writeGlobalAttributeDict(file, totals, h5Writer_.timePath() + "/" + pop.name());
+    }
 }
 
 

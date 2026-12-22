@@ -663,13 +663,37 @@ class InfoDiagnostics(Diagnostics):
 
         * "particle_count" - number of particles per patch/level, useful to
           monitor AMR/load-balancing behavior over the run.
+        * "absorbed_ions" - what the :class:`~pyphare.pharein.Planet` has
+          absorbed since the start of the run, for each population and over
+          the whole domain: number of macro-particles, mass, momentum and
+          kinetic energy. Read it with ``Run.GetAbsorbedIons``. Needs the
+          "phareh5" format.
 
     Unlike other diagnostics, **write_timestamps** defaults to every
     simulation time step if not given explicitly.
     """
 
-    info_quantities = ("particle_count",)
+    info_quantities = ("particle_count", "absorbed_ions")
     type = "info"
+
+    @staticmethod
+    def _check_absorbed_ions_can_be_written(sim):
+        if sim.planet is None:
+            raise RuntimeError(
+                "Error: the 'absorbed_ions' diagnostics needs a Planet, declared before it"
+            )
+        file_format = (sim.diag_options or {}).get("format", "phareh5")
+        if file_format != "phareh5":
+            raise RuntimeError(
+                "Error: the 'absorbed_ions' diagnostics is written in the 'phareh5' format "
+                f"only, not in '{file_format}'"
+            )
+        options = (sim.diag_options or {}).get("options", {})
+        if options.get("fine_dump_lvl_max"):
+            raise RuntimeError(
+                "Error: the 'absorbed_ions' diagnostics cannot be used with 'fine_dump_lvl_max': "
+                "it is a total over the levels, which are not at the same time in a fine dump"
+            )
 
     @classmethod
     def default_kwargs(cls, **kwargs):
@@ -690,6 +714,8 @@ class InfoDiagnostics(Diagnostics):
                 InfoDiagnostics.info_quantities
             )
             raise ValueError(error_msg.format(kwargs["quantity"]))
+        if kwargs["quantity"] == "absorbed_ions":
+            self._check_absorbed_ions_can_be_written(global_vars.sim)
 
         self.quantity = f"/{kwargs['quantity']}"
 

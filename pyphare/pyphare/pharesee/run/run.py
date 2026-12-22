@@ -71,6 +71,16 @@ def _stem_whose_curl_is_J(run_path):
     return "EM_B1" if B_is_total or only_B1_written else "EM_B"
 
 
+class AbsorbedIons(NamedTuple):
+    """What the planet has absorbed of a population from the start of the run to each time."""
+
+    times: np.ndarray
+    particles: np.ndarray  # macro-particles
+    mass: np.ndarray
+    momentum: np.ndarray  # (times, 3)
+    kinetic_energy: np.ndarray
+
+
 class LegacyRun:
     """Master's reader of phareh5 runs, unchanged (``Run`` routes to it on the legacy path)."""
 
@@ -1328,6 +1338,30 @@ class Run(LegacyRun):
         """Particle count per patch: master's reader (h5; ValueError on vtkhdf)."""
         return self._unavailable("GetParticleCount", "particle_count", "particle counts",
                                  (time,), kwargs)
+
+    def GetAbsorbedIons(self, pop_name):
+        """What the planet has absorbed of a population since the start of the run, an
+        :class:`AbsorbedIons`: one value per time written by
+        ``InfoDiagnostics(quantity="absorbed_ions")``. The time derivative is the flux."""
+        import h5py
+
+        with h5py.File(os.path.join(self.path, "absorbed_ions.h5"), "r") as h5_file:
+            totals = {
+                float(time): dict(populations[pop_name].attrs)
+                for time, populations in h5_file["t"].items()
+            }
+        times = sorted(totals)
+
+        def time_series(name):
+            return np.array([totals[time][name] for time in times])
+
+        return AbsorbedIons(
+            times=np.array(times),
+            particles=time_series("particles").astype(int),
+            mass=time_series("mass"),
+            momentum=time_series("momentum"),
+            kinetic_energy=time_series("kinetic_energy"),
+        )
 
     # ------------------------------------------------------------------ metadata
     def _pop_attribute(self, pop_name, attribute):
