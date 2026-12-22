@@ -107,6 +107,12 @@ protected:
                     "");
         }
 
+        writeFileAttributes_(diagnostic, file, fileAttributes);
+    }
+
+    void writeFileAttributes_(DiagnosticProperties& diagnostic, HighFiveFile& file,
+                              Attributes& fileAttributes)
+    {
         if (diagnostic.nAttributes > 0)
             h5Writer_.writeAttributeDict(file, diagnostic.fileAttributes, "/py_attrs");
 

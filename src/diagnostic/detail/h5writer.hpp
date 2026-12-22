@@ -132,7 +132,7 @@ public:
 
     static std::string getFullPatchPath(std::string timestamp, int iLevel, std::string globalCoords)
     {
-        return "/t/" + timestamp + "/pl" + std::to_string(iLevel) + "/p" + globalCoords;
+        return timePath_(timestamp) + "/pl" + std::to_string(iLevel) + "/p" + globalCoords;
     }
 
     template<typename Type, typename Size>
@@ -201,6 +201,8 @@ public:
 
 
 private:
+    static std::string timePath_(std::string const& timestamp) { return "/t/" + timestamp; }
+
     double timestamp_ = 0;
     std::string filePath_;
     std::string patchPath_; // is passed around as "virtual write()" has no parameters
@@ -237,6 +239,11 @@ private:
     friend class H5TypeWriter<This>;
 
     // used by friends start
+    std::string timePath() const
+    {
+        return timePath_(core::to_string_with_precision(timestamp_, timestamp_precision));
+    }
+
     std::string getPatchPathAddTimestamp(int iLevel, std::string globalCoords)
     {
         return getFullPatchPath(core::to_string_with_precision(timestamp_, timestamp_precision),
