@@ -35,8 +35,8 @@ add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})
 
 
 # the inflow and outflow faces with the real updater: 4 faces x orders 1, 2, 3; patch layout;
-# clean ghosts
-foreach(name inflow-faces inflow-layout outflow-faces outflow-layout)
+# clean ghosts. planet: the ions it absorbs
+foreach(name inflow-faces inflow-layout outflow-faces outflow-layout planet)
   string(REPLACE "-" "_" file ${name})
   set(target test-updater-${name})
   add_executable(${target} test_updater_${file}.cpp)
