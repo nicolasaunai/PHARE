@@ -1,7 +1,7 @@
 # Mercury in hybrid PIC: Python side
 
 Everything the Mercury runs need that is not C++: the 2D deck, units, fields of the initial state and
-of the faces, known answers for the tests, measurements. `smoke` runs to its end; `scan` has not yet.
+of the faces, known answers for the tests, measurements. No `scan` has reached its end yet.
 
 | file | content |
 |---|---|
@@ -36,7 +36,7 @@ Frame: the wind blows along +x; north is y in 2D, z in 3D.
 | case | for | levels | core-hours, ranks that wait included |
 |---|---|---|---|
 | `smoke` | every ingredient once; measures nothing | dx 2 / 1 | 0.2 to 0.5 |
-| `scan` | standoff, shock; variants below | dx 1 / 0.5 | 145 to 180 |
+| `scan` | standoff, shock; variants below | dx 1 / 0.5 | 66 to 80 |
 | `showcase` | movie | dx 1 / 0.5 / 0.25 | 350 to 430 |
 
 The cost is measured on 16 ranks: the pushes, and 26 us per cell and step of its level for all the rest.
@@ -53,41 +53,64 @@ room for the front of the start. `--no-core` also changes the dipole strength, t
 `--restart` goes on from the last checkpoint and writes in `<run>/from_<time>`. Without it, a directory
 that already holds a run is refused: its checkpoints would be mixed with the new ones.
 
-- **Mantle resistivity: 0.5 to 1.9**, not 2. The hyper-resistivity is twice the smallest one that holds
-  the noise at the edge of level 1; with it, 2 is just over the diffusion budget of 1. On `showcase`
-  1.9 is refused too (level 2).
-- **Time step: `--time-step-factor 0.5 --hyper-resistivity-factor 1 --max-core-hours 400`**, which keeps
-  the hyper-resistivity of `scan`. The limiter constant C is halved with the time step.
+- **Mantle resistivity: 0.5 to 1.5**, not 2: with the hyper-resistivity of an empty cell at the surface, 2 is
+  over the diffusion budget of 1.
+- **Dipole strength 2.8: add `--hyper-resistivity-factor 0.5`**, for the same reason: the field at the surface is 27.
+- **Time step: `--time-step-factor 0.5 --max-core-hours 200`.** The limiter constant C is halved with the time
+  step, the hyper-resistivity is not changed: the run says what the limiter does.
 - **To quote the bow shock: `--run-length 48`.** At 36 R0/V its nose is 1 to 3 % short of its place, and
   a mean over the last quarter a little more (up to 5 %, 3 d_i). `mercury_2d_look.py` prints both
   the last quarter and its end. The magnetopause does not need it.
 
 - **`--no-steady-shock`** accepts a run too short, too small or too coarse to measure the bow shock.
 
+### The hyper-resistivity
+
+PHARE's 'spatial' mode: `nu (|B| / (n + 0.1) + 1) / 4^level`, nu = 0.01 dx^2 with the dx of level 0. Two bounds:
+
+- **Noise at the edge of a refined level** (milestone M3) is held by `0.0006 (|B| / n_H) dx^2`, n_H the density under the
+  Hall current, dx that of the level. Both sides are divided by 4 on each finer level, so one nu does for all. The two densities
+  differ, n + 0.1 against n_H: the worst point is n = 0.05, the floor, and not the void. `nu >= 0.0018 dx^2` is
+  enough at every B and n (`smallest_hyper_resistivity`), whatever the time step; the deck has 5.6 times that. M3 measured its
+  bound with the same nu on both levels, so with 4 times more than it asks for on the finer one. If the finer level is
+  the one that needs it, 1.4 times is left.
+- **Stability**: an empty cell at the surface, where |B| = 9.6 at the start, gives a dissipation number of 0.25, 0.73 with the mantle's 0.48.
+  The budget of 1 is reached at |B| = 20.
+
+The 'constant' mode, the same nu everywhere, needs 0.0375 dx^2 for the void: at dx = 0.5 that is much for a shock.
+
 ### The mesh at the bow shock
 
-Two halves of a periodic box collide, B along z, hyper-resistivity 0.075: a planar perpendicular shock, no planet.
-Speed of the front in the frame of the shocked plasma, against the jump conditions:
+Two halves of a periodic box collide, B along z: a planar perpendicular shock, no planet. Speed of the front in the frame of the
+shocked plasma and density behind it, M_A = 5.7. The jump conditions without any loss give 2.11 and 2.70.
 
-| dx | M_A | speed | expected | error |
+| code | hyper-resistivity | dx | speed | density |
 |---|---|---|---|---|
-| 1 | 5.7 | 2.98, accelerating | 2.11 | +41 % |
-| 1 | 4.45 | 2.31 | 1.75 | +32 % |
-| 1 | 3.5 | 1.82 | 1.52 | +20 % |
-| 1 | 2.9 | 1.49 | 1.39 | +7 % |
-| 0.5 | 5.7 | 2.04 | 2.11 | -3 % |
+| 520879e79, energy-conserving Ohm's law (#1644) and gather of B (#1646) | spatial, nu = 0.01 | 1 | 1.97 | 2.82 |
+| same | spatial, nu = 0.0025 | 0.5 | 2.00 | 2.74 |
+| same | spatial, nu = 0.02 | 1 | 1.89 | 2.86 |
+| same | constant, 0.075 | 1 | 1.91 | 2.97 |
+| 367aeb31c, before them | constant, 0.075 | 1 | 2.98, accelerating | 2.27, falling |
+| same | constant, 0.075 | 0.5 | 2.04 | 2.70 |
 
-The time step, the noise, the Hall limiter and a drift along the front change nothing. At dx = 1 the scheme creates energy
-(22 % of the box's in 18 / Omega_ci) and the front leaves its shocked plasma behind. At dx = 0.5 it still creates 6 %, and the
-hyper-resistivity takes more: with a quarter of it the front is 9 % too fast. **0.5 is good enough, not converged:** over the first
-10 / Omega_ci the front goes at 2.11 at dx = 0.5 and 1.75 at 0.25, where the scheme creates next to nothing and the
-hyper-resistivity takes 10 %. The -3 % is two errors that offset each other.
+With the older code the scheme made energy at the front (22 % of the box's in 18 / Omega_ci at dx = 1), and in the first `scan` the bow shock
+ran away. Now dx = 1 and 0.5 agree to 2 %, both 5 to 7 % slow. The density is a mean over a few cells at one time: two runs with
+the same front differ by 0.2 or more. So the whole shock is on level 0, and level 1 of `scan` holds the planet and the magnetopause only: no shock
+crosses a level edge. Not tried: a curved or oblique shock against the mesh, which the flanks are.
 
-Level 1 of `scan` therefore holds the nose, up to 3.15 R0 ahead and 3 R0 (4.35 R_M) on each side. **The flanks beyond
-are on level 0.** For a parabola through the expected nose and the expected height at the outflow face, the shock leaves level 1 where
-its normal is 24 degrees from the wind: a normal Mach number of about 4.6, where dx = 1 gives a front 30 % too fast.
-It falls to 3.5 only 7 R0 from the axis. So the flanks are not measurements, and they may run away as they did in the first
-`scan` (level 1 around the magnetopause only: the southern flank reached the side face at t = 65).
+### The outflow face
+
+An open face copies the field beyond itself. In a model of the face alone (frozen uniform plasma, Hall term, no flow, a
+conductor 40 cells away) oblique whistlers come back amplified: at 0.4 to 0.6 Omega_ci for the B and n of the wake near the face
+(B = 1 to 2, n = 0.01). Never measured in PHARE. A damping layer on the last 20 d_i, with a resistivity that rises to 15, takes this growth to 0;
+to 0.1 with 5. Same resistivity as the mantle, so the same dissipation number. The layer starts 37 d_i behind level 1. pharein
+warns about it (eta dt / dx^2 = 0.06 for a limit of 0.003 measured on an older code); with the present ion
+push it was stable up to 0.24 (milestone M0). **Leave the last 20 d_i of the wake out of any measurement.**
+
+### What the Hall limiter costs
+
+Where n < n_H the ions get n / n_H of J x B while the field gives all of it. The plasma then has the inertia of n_H
+and ions + field are not conserved: they lose (1 - n / n_H) V.(J x B). It is measured, not avoided. The run at half the time step, where C is half, says how much it matters.
 
 **What to look at first.** In `smoke`: no NaN, the output files are all there, div B1 at round-off
 (single precision files: 1e-7), B1 frozen in the core, |B| on the side faces. In `scan`:
@@ -95,10 +118,9 @@ It falls to 3.5 only 7 R0 from the axis. So the flanks are not measurements, and
 
 ### To check at the first run
 
-Nothing below could be checked without running PHARE. In this order, `smoke` first:
+Nothing below can be checked without running PHARE. In this order, `smoke` first:
 
-1. The modules for 2D, order 1, 4 refined particles are built, and `Simulator` takes the deck: the
-   dictionary pharein writes for C++ has not been made yet.
+1. The modules for 2D, order 1, 4 refined particles are built, and `Simulator` takes the deck.
 2. No NaN, and the first 1/Omega_ci: `smoke` dumps it every 0.05. The start leaves up to |B| = 18 in the
    mantle and a strong J x B just outside the surface; ions there may reach 10 to 20 V_A for 0.2/Omega_ci.
 3. div B1 at the round-off of the files, on both levels and at the edge of level 1.
@@ -110,7 +132,7 @@ Nothing below could be checked without running PHARE. In this order, `smoke` fir
 Then `scan`:
 
 7. Noise at the edge of level 1 in the wake, where the plasma empties and the limiter acts.
-8. The outflow face: does the tail drain through it?
+8. The outflow face and its damping layer: does the tail drain through it?
 9. The two boundaries against the expected ones; a shock that comes back from the side faces.
 10. The part of J x B lost to the limiter. It should be 1 or 2 % at the subsolar magnetopause, and
     everything is limited where the magnetosphere falls below n = 0.1.
@@ -217,7 +239,7 @@ Each comes with its drift between the two halves of the window. Quote one with t
    would avoid it, but it does not vanish on the plane.
 3. The 2D bracket C = 1.80 to 2.15 and the cavity field 0.557 come from S3 and C1.
 4. The literature numbers carry S3's tags; the papers were not opened again.
-5. No PHARE run has used any of this yet. The dipole's sign and factor are checked against a copy
+5. The dipole's sign and factor are checked against a copy
    of the C++ formula, not against the C++ itself: that is T2.3.
 
 ## What a deck calls
@@ -242,6 +264,7 @@ Each comes with its drift between the two halves of the window. Quote one with t
     whistler_number(B, n, dt, dx)
     diffusion_number(resistivity, hyper_resistivity, dt, mesh_size)
     spatial_hyper_resistivity_factor(B, n)
+    smallest_hyper_resistivity(dx, density_floor)
     largest_resistivity(dt, mesh_size, hyper_resistivity=0.0)
 
 After the run:

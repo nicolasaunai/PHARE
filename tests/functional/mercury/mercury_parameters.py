@@ -39,9 +39,21 @@ CAVITY_FIELD = 0.557
 TIME_STEP_OVER_MESH_SQUARED = 4e-3
 DENSITY_FLOOR = 0.05  # PHARE's default, given here because the budgets read it
 
-# Decision of the plan, scanned by a factor 1/2 and 1.9 (2 breaks the budget). It fills half of the
+# Decision of the plan, scanned by a factor 1/2 and 1.5 (2 breaks the budget). It fills half of the
 # diffusion budget, and the field crosses the mantle in 0.2 / Omega_ci. It should grow like the planet's radius
 MANTLE_RESISTIVITY = 15.0
+
+# nu / dx^2 on level 0, in PHARE's 'spatial' mode: nu (|B| / (n + 0.1) + 1) / 4^level is applied. 5.6
+# times what holds the noise at the edge of a refined level (smallest_hyper_resistivity), little enough
+# for the planar shock: 1.97 at dx = 1 and 2.00 at 0.5, 2.11 without any loss (table in the README)
+HYPER_RESISTIVITY_OVER_MESH_SQUARED = 0.01
+
+# Damping layer of the outflow face, eta (1 - d / thickness)^2 at the distance d. An open face sends
+# oblique whistlers back amplified. In a model of the face without flow, at the B and n of the wake there
+# (B = 1 to 2, n = 0.01), they grow at 0.4 to 0.6 Omega_ci without layer, 0.1 with a third of this
+# resistivity, not at all with it. The ions do not feel eta J. The wake in the layer is not physical
+OUTFLOW_LAYER_THICKNESS = 20.0
+OUTFLOW_LAYER_RESISTIVITY = 15.0
 
 # Behind the plane of the start. Above C |B| at the surface (0.15 with the strength of the scan
 # deck): the limiter does nothing at t = 0. Small: little mass to push out of the box
@@ -62,10 +74,8 @@ MAGNETOPAUSE_REGION = 1.5
 # the shock that faces the wind
 BOW_SHOCK_REGION, BOW_SHOCK_REGION_HALF_WIDTH = 3.15, 3.0
 
-# On a coarser mesh the scheme creates energy at a perpendicular shock, which then runs away from the planet: at
-# M_A = 5.7 the front is 41 % too fast at dx = 1 and 3 % too slow at 0.5, by two errors that
-# offset each other (table in the README)
-LARGEST_MESH_AT_SHOCK = 0.5
+# The planar shock of the deck's Mach number was only tried up to this one (table in the README)
+LARGEST_MESH_AT_SHOCK = 1.0
 
 
 @dataclass(frozen=True)
@@ -95,9 +105,7 @@ class Mercury2D:
     has_core: bool = True
     dipole_strength_factor: float = 1.0
     mantle_resistivity_factor: float = 1.0
-    # over the smallest one. The noise it holds lives at the edge of level 1, in the empty wake, where
-    # nothing else damps it: a value that just cured it elsewhere leaves no margin
-    hyper_resistivity_factor: float = 2.0
+    hyper_resistivity_factor: float = 1.0
     time_step_factor: float = 1.0
     half_width_factor: float = 1.0
     side_faces: str = "wind"  # or "open"
@@ -194,11 +202,17 @@ class Mercury2D:
 
     @property
     def hyper_resistivity(self):
-        """The same on all levels (PHARE's 'constant' mode): on level l the bound is 4^l times
-        lower, so the levels around the planet, where the limiter acts, have 4 and 16 times more margin."""
-        return self.hyper_resistivity_factor * references.smallest_hyper_resistivity(
-            self.time_step, self.mesh_size
+        """The nu given to PHARE, for its 'spatial' mode."""
+        return (
+            self.hyper_resistivity_factor
+            * HYPER_RESISTIVITY_OVER_MESH_SQUARED
+            * self.mesh_size**2
         )
+
+    @property
+    def outflow_layer_cells(self):
+        """Of level 0."""
+        return self._whole_cells(OUTFLOW_LAYER_THICKNESS)
 
     @property
     def steps_per_dump(self):
@@ -346,8 +360,8 @@ class Mercury2D:
         )
 
 
-# Level 1 holds the shock (LARGEST_MESH_AT_SHOCK) and the magnetopause. A checkpoint every hour or so on 16 ranks
-SCAN = Mercury2D("scan", refined_regions=("bow shock",), nbr_restart_files=8, max_core_hours=200.0)
+# The whole shock is on level 0: it crosses no level edge. A checkpoint every 40 minutes or so on 12 ranks
+SCAN = Mercury2D("scan", nbr_restart_files=8, max_core_hours=100.0)
 
 SHOWCASE = Mercury2D(
     "showcase",

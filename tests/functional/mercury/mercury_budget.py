@@ -18,6 +18,8 @@ from mercury_parameters import (
     DENSITY_AT_REST,
     DENSITY_FLOOR,
     LARGEST_MESH_AT_SHOCK,
+    OUTFLOW_LAYER_RESISTIVITY,
+    OUTFLOW_LAYER_THICKNESS,
     PLANET_RADIUS,
     WIND,
 )
@@ -69,21 +71,37 @@ class Budget:
             n = max(n, DENSITY_FLOOR, p.limiter_constant * B)
         return references.whistler_number(B, n, p.time_step, p.mesh_size)
 
-    def dissipation_number(self, level):
-        """Mantle resistivity and hyper-resistivity together. An upper bound: the solver turns the
-        hyper-resistivity off in the body, they only meet at its surface."""
+    @property
+    def largest_resistivity(self):
+        """Mantle or damping layer."""
+        return max(self.parameters.mantle_resistivity, OUTFLOW_LAYER_RESISTIVITY)
+
+    def dissipation_number(self, B, level=0):
+        """The largest resistivity and the hyper-resistivity of an empty cell with the field B, together.
+        An upper bound: the solver turns the hyper-resistivity off in the body, the two only meet at its
+        surface and in the damping layer. The same on every level."""
         p = self.parameters
         mesh = p.mesh_size_of(level)
+        in_an_empty_cell = references.spatial_hyper_resistivity_factor(B, n=0.0) / 4**level
         return references.diffusion_number(
-            p.mantle_resistivity, p.hyper_resistivity, p.time_step_of(level), (mesh, mesh)
+            self.largest_resistivity,
+            p.hyper_resistivity * in_an_empty_cell,
+            p.time_step_of(level),
+            (mesh, mesh),
         )
 
-    def hyper_resistivity_margin(self, level):
+    @property
+    def largest_field_in_budget(self):
+        """The |B| of an empty cell where dissipation_number, linear in B, fills the budget."""
+        without_field = self.dissipation_number(0.0)
+        per_unit_field = self.dissipation_number(1.0) - without_field
+        return (references.STABILITY_BUDGET - without_field) / per_unit_field
+
+    @property
+    def hyper_resistivity_margin(self):
         """Over the smallest value that holds the noise at the edge of a refined level."""
         p = self.parameters
-        smallest = references.smallest_hyper_resistivity(
-            p.time_step_of(level), p.mesh_size_of(level)
-        )
+        smallest = references.smallest_hyper_resistivity(p.mesh_size, DENSITY_FLOOR)
         return p.hyper_resistivity / smallest
 
     @cached_property
@@ -154,6 +172,13 @@ class Budget:
         return p.mesh_size_of(max(holds_the_nose, default=0))
 
     @property
+    def gap_before_outflow_layer(self):
+        """From the edge of level 1 to the damping layer."""
+        p = self.parameters
+        reach = p.refined_region(1).downstream if p.nbr_levels > 1 else PLANET_RADIUS
+        return p.domain.downstream - OUTFLOW_LAYER_THICKNESS - reach
+
+    @property
     def shock_height_at_outflow(self):
         """For a box that ends at BowShock2D.DOWNSTREAM."""
         return max(references.BowShock2D.HEIGHT_DOWNSTREAM) * self.parameters.standoff
@@ -211,6 +236,8 @@ class Budget:
     def broken(self):
         """One sentence per broken budget."""
         broken = [*self._broken_stability()]
+        if self.gap_before_outflow_layer <= 0.0:
+            broken.append("the damping layer of the outflow face reaches level 1 or the planet")
         if self.parameters.measures_bow_shock:
             broken += self._broken_geometry()
         lowest_cost, _ = self.core_hours
@@ -222,17 +249,11 @@ class Budget:
         return broken
 
     def _broken_stability(self):
-        for level in self._levels:
-            dissipation = self.dissipation_number(level)
-            if dissipation > references.STABILITY_BUDGET:
-                yield (
-                    f"level {level}: dissipation number {dissipation:.3f}, above "
-                    f"{references.STABILITY_BUDGET:g}"
-                )
-            margin = self.hyper_resistivity_margin(level)
-            # the deck takes the bound itself on level 0: round-off must not refuse it
-            if margin < 1.0 and not np.isclose(margin, 1.0):
-                yield f"level {level}: hyper-resistivity {margin:.2f} times the smallest one"
+        dissipation = self.dissipation_number(self.largest_surface_field)
+        if dissipation > references.STABILITY_BUDGET:
+            yield f"dissipation number {dissipation:.3f}, above {references.STABILITY_BUDGET:g}"
+        if self.hyper_resistivity_margin < 1.0:
+            yield f"hyper-resistivity {self.hyper_resistivity_margin:.2f} times the smallest one"
         if self.cells_per_step_of_a_fast_ion > 1.0:
             yield f"a fast ion crosses {self.cells_per_step_of_a_fast_ion:.2f} cells in a step"
 
@@ -242,7 +263,7 @@ class Budget:
             yield f"the bow shock ({self.farthest_nose:.0f}) reaches the inflow face"
         if self.mesh_at_the_nose > LARGEST_MESH_AT_SHOCK:
             yield (
-                f"the bow shock is on a mesh of {self.mesh_at_the_nose:g}, it runs away above "
+                f"the bow shock is on a mesh of {self.mesh_at_the_nose:g}, it was only tried up to "
                 f"{LARGEST_MESH_AT_SHOCK:g}"
             )
         if self.shock_height_at_outflow >= p.domain.half_width:
@@ -294,9 +315,14 @@ class Budget:
             ("limiter on within, from the dipole", radii),
             ("mantle resistivity", f"{p.mantle_resistivity:g}, "
                                    f"{self.mantle_cells:g} cells in the mantle"),
-            ("hyper-resistivity", f"{p.hyper_resistivity:g}"),
-            ("  over its bound, per level", per_level(self.hyper_resistivity_margin, ".1f")),
-            ("dissipation number per level", per_level(self.dissipation_number, ".3f")),
+            ("hyper-resistivity, 'spatial' mode", f"{p.hyper_resistivity:g}, "
+                                                  f"{self.hyper_resistivity_margin:.1f} times its bound"),
+            ("dissipation number, all levels", f"{self.dissipation_number(surface[0]):.3f} in an empty "
+                                               f"cell at the surface, |B| = {surface[0]:.1f}; 1 at "
+                                               f"|B| = {self.largest_field_in_budget:.0f}"),
+            ("damping layer at the outflow face", f"{OUTFLOW_LAYER_THICKNESS:g} d_i, resistivity up to "
+                                                  f"{OUTFLOW_LAYER_RESISTIVITY:g}, "
+                                                  f"{self.gap_before_outflow_layer:.0f} d_i behind level 1"),
             ("mantle diffusion time", f"{self.mantle_diffusion_time:.3f}"),
             ("bow shock expected at", f"{min(references.BowShock2D.NOSE) * p.standoff:.0f} to "
                                       f"{self.farthest_nose:.0f} d_i"),

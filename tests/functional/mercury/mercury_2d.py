@@ -7,8 +7,8 @@ mantle over a conducting core, a super-fast wind.
             +----------------------------------------+
      wind   |            .  bow shock                |
      n = 1  |  -->     .     +----------+            |
-     V = 5  |  -->    .      | L1  ( )  |            | outflow
-     B = z  |  -->     .     +----------+            |
+     V = 5  |  -->    .      | L1  ( )  |        :   | outflow, behind
+     B = z  |  -->     .     +----------+        :   | a damping layer
             |            .                           |
             +----------------------------------------+
                      prescribed wind (By = 0)
@@ -34,7 +34,14 @@ import json
 from pathlib import Path
 
 from mercury_budget import Budget
-from mercury_parameters import CASES, DENSITY_FLOOR, WIND, Mercury2D, variant
+from mercury_parameters import (
+    CASES,
+    DENSITY_FLOOR,
+    OUTFLOW_LAYER_RESISTIVITY,
+    WIND,
+    Mercury2D,
+    variant,
+)
 
 import pyphare.pharein as ph
 from pyphare.pharein.restarts import find_latest_time_from_restarts
@@ -64,7 +71,7 @@ def declare_simulation(parameters, outputs, checkpoints, restart_time=None):
         largest_patch_size=LARGEST_PATCH,
         interp_order=1,
         hyper_resistivity=parameters.hyper_resistivity,
-        hyper_mode="constant",
+        hyper_mode="spatial",
         domain_boundaries=domain_boundaries(parameters),
         diag_options={
             "format": "phareh5",
@@ -91,9 +98,13 @@ def domain_boundaries(parameters):
     def side(location):
         return wind(location) if parameters.side_faces == "wind" else {"type": "open"}
 
+    outflow_layer = {
+        "thickness": parameters.outflow_layer_cells,
+        "eta_max": OUTFLOW_LAYER_RESISTIVITY,
+    }
     return {
         "xlower": wind("xlower"),
-        "xupper": {"type": "open"},
+        "xupper": {"type": "open", "damping_layer": outflow_layer},
         "ylower": side("ylower"),
         "yupper": side("yupper"),
     }
