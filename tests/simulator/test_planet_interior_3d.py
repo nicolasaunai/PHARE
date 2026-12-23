@@ -46,7 +46,9 @@ class SphereDiffusionTest(interior.PlanetInteriorTest):
             self, radius, core_fraction, interior.SphereMode(), exterior_ratio=10.0
         )
         print(f"SPHERE core {core_fraction}: error on the rate {error:.4f}")
-        self.assertLess(abs(error), interior.largest_decay_rate_error(radius, core_fraction))
+        self.assertLess(
+            abs(error), interior.largest_decay_rate_error(radius, core_fraction)
+        )
 
     @data((1.9, False), (2.1, True))
     def test_the_resistivity_is_limited_as_everywhere(self, case):
@@ -67,7 +69,8 @@ class SphereDiffusionTest(interior.PlanetInteriorTest):
         simulator = Simulator(sim).initialize()
         self.advance(simulator, 100)
         nbr_large = sum(
-            np.sum(np.abs(B) > 1e-3) for _, _, B in self.domain_values(simulator, "EM_B", "z")
+            np.sum(np.abs(B) > 1e-3)
+            for _, _, B in self.domain_values(simulator, "EM_B", "z")
         )
         (nbr_large,) = self.sum_over_ranks(sim, nbr_large)
         simulator.reset()
@@ -112,7 +115,10 @@ class ConductingSphereTest(interior.PlanetInteriorTest):
         sim = self.declare_deck(
             "core_3d",
             dict(
-                center=(center,) * 3, radius=7.0, core_radius=core_radius, mantle_resistivity=0.3
+                center=(center,) * 3,
+                radius=7.0,
+                core_radius=core_radius,
+                mantle_resistivity=0.3,
             ),
             populations=self.vacuum,
             cells=(box,) * 3,
@@ -129,11 +135,15 @@ class ConductingSphereTest(interior.PlanetInteriorTest):
         for _, (x, y, z), Bz in self.domain_values(simulator, "EM_B", "z"):
             r = interior.distance_to((center,) * 3, (x, y, z))
             np.testing.assert_array_equal(Bz[r < core_radius - 1.0], 0.0)
-            on_equator = (z == center) & (r > 1.2 * core_radius) & (r < 2.2 * core_radius)
+            on_equator = (
+                (z == center) & (r > 1.2 * core_radius) & (r < 2.2 * core_radius)
+            )
             r = r[on_equator]
             expected = equatorial_field_of_sphere(r, radius_of_staircase, box)
             errors = Bz[on_equator] / mean_field - expected
-            from_the_surface = 0.75 / radius_of_staircase * 0.5 * (radius_of_staircase / r) ** 3
+            from_the_surface = (
+                0.75 / radius_of_staircase * 0.5 * (radius_of_staircase / r) ** 3
+            )
             of_a_cylinder = 1 + (radius_of_staircase / r) ** 2 - expected
             squares = (errors**2, from_the_surface**2, of_a_cylinder**2)
             sums += [r.size, *(np.sum(s) for s in squares)]
@@ -141,7 +151,9 @@ class ConductingSphereTest(interior.PlanetInteriorTest):
         simulator.reset()
         self.assertGreater(nbr_faces, 100)
         rms_error, bound, of_a_cylinder = np.sqrt(np.array(squares) / nbr_faces)
-        print(f"SPHERE equator: error {rms_error:.4f}, bound {bound:.4f}, cylinder {of_a_cylinder:.3f}")
+        print(
+            f"SPHERE equator: error {rms_error:.4f}, bound {bound:.4f}, cylinder {of_a_cylinder:.3f}"
+        )
         self.assertLess(rms_error, bound)
         self.assertGreater(of_a_cylinder, 3 * bound)
 

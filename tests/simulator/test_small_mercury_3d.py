@@ -46,7 +46,9 @@ class SmallMercuryTest(interior.PlanetInAPlasmaBase):
             r = [c - c0 for c, c0 in zip(at, self.planet["center"])]
             distance = interior.distance_to(self.planet["center"], at)
             mantle = self.planet["radius"] - self.planet["core_radius"]
-            progress = np.clip((distance - self.planet["core_radius"] - 1) / mantle, 0.0, 1.0)
+            progress = np.clip(
+                (distance - self.planet["core_radius"] - 1) / mantle, 0.0, 1.0
+            )
             weight = 0.5 * progress**2 * (3 - 2 * progress)
             return tuple(
                 weight * (self.IMF[i - 2] * r[i - 1] - self.IMF[i - 1] * r[i - 2])
@@ -60,7 +62,9 @@ class SmallMercuryTest(interior.PlanetInAPlasmaBase):
         normal = "xyz".index(face[0])
 
         def tangential(component):
-            return lambda x, y, z: self.IMF[component] - self.dipole_field(x, y, z)[component]
+            return lambda x, y, z: (
+                self.IMF[component] - self.dipole_field(x, y, z)[component]
+            )
 
         return {
             "type": "super-magnetofast-hybrid-inflow",
@@ -89,7 +93,10 @@ class SmallMercuryTest(interior.PlanetInAPlasmaBase):
             largest_patch_size=12,
             domain_boundaries={
                 **{face: self.wind_through(face) for face in faces},
-                "xupper": {"type": "open", "damping_layer": {"thickness": 5, "eta_max": 5.0}},
+                "xupper": {
+                    "type": "open",
+                    "damping_layer": {"thickness": 5, "eta_max": 5.0},
+                },
             },
             restart_options={
                 "mode": "overwrite",
@@ -110,7 +117,9 @@ class SmallMercuryTest(interior.PlanetInAPlasmaBase):
         """Of B1, over the cells of each patch of each level, times the mesh size."""
         components = (self.domain_values(simulator, "EM_B", c) for c in "xyz")
         return max(
-            np.abs(sum(np.diff(B, axis=axis) for axis, (_, _, B) in enumerate(patch))).max()
+            np.abs(
+                sum(np.diff(B, axis=axis) for axis, (_, _, B) in enumerate(patch))
+            ).max()
             for patch in zip(*components, strict=True)
         )
 
