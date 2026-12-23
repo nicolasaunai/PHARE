@@ -14,13 +14,13 @@ from mercury_budget import RunBudget
 from mercury_run import DENSITY_AT_REST, WIND
 
 # Measured with order 1, 6 refined particles, a uniform wind on a planet, patches of 12 cells (m8/cost_3d.txt). Per push,
-# 1 and 8 ranks: 0.38 and 0.40. Per cell and step of its level, exchanges included, 8 ranks. No rank waited for ions there
+# 1 and 8 ranks: 0.38 and 0.40. Per cell and step of its level, exchanges and a dipole in B0 included, 8 ranks. No rank waited for ions there
 SECONDS_PER_PUSH_3D = 0.38e-6
-SECONDS_PER_CELL_STEP_3D = 10.7e-6
+SECONDS_PER_CELL_STEP_3D = 14.3e-6
 # The time of the busiest rank over the mean one. PHARE gives every rank as many cells, and the sheath has the ions. A
-# model of the patches of small3d on 192 ranks gives 1.85 (m8/ranks_and_patches_3d.py); in 2D the same model gave 1.3 to
+# model of the patches of small3d on 192 ranks gives 1.76 (m8/ranks_and_patches_3d.py); in 2D the same model gave 1.3 to
 # 2 times what was then measured. NOT MEASURED in 3D
-LARGEST_WAIT_3D = 1.85 / 1.3
+LARGEST_WAIT_3D = 1.76 / 1.3
 BYTES_PER_PARTICLE_3D = 180
 BYTES_PER_CELL_3D = 5000
 RANK_ALONE_GB = 0.25  # each rank, before any cell

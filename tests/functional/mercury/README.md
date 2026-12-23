@@ -224,19 +224,19 @@ planet's terminator on. The wide wings are cheap: they are on level 0.
     mpirun -n 8 python3 -u mercury_3d.py --case smoke3d
     python3 mercury_3d_look.py phare_outputs/mercury_3d/small3d        # reads the parts written by --restart too
 
-No PHARE run has been made with it yet. Aizawa et al. 2021 case (a), with a planet of 8 d_i: B_eq = 10 B_IMF at R_M, core 0.8 R_M, dipole
+`smoke3d` has run to its end; the two others have not been run. Aizawa et al. 2021 case (a), with a planet of 8 d_i: B_eq = 10 B_IMF at R_M, core 0.8 R_M, dipole
 0.2 R_M north, wind V = 5. Expected standoff R0 = 11.36 d_i = 1.42 R_M, with the dipole that the core induces.
 
 | case | field of the wind | levels | core-hours, without and with ranks that wait |
 |---|---|---|---|
-| `smoke3d` | north | dx 2 / 1; every ingredient once, measures nothing | 0.2 to 0.3 |
-| `small3d` | north | dx 1 / 0.5 | 734 to 1040; 191 to 272 without level 1 |
+| `smoke3d` | north | dx 2 / 1; every ingredient once, measures nothing | 0.45 seen on 8 ranks (3.4 min) |
+| `small3d` | north | dx 1 / 0.5 | 698 to 945; 184 to 249 without level 1 |
 | `small3d_south` | south | same | same |
 
 The cost of a push and of a cell are measured, on 8 ranks at most and in a uniform wind. **How long the ranks wait for the busiest one is not**: PHARE gives
-them equal numbers of cells, not of ions. The model of `m8/ranks_and_patches_3d.py` says 1.85 times for 192 ranks, and it said 1.3 to 2 times too much in 2D:
-the budget takes 1.4. At 1.85, 1360 core-hours. Memory: 37 GB, and 0.25 per rank. If a run is too long, from the least to the most harmful:
-`--run-length 23` (10 % less), `--particles-per-cell 30` (29 %), `--no-fine-level` (74 %, and 1.6 cells in the mantle instead of 3.2).
+them equal numbers of cells, not of ions. The model of `m8/ranks_and_patches_3d.py` says 1.76 times for 192 ranks, and it said 1.3 to 2 times too much in 2D:
+the budget takes 1.35. Two jobs of 3 hours on 192 cores are enough up to 1.55; at 1.76, 1230 core-hours, a third one. In `smoke3d`, whose level 1 is very small, 8 ranks wait 1.7. Memory: 32 GB, and 0.25 per rank. If a run is too long, from the least to the most harmful:
+`--run-length 23` (10 % less), `--particles-per-cell 30` (15 %, 40 in the cases), `--no-fine-level` (74 %, and 1.6 cells in the mantle instead of 3.2).
 
 **Both cases can be steady with a core**, unlike in 2D: lines go round a sphere, and those closed in the tail come back by the flanks.
 

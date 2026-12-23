@@ -25,7 +25,7 @@ def bow_shock_position(x, n, n_wind, expected_compression):
     threshold = 0.5 * n_wind * (1.0 + expected_compression)
     above = np.flatnonzero(n > threshold)
     if above.size == 0 or above[0] == 0:
-        raise ValueError(f"the density does not cross {threshold} along the subsolar line")
+        raise ValueError(f"the density does not cross {threshold:.2f} along the subsolar line")
     first = above[0]
     fraction = (threshold - n[first - 1]) / (n[first] - n[first - 1])
     return x[first - 1] + fraction * (x[first] - x[first - 1])

@@ -139,6 +139,7 @@ REFINED_REGIONS = {"noses": AROUND_THE_NOSES, "planet": AROUND_THE_PLANET}
 SMALL3D = Mercury3D(
     "small3d",
     largest_patch=12,
+    particles_per_cell=40,  # 50 fills the two jobs. 30 on level 1 once the wind has renewed them: 6 for 8 cells
     run_length=26.0,
     dump_period=2.0,
     nbr_restart_files=10,
