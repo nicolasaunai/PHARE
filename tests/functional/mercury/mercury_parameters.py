@@ -68,51 +68,61 @@ START_SIDES_IN_STANDOFFS, SIDE_FACE_MARGIN_CELLS = 2.0, 4
 # A refined level contains the planet and this many of its own cells around it
 PLANET_MARGIN_CELLS = 10
 
-# Box around the magnetopause: 1.5 R0 to the wind and to the sides, R0 being known to 10 %
+# Box around the magnetopause: 1.5 R0 to the wind and to the sides
 MAGNETOPAUSE_REGION = 1.5
-# Box up to the shock: the farthest nose of BowShock2D and 12 % more; on the sides 3 R0, the part of
-# the shock that faces the wind
-BOW_SHOCK_REGION, BOW_SHOCK_REGION_HALF_WIDTH = 3.15, 3.0
-
-# Levels that follow the magnetopause and the tail (Mercury2D.nbr_tagged_levels). The IMF is out of the plane, so the
-# in-plane field is the planet's: dx |grad B1_x| and dx |grad B1_y| are large in the currents that shape it, and nearly 0
-# in the wind and in the noise of the sheath, whose field is along z. Over |B1_i| + TAG_FIELD, the field just inside
-# the subsolar magnetopause: roughly the part of the jump at the magnetopause that one cell takes.
-# Threshold chosen on the dumps of a scan, t = 1 to 37: at 0.015 the tags take 1.4 times as many cells of level 1, with waves of
-# the sheath in them, at 0.04 they leave the current sheet of the tail
-TAG_FIELD = references.ram_pressure_field(WIND.V)
-TAG_THRESHOLD = 0.025
-# What these tags refine, in R0^2, planet included, from level 1: means of the same dumps
-TAGGED_AREAS = (15.0, 5.5)
 
 # The planar shock of the deck's Mach number was only tried up to this one (table in the README)
 LARGEST_MESH_AT_SHOCK = 1.0
 
 
 @dataclass(frozen=True)
+class Stair:
+    """A rectangle of a refined level. x along the wind, y north, d_i from the planet's centre."""
+
+    begins: float
+    ends: float
+    south: float
+    north: float
+
+
+# Two levels that go round the magnetopause and the tail in steps, from t = 0. They leave the bow shock on level 0. The
+# budget checks that none of their borders may hold a front (mercury_level_edges.py). In d_i, for the standoff of the
+# deck: they do not follow another dipole strength. Whole cells of the coarser level.
+# The upstream edge of level 1 has 1 d_i of freedom: 5 cells ahead of the magnetopause, at 21.2, and 5 cells before
+# the place where the nose of the shock is slow on its way out, 32.3. The steps ahead of the planet are centred on the
+# dipole, 3 d_i north of the planet's centre, as the magnetopause is. The sides of level 1 have room for the wider tail of
+# t = 45 to 80. Level 2 lets the magnetopause out through its side at x = 6, across it, and keeps the planet and the
+# current sheet of the tail behind
+STAIRCASES = {
+    1: (Stair(-27, -21, -14, 19), Stair(-21, -10, -21, 27), Stair(-10, 55, -40, 41)),
+    2: (
+        Stair(-24, -19, -12, 17),
+        Stair(-19, -8, -19, 24),
+        Stair(-8, 6, -28, 31),
+        Stair(6, 18, -18, 18),
+        Stair(18, 43, -8, 8),
+    ),
+}
+
+
+@dataclass(frozen=True)
 class Region:
-    """A rectangle, distances to the planet's centre."""
+    """A rectangle around the planet, distances to its centre."""
 
     upstream: float
     downstream: float
     half_width: float
-
-    def contains(self, other):
-        return (
-            self.upstream >= other.upstream
-            and self.downstream >= other.downstream
-            and self.half_width >= other.half_width
-        )
 
 
 @dataclass(frozen=True)
 class Mercury2D:
     name: str
     mesh_size: float = 1.0  # level 0
-    # what each refined level goes around, from level 1: "bow shock" or "magnetopause"
+    # what each refined level is, from level 1: "magnetopause", a box that follows the standoff, or "staircase"
     refined_regions: tuple = ("magnetopause",)
-    # or, without refined_regions, levels that follow the magnetopause and the tail current sheet
-    nbr_tagged_levels: int = 0
+    # cells of the longest side of a patch: smaller ones share a level between more ranks, larger ones have fewer
+    # ghost cells. On 16 ranks scan took 0.31 s per step with 40, 0.50 with 20 (first 140 steps)
+    largest_patch: int = 40
     particles_per_cell: int = 50
 
     has_core: bool = True
@@ -124,7 +134,8 @@ class Mercury2D:
     side_faces: str = "wind"  # or "open"
 
     # in R0: 25 % beyond the farthest nose of BowShock2D, its downstream reference, 18 % beyond the
-    # shock there. The shock then leaves through the outflow face and not through the sides
+    # shock there: ample, that estimate is too large. The shock then leaves through the outflow face and not
+    # through the sides
     upstream_length: float = 3.5
     downstream_length: float = references.BowShock2D.DOWNSTREAM
     half_width: float = 12.0
@@ -139,6 +150,9 @@ class Mercury2D:
 
     # a run too short, too small or too coarse for a steady bow shock says so, and is not checked for it
     measures_bow_shock: bool = True
+    # a run where the border of a refined level may hold the bow shock or the magnetopause says so. Its budget still
+    # shows it
+    borders_may_hold_fronts: bool = False
     max_core_hours: float = 50.0
 
     # ------------------------------------------------------------------------ planet and dipole
@@ -195,19 +209,9 @@ class Mercury2D:
 
     # ----------------------------------------------------------------------------- mesh and time
 
-    def __post_init__(self):
-        if self.refined_regions and self.nbr_tagged_levels:
-            raise ValueError("levels are boxes or follow tags: give refined_regions=() with nbr_tagged_levels")
-
     @property
     def nbr_levels(self):
-        return 1 + len(self.refined_regions) + self.nbr_tagged_levels
-
-    def without_finest_level(self):
-        """What to change for it, see variant."""
-        if self.nbr_tagged_levels:
-            return {"nbr_tagged_levels": self.nbr_tagged_levels - 1}
-        return {"refined_regions": self.refined_regions[:-1]}
+        return 1 + len(self.refined_regions)
 
     def mesh_size_of(self, level):
         return self.mesh_size / 2**level
@@ -312,67 +316,65 @@ class Mercury2D:
         reach = PLANET_RADIUS + PLANET_MARGIN_CELLS * self.mesh_size_of(level)
         return Region(reach, reach, reach)
 
-    def refined_region(self, level):
-        """What the level is asked to cover."""
-        around_planet = self.planet_region(level)
-        upstream, half_width = {
-            "magnetopause": (MAGNETOPAUSE_REGION, self._magnetopause_half_width(level)),
-            "bow shock": (BOW_SHOCK_REGION, BOW_SHOCK_REGION_HALF_WIDTH),
-        }[self.refined_regions[level - 1]]
-        return Region(
-            max(upstream * self.standoff, around_planet.upstream),
-            around_planet.downstream,
-            max(half_width * self.standoff, around_planet.half_width),
-        )
+    def stairs(self, level):
+        """What a refined level covers, on whole cells of the coarser one. They follow each other along the wind."""
+        layout = self.refined_regions[level - 1]
+        if layout == "staircase":
+            return STAIRCASES[level]
+        if layout == "magnetopause":
+            return (self._box_around_magnetopause(level),)
+        raise ValueError(f"unknown region to refine: {layout}")
 
-    def _magnetopause_half_width(self, level):
-        """The third level follows the subsolar magnetopause only: beyond the sides of the planet
-        it would double the cost of the run."""
-        return MAGNETOPAUSE_REGION if level == 1 else 0.0
-
-    def refinement_box(self, level):
-        """(lower, upper) cells of the coarser level, upper included, that hold the region."""
+    def _box_around_magnetopause(self, level):
         coarse_mesh = self.mesh_size_of(level - 1)
-        region = self.refined_region(level)
-        x_centre, y_centre = (round(position / coarse_mesh) for position in self.centre)
 
-        def cells(length):
-            return ceil(round(length / coarse_mesh, 9))
+        def on_whole_cells(length):
+            return coarse_mesh * ceil(round(length / coarse_mesh, 9))
 
-        lower = (x_centre - cells(region.upstream), y_centre - cells(region.half_width))
-        upper = (
-            x_centre + cells(region.downstream) - 1,
-            y_centre + cells(region.half_width) - 1,
+        around_planet = self.planet_region(level)
+        around_magnetopause = MAGNETOPAUSE_REGION * self.standoff
+        half_width = on_whole_cells(max(around_magnetopause, around_planet.half_width))
+        return Stair(
+            begins=-on_whole_cells(max(around_magnetopause, around_planet.upstream)),
+            ends=on_whole_cells(around_planet.downstream),
+            south=-half_width,
+            north=half_width,
         )
-        return lower, upper
+
+    def refinement_boxes(self, level):
+        """(lower, upper) cells of the coarser level, upper included, of each stair."""
+        coarse_mesh = self.mesh_size_of(level - 1)
+        x_centre, y_centre = self.centre
+
+        def cell_from(position):
+            return round(position / coarse_mesh)
+
+        return [
+            (
+                (cell_from(x_centre + stair.begins), cell_from(y_centre + stair.south)),
+                (cell_from(x_centre + stair.ends) - 1, cell_from(y_centre + stair.north) - 1),
+            )
+            for stair in self.stairs(level)
+        ]
 
     @property
     def refinement(self):
-        """The arguments of ph.Simulation that say what to refine."""
-        if self.nbr_tagged_levels:
-            criterion = {"threshold": TAG_THRESHOLD, "ref_magnitude": TAG_FIELD}
-            return {
-                "refinement": "tagging",
-                "max_nbr_levels": self.nbr_levels,
-                "tagging": {
-                    "method": "gradient-scale",
-                    "quantities": {"Bx": criterion, "By": criterion},
-                },
-            }
+        """The argument of ph.Simulation that says what to refine."""
         boxes = {
-            f"L{level - 1}": {"B0": [*self.refinement_box(level)]}
+            f"L{level - 1}": {
+                f"B{number}": [*box] for number, box in enumerate(self.refinement_boxes(level))
+            }
             for level in range(1, self.nbr_levels)
         }
         return {"refinement_boxes": boxes}
 
     def nbr_cells(self, level):
-        """An estimate for a level that follows tags."""
         if level == 0:
             return self.cells[0] * self.cells[1]
-        if self.nbr_tagged_levels:
-            return round(TAGGED_AREAS[level - 1] * (self.standoff / self.mesh_size_of(level)) ** 2)
-        (x_lower, y_lower), (x_upper, y_upper) = self.refinement_box(level)
-        return 4 * (x_upper - x_lower + 1) * (y_upper - y_lower + 1)
+        return sum(
+            4 * (x_upper - x_lower + 1) * (y_upper - y_lower + 1)
+            for (x_lower, y_lower), (x_upper, y_upper) in self.refinement_boxes(level)
+        )
 
     # ------------------------------------------------------------------------- the initial state
 
@@ -397,16 +399,16 @@ class Mercury2D:
         )
 
 
-# The shock leaves level 1 on its way out, near t = 15, then it is on level 0 as a whole. A checkpoint every 40 minutes or so on 12 ranks
-SCAN = Mercury2D("scan", nbr_restart_files=8, max_core_hours=100.0)
+# The upstream edge of level 1, at 33 d_i, holds the bow shock 6 d_i short of its place; north and south level 1 ends
+# within 5 cells of the flanks of the magnetopause. Kept: the published numbers of scan refer to this box. The shock is
+# to be read without level 1 (--no-fine-level) or in showcase. A checkpoint every 40 minutes or so on 12 ranks
+SCAN = Mercury2D("scan", nbr_restart_files=8, borders_may_hold_fronts=True, max_core_hours=100.0)
 
-# Three levels that follow what they refine: the magnetosphere, for now not the bow shock (README). Two jobs of 3 h on 192
-# cores, a checkpoint every 10 / Omega_ci
+# Three levels, the bow shock on level 0. Jobs of 3 h on Adastra: a checkpoint every 8 / Omega_ci, about 2000 steps
 SHOWCASE = Mercury2D(
     "showcase",
-    refined_regions=(),
-    nbr_tagged_levels=2,
-    nbr_restart_files=16,
+    refined_regions=("staircase", "staircase"),
+    nbr_restart_files=20,
     max_core_hours=600.0,
 )
 
@@ -423,6 +425,7 @@ SMOKE = Mercury2D(
     first_dump_period=0.05,
     nbr_restart_files=2,
     measures_bow_shock=False,
+    borders_may_hold_fronts=True,
 )
 
 CASES = {case.name: case for case in (SMOKE, SCAN, SHOWCASE)}

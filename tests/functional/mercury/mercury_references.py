@@ -213,18 +213,54 @@ def perpendicular_shock_compression(M_A, beta_i, beta_e, gamma_i=2.0):
 class BowShock2D:
     """The bow shock ahead of a 2D magnetopause at M_A = 5, beta_i = beta_e = 0.65, IMF out of the
     plane: numbers printed by derive_bow_shock_2d.py. Distances in standoff distances R0, times in
-    R0 / V. Each pair is (circle, open tail), two obstacles that should bracket a magnetopause."""
+    R0 / V. Each pair is (circle, open tail), two obstacles that should bracket a magnetopause.
+
+    An estimate, for a gas. In PHARE the sheath is a quarter thinner than round the circle, for a reason not
+    known: MeasuredFronts2D says where the shock stands, at 1.79."""
 
     NOSE = (2.23, 2.80)  # distance of the subsolar point to the planet's centre, steady
     SETTLING_TIME = 36.0  # from the image-dipole start: the nose is then within 3 % of NOSE,
     # the shock on the flanks within 6 % of the next lines
     DOWNSTREAM = 3.5  # where the next line is taken, distance behind the planet's centre
     HEIGHT_DOWNSTREAM = (8.1, 10.2)  # distance of the shock to the axis there
-    # mean density in units of the wind's: over the domain, around the magnetopause, up to the
-    # shock (the boxes of the deck, the empty obstacle included)
+    # mean density in units of the wind's, over the domain and in the box around the magnetopause, the empty
+    # obstacle included
     MEAN_DENSITY_IN_DOMAIN = (1.15, 1.30)
     MEAN_DENSITY_AT_MAGNETOPAUSE = (1.05, 0.90)
-    MEAN_DENSITY_UP_TO_SHOCK = (1.40, 1.61)
+
+
+class MeasuredFronts2D:
+    """Where the slow fronts of the deck are in PHARE, with no border of a refined level to hold them: run
+    edge_none_long, scan without level 1 (dx = 1, core and mantle), steady from t = 99 to its end at 157. Its first
+    45 / Omega_ci are the run edge_none.
+
+    (x, y) in d_i from the planet's centre, x along the wind, y north, from south to north."""
+
+    STANDOFF = 21.75  # R0 of that run
+
+    # First density over 1.8 from upstream, mean over t = 99 to 157; the subsolar point stays within 38.7 to 39.3
+    BOW_SHOCK_NOSE = 38.9  # 1.79 R0 ahead of the centre
+    BOW_SHOCK = (
+        (2.8, -80), (-5.0, -70), (-13.4, -60), (-21.3, -50), (-26.8, -40), (-31.4, -30), (-35.1, -20), (-37.7, -10),
+        (-38.9, 0), (-38.6, 10), (-37.1, 20), (-34.3, 30), (-30.0, 40), (-25.0, 50), (-19.0, 60), (-11.8, 70),
+        (-3.5, 80),
+    )  # fmt: skip
+    # Its nose on its way out, at t = 16. It slows down all along: 0.9 V_A at 26 d_i, 0.5 at 31, 0.25 beyond 32.5. An
+    # edge of level 1 at 27 let it through, one at 33 held it: this place, 5 cells after the first, separates the two
+    BOW_SHOCK_NOSE_SLOW_AT = 32.3
+
+    DIPOLE = (0.0, 3.0)  # its place, north of the planet's centre
+    SUBSOLAR_MAGNETOPAUSE = (-21.2, 3.0)
+    # |B in the plane| = |Bz| in the mean field of t = 110 to 157, B taken from the faces to the centres of the cells.
+    # Up to 70 degrees from the wind nearly a circle round the dipole: radius 20.5 +- 1.1, 21.2 at the nose. Before
+    # t = 80 the tail is up to 3 d_i wider
+    MAGNETOPAUSE = (
+        (52.0, -30.8), (40.0, -31.4), (32.0, -31.1), (24.0, -30.1), (20.0, -29.2), (16.0, -28.1), (12.0, -26.7),
+        (8.0, -24.9), (4.6, -22.9), (0.0, -19.3), (-3.4, -16.1), (-6.4, -14.6), (-10.2, -14.7), (-13.4, -13.0),
+        (-16.2, -10.6), (-18.5, -7.7), (-20.2, -4.3), (-21.0, -0.7), (-21.2, 3.0), (-20.9, 6.7), (-19.7, 10.2),
+        (-18.0, 13.4), (-15.7, 16.2), (-12.9, 18.4), (-9.5, 19.4), (-6.1, 19.6), (-3.0, 20.0), (0.0, 23.3), (4.1, 26.3),
+        (8.0, 28.4), (12.0, 30.1), (16.0, 31.2), (20.0, 32.2), (24.0, 32.9), (32.0, 33.4), (40.0, 33.3), (52.0, 32.0),
+    )  # fmt: skip
 
 
 # ------------------------------------------------------------------ stability of the time scheme
