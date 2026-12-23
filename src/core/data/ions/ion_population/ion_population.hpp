@@ -1,13 +1,15 @@
 #ifndef PHARE_ION_POPULATION_HPP
 #define PHARE_ION_POPULATION_HPP
 
+#include <optional>
 #include <tuple>
 #include <string>
 #include <sstream>
 
 
 #include "core/def.hpp"
-#include "core/data/ions/absorbed_ions.hpp"
+#include "core/data/ions/ion_source.hpp"
+#include "core/data/ions/ion_tally.hpp"
 #include "particle_pack.hpp"
 #include "initializer/data_provider.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
@@ -31,6 +33,7 @@ namespace core
             : name_{initializer["name"].template to<std::string>()}
             , mass_{initializer["mass"].template to<double>()}
             , charge_{initializer["particle_initializer"]["charge"].template to<double>()}
+            , source_{IonSource<dimension>::FROM(initializer)}
             , flux_{name_ + "_flux", HybridQuantity::Vector::V}
             , momentumTensor_{name_ + "_momentumTensor", HybridQuantity::Tensor::M}
             , particleDensity_{name_ + "_particleDensity", HybridQuantity::Scalar::rho}
@@ -49,8 +52,15 @@ namespace core
         NO_DISCARD std::string const& name() const { return name_; }
 
         //! what the planet has absorbed of this population, on this rank
-        NO_DISCARD AbsorbedIons const& absorbed() const { return absorbed_; }
-        NO_DISCARD AbsorbedIons& absorbed() { return absorbed_; }
+        NO_DISCARD IonTally const& absorbed() const { return absorbed_; }
+        NO_DISCARD IonTally& absorbed() { return absorbed_; }
+
+        //! what creates ions of this population in the plasma, if anything does
+        NO_DISCARD std::optional<IonSource<dimension>> const& source() const { return source_; }
+
+        //! what the source has created of this population, on this rank
+        NO_DISCARD IonTally const& created() const { return created_; }
+        NO_DISCARD IonTally& created() { return created_; }
 
 
 
@@ -142,7 +152,9 @@ namespace core
         std::string name_;
         double mass_;
         double charge_;
-        AbsorbedIons absorbed_;
+        IonTally absorbed_;
+        std::optional<IonSource<dimension>> source_;
+        IonTally created_;
         VecField flux_;
         TensorField momentumTensor_;
         field_type particleDensity_;

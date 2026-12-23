@@ -172,10 +172,15 @@ struct UpdaterSelectionBoxing
     // a particle belongs to this patch if and only if its cell is in the domain and owned
     bool isOwned(auto const& cell) const { return isOwned(cell, domainBox, nonOwnedBoxes); }
 
+    bool isUnderFinerLevel(auto const& cell) const
+    {
+        return isIn(Point{cell}, coveredByFinerLevel);
+    }
+
     // a level counts what it absorbs in the cells it is the finest to cover
     bool countsAbsorptionIn(auto const& cell) const
     {
-        return insidePlanet(cell) and !isIn(Point{cell}, coveredByFinerLevel);
+        return insidePlanet(cell) and !isUnderFinerLevel(cell);
     }
 
     // pushed out of the domain array: beyond nonLevelGhostBox, it is the coarser level's ion

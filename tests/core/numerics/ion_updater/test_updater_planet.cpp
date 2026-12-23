@@ -60,7 +60,7 @@ auto const& absorbedBy(Patch_t& patch)
     return (*std::begin(patch.ions)).absorbed();
 }
 
-void expectCounted(AbsorbedIons const& absorbed, Particle_t const& ion)
+void expectCounted(IonTally const& absorbed, Particle_t const& ion)
 {
     double const mass = ion.weight * dx * dx;
     EXPECT_EQ(absorbed.particles, 1u);
@@ -202,8 +202,8 @@ TEST(PlanetInTheRealPush, totalsAreThoseOfTheMissingIons)
 
     std::mt19937_64 generator{3};
     std::uniform_real_distribution<> inCell{0., 1.}, component{-8., 8.};
-    AbsorbedIons total;
-    auto const add = [](AbsorbedIons& sum, auto const& ions) {
+    IonTally total;
+    auto const add = [](IonTally& sum, auto const& ions) {
         for (auto const& ion : ions)
             sum.add(ion.v, ion.weight * dx * dx);
     };
@@ -218,7 +218,7 @@ TEST(PlanetInTheRealPush, totalsAreThoseOfTheMissingIons)
     });
     add(total, domain);
     patch.push(dt, UpdaterMode::all);
-    AbsorbedIons kept;
+    IonTally kept;
     add(kept, domain);
 
     auto const& absorbed = absorbedBy(patch);

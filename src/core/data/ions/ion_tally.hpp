@@ -1,5 +1,5 @@
-#ifndef PHARE_CORE_DATA_IONS_ABSORBED_IONS_HPP
-#define PHARE_CORE_DATA_IONS_ABSORBED_IONS_HPP
+#ifndef PHARE_CORE_DATA_IONS_ION_TALLY_HPP
+#define PHARE_CORE_DATA_IONS_ION_TALLY_HPP
 
 
 #include <array>
@@ -9,9 +9,10 @@
 namespace PHARE::core
 {
 /**
- * @brief What the planet has absorbed of one population since the start of the run, on this rank.
+ * @brief What was taken from a population (absorbed by the planet), or given to it (created by its
+ * source), since the start of the run, on this rank.
  */
-struct AbsorbedIons
+struct IonTally
 {
     std::size_t particles = 0; //!< macro-particles
     double mass           = 0.;
@@ -33,4 +34,4 @@ struct AbsorbedIons
 } // namespace PHARE::core
 
 
-#endif // PHARE_CORE_DATA_IONS_ABSORBED_IONS_HPP
+#endif // PHARE_CORE_DATA_IONS_ION_TALLY_HPP
