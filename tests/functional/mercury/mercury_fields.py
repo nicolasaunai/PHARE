@@ -23,7 +23,7 @@ See ImageDipoleStart, and derive_start_field.py for the sympy version.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import pi, sqrt
+from math import pi, prod, sqrt
 from typing import Optional
 
 import numpy as np
@@ -149,7 +149,7 @@ class Wind:
 
 @dataclass(frozen=True)
 class MagnetosphereSides:
-    """Where the start's magnetosphere ends sideways: distances to the planet's centre along y.
+    """Where the start's magnetosphere ends sideways: distances to the planet's centre along y and, in 3D, along z.
     Whole up to 'inner', nothing beyond 'outer'."""
 
     inner: float
@@ -159,12 +159,26 @@ class MagnetosphereSides:
         if not 0 < self.inner < self.outer:
             raise ValueError(f"need 0 < inner < outer, got {self.inner} and {self.outer}")
 
-    def weight(self, height):
-        return 1.0 - smooth_step((np.abs(height) - self.inner) / (self.outer - self.inner))
+    def weight(self, *distances):
+        """The product of one weight per direction across the wind."""
+        return prod(self._weight_along(distance) for distance in distances)
 
-    def weight_derivative(self, height):
+    def weight_gradient(self, *distances):
+        """Its derivative along each of them."""
+        weights = [self._weight_along(distance) for distance in distances]
+        slopes = [self._slope_along(distance) for distance in distances]
+        return [
+            prod([slope, *weights[:direction], *weights[direction + 1 :]])
+            for direction, slope in enumerate(slopes)
+        ]
+
+    def _weight_along(self, distance):
+        return 1.0 - smooth_step((np.abs(distance) - self.inner) / (self.outer - self.inner))
+
+    def _slope_along(self, distance):
         width = self.outer - self.inner
-        return -np.sign(height) * smooth_step_derivative((np.abs(height) - self.inner) / width) / width
+        progress = (np.abs(distance) - self.inner) / width
+        return -np.sign(distance) * smooth_step_derivative(progress) / width
 
 
 @dataclass(frozen=True)
@@ -180,10 +194,9 @@ class ImageDipoleStart:
     This squeezes into the mantle the image field that would cross the core. grad chi takes from
     A1 what makes no field but would be turned into one by the taper.
 
-    IMF. Along x it goes through, except the core. In 3D its transverse part stops at the plane. In 2D
-    only Bz does: a field in the plane is everywhere from the start, except the core. Uniform, it makes no
-    current, and the magnetosphere is open. Stopped at the plane, all its flux would have to go round the
-    magnetosphere, as a Bx on the sides that grows downstream.
+    IMF. It is everywhere from the start, except the core: uniform, it makes no current, and the
+    magnetosphere is open. Stopped at the plane, all its flux would have to go round the magnetosphere, as a
+    Bx on the sides that grows downstream. The Bz of 2D, out of the plane, has no such flux: it stops there.
 
     mesh_size. None: B1 is the exact curl of A1, so its divergence on a mesh is a truncation
     error. The mesh size of level 0: B1 is the centred difference of A1, so on the faces of
@@ -191,9 +204,10 @@ class ImageDipoleStart:
     PHARE's own discrete curl of A_dipole is added. A deck should give it: Faraday's law keeps
     div B, so an initial error stays for the whole run.
 
-    sides (2D). Without them the plane is infinite, and the dipoles' field crosses the side faces.
+    sides. Without them the plane is infinite, and the dipoles' field crosses the side faces.
     A prescribed-wind face cannot hold that: it imposes Ez = -V By with the initial By, so
-    dBy/dt = dEz/dx = -V dBy/dx is constant there and By grows for ever. With sides, the potential
+    dBy/dt = dEz/dx = -V dBy/dx is constant there and By grows for ever (Ey = V Bz and Bz on the faces
+    across z). With sides, the potential
     of the dipoles is multiplied by a weight 1 near the planet and 0 beyond sides.outer: past it
     the total field is the IMF and the plasma is the wind, also behind the plane.
     """
@@ -219,8 +233,6 @@ class ImageDipoleStart:
             raise ValueError(f"mesh_size must have {self.ndim} values, got {self.mesh_size}")
 
     def _check_sides(self):
-        if self.ndim != 2:
-            raise ValueError("the sides of the start are written in 2D only")
         if self.wind.IMF[0] != 0:
             raise ValueError("the sides of the start need an IMF across the wind")
         if self.sides.inner < self.planet.radius:
@@ -276,37 +288,39 @@ class ImageDipoleStart:
         return self._outside_core_weight(coordinates) * A
 
     def _untapered_potential(self, coordinates):
-        x, *transverse = coordinates
-        X, dX_dx = self._moved_x(x)
-        A_dipoles = self.dipole.potential(X, *transverse) + self._image.potential(X, *transverse)
-        A_dipoles[0] *= dX_dx
         inside_sides = self._inside_sides(coordinates)
         return (
-            inside_sides * A_dipoles
+            inside_sides * self._dipoles_potential(coordinates)
             - self.dipole.potential(*coordinates)
-            + self._imf_potential(coordinates, X, inside_sides)
+            + self._imf_potential(coordinates, inside_sides)
             - self._grad_chi(coordinates)
         )
+
+    def _dipoles_potential(self, coordinates):
+        """Of the planet's dipole and its image, read at X."""
+        x, *transverse = coordinates
+        X, dX_dx = self._moved_x(x)
+        A = self.dipole.potential(X, *transverse) + self._image.potential(X, *transverse)
+        A[0] *= dX_dx
+        return A
 
     @property
     def _image(self):
         x_dipole, *transverse = self.dipole.position
         return Dipole((2.0 * self.x_plane - x_dipole, *transverse), self.dipole.moment, 0.0)
 
-    def _imf_potential(self, coordinates, X, inside_sides):
-        """0 at the planet's centre, for the taper."""
+    def _imf_potential(self, coordinates, inside_sides):
+        """0 at the planet's centre, for the taper. A uniform field is the curl of (IMF x r) / 2."""
+        r = self._from_centre(coordinates)
+        if self.ndim == 3:
+            return 0.5 * _cross(np.asarray(self.wind.IMF), r)
         IMF_x, IMF_y, IMF_z = self.wind.IMF
         x = coordinates[0]
-        nothing = 0.0 * x
-        r = self._from_centre(coordinates)
+        X, _ = self._moved_x(x)
         # X is x in the magnetosphere: what derives from this distance is 0 there. For Bz = dA_y/dx the
         # weight of the sides does not matter
         ahead_of_plane = x - inside_sides * X
-        if self.ndim == 2:
-            return _as_vectors([nothing, IMF_z * ahead_of_plane, IMF_x * r[1] - IMF_y * r[0]])
-        along_x = 0.5 * _as_vectors([nothing, -r[2], r[1]])
-        transverse = _as_vectors([nothing, IMF_z * ahead_of_plane, -IMF_y * ahead_of_plane])
-        return IMF_x * along_x + transverse
+        return _as_vectors([0.0 * x, IMF_z * ahead_of_plane, IMF_x * r[1] - IMF_y * r[0]])
 
     def _grad_chi(self, coordinates):
         """The value of the image's potential at the planet's centre and, in 3D, the symmetric
@@ -337,24 +351,25 @@ class ImageDipoleStart:
         )
 
     def _total_field(self, coordinates):
-        """The total field where the taper is 1."""
+        """The total field where the taper is 1: curl(weight A) = weight curl A + grad(weight) x A, and the IMF."""
         x, *transverse = coordinates
-        X, dX_dx = self._moved_x(x)
+        X, _ = self._moved_x(x)
         B = self.dipole.field(X, *transverse) + self._image.field(X, *transverse)
         IMF_x, IMF_y, IMF_z = self.wind.IMF
         wind = self._wind_weight(coordinates)
         inside = 1.0 - wind
-        IMF_y_weight = 1.0 if self.ndim == 2 else wind
+        IMF_z_weight = wind if self.ndim == 2 else 1.0
         B_total = _as_vectors(
             [
                 self._inside_sides(coordinates) * B[0] + IMF_x,
-                inside * B[1] + IMF_y_weight * IMF_y,
-                inside * B[2] + wind * IMF_z,
+                inside * B[1] + IMF_y,
+                inside * B[2] + IMF_z_weight * IMF_z,
             ]
         )
         if self.sides is not None:
-            A = self.dipole.potential(X, *transverse) + self._image.potential(X, *transverse)
-            B_total[0] += self.sides.weight_derivative(self._height(coordinates)) * A[2]
+            across_the_wind = self.sides.weight_gradient(*self._from_axis(coordinates))
+            grad_weight = _as_vectors([0.0 * x, *across_the_wind])
+            B_total += _cross(grad_weight, self._dipoles_potential(coordinates))
         return B_total
 
     def _wind_minus_B0(self, *coordinates):
@@ -378,10 +393,11 @@ class ImageDipoleStart:
         return 1.0 - behind_plane * self._inside_sides(coordinates)
 
     def _inside_sides(self, coordinates):
-        return 1.0 if self.sides is None else self.sides.weight(self._height(coordinates))
+        return 1.0 if self.sides is None else self.sides.weight(*self._from_axis(coordinates))
 
-    def _height(self, coordinates):
-        return coordinates[1] - self.planet.centre[1]
+    def _from_axis(self, coordinates):
+        """Distances to the planet's centre across the wind: along y and, in 3D, along z."""
+        return [c - c0 for c, c0 in zip(coordinates[1:], self.planet.centre[1:], strict=True)]
 
     def _mantle_progress(self, distance):
         return (distance - self.planet.core_radius) / (self.planet.radius - self.planet.core_radius)
