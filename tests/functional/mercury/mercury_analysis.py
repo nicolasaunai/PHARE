@@ -151,3 +151,26 @@ def budget_residual(times, contents, outward_fluxes, absorbed=None):
     left = np.concatenate([[0.0], np.cumsum(mean_flux * np.diff(times))])
     absorbed = 0.0 if absorbed is None else np.asarray(absorbed) - absorbed[0]
     return contents - contents[0] + left + absorbed
+
+
+# ----------------------------------------------------------------------------------- along rays
+
+
+def on_rays(first_axis, second_axis, values, origin, angles, distances):
+    """values[..., first, second] of a plane, read at [..., angle, distance] from 'origin', linear between the points.
+    Angles in radians, 0 towards decreasing 'first_axis': the wind, if it is x."""
+    from scipy.interpolate import RegularGridInterpolator
+
+    first = origin[0] - np.outer(np.cos(angles), distances)
+    second = origin[1] + np.outer(np.sin(angles), distances)
+    # the interpolator wants the axes of the plane first
+    read = RegularGridInterpolator((first_axis, second_axis), np.moveaxis(values, (-2, -1), (0, 1)))
+    return np.moveaxis(read((first, second)), (0, 1), (-2, -1))
+
+
+def flux_through_sector(distances, normal_field, opening, inner, outer):
+    """Integral of the normal field, a profile along the distance, over the sector of a plane between two radii. The
+    trapezoidal rule, ends included."""
+    r = np.concatenate([[inner], distances[(distances > inner) & (distances < outer)], [outer]])
+    B = np.interp(r, distances, normal_field)
+    return opening * np.trapezoid(B * r, r)
