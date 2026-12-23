@@ -83,7 +83,7 @@ def time_averaged(times, profiles, t_start, t_end):
     """Mean over t_start <= t <= t_end of profiles[time, ...], for dumps evenly spaced in time."""
     in_window = (times >= t_start) & (times <= t_end)
     if not np.any(in_window):
-        raise ValueError(f"no dump between {t_start} and {t_end}")
+        raise ValueError(f"no dump between {t_start:g} and {t_end:g}")
     return np.mean(np.asarray(profiles)[in_window], axis=0)
 
 
