@@ -44,6 +44,10 @@ _NOT_AVAILABLE = {
 }
 
 
+# where a quantity may tag, whatever the method
+_LIMIT_KEYS = ("region", "finest_level")
+
+
 @dataclass
 class Region:
     """Where a quantity may tag: a box in physical coordinates, corners included."""
@@ -89,8 +93,9 @@ class Tagging:
 
     quantities: list[tuple[str, dict[str, float]]]
     denoise: int | None = None  # None: the model's default
-    # of the quantities that have one
+    # the limits of the quantities that have some
     regions: dict[str, Region] = field(default_factory=dict)
+    finest_levels: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def check_parameters(cls, name, parameters):
@@ -126,6 +131,8 @@ class Tagging:
                 dp.add_double(f"{_TAGGING_PATH}Q{i}/{key}", value)
             if name in self.regions:
                 self.regions[name].populate_dict(dp, f"{_TAGGING_PATH}Q{i}/region")
+            if name in self.finest_levels:
+                dp.add_int(f"{_TAGGING_PATH}Q{i}/finest_level", self.finest_levels[name])
 
 
 @dataclass
@@ -195,7 +202,7 @@ def _as_float(name, key, value):
 
 
 def _quantity_parameters(cls, name, spec):
-    # 'region' is accepted too, but was taken out by _split_region: only the message names it
+    # the limits are accepted too, but were taken out by _split_limits: only the message names them
     allowed = {"threshold", *cls.quantity_parameters}
     if not isinstance(spec, dict):
         spec = {"threshold": spec}
@@ -203,7 +210,7 @@ def _quantity_parameters(cls, name, spec):
     if unknown:
         raise ValueError(
             f"Error: invalid keys {sorted(unknown)} for tagging quantity '{name}'"
-            f" with method '{cls.method}', expected keys among {sorted(allowed | {'region'})}"
+            f" with method '{cls.method}', expected keys among {sorted(allowed | set(_LIMIT_KEYS))}"
         )
     required = {"threshold"} | {
         key for key, default in cls.quantity_parameters.items() if default is None
@@ -222,15 +229,25 @@ def _quantity_parameters(cls, name, spec):
     return parameters
 
 
-def _split_region(quantity_spec):
-    """What the criterion reads, and the corners of the region (None without one): a region belongs
-    to every method, not to the parameters of one."""
+def _split_limits(quantity_spec):
+    """What the criterion reads, and the limits of the quantity: they belong to every method, not to
+    the parameters of one."""
     if not isinstance(quantity_spec, dict):
-        return quantity_spec, None
+        return quantity_spec, {}
+    limits = {key: quantity_spec[key] for key in _LIMIT_KEYS if key in quantity_spec}
     criterion_spec = {
-        key: value for key, value in quantity_spec.items() if key != "region"
+        key: value for key, value in quantity_spec.items() if key not in _LIMIT_KEYS
     }
-    return criterion_spec, quantity_spec.get("region")
+    return criterion_spec, limits
+
+
+def _as_finest_level(name, value):
+    if not _is_count(value) or value < 1:
+        raise ValueError(
+            f"Error: tagging quantity '{name}': finest_level must be an integer >= 1,"
+            f" got {value!r}"
+        )
+    return int(value)
 
 
 def _list_entry(entry):
@@ -318,12 +335,19 @@ def resolve_tagging(**kwargs):
             f"Error: tagging 'denoise' must be an integer >= 0 (0 = off), got {denoise!r}"
         )
 
-    quantity_parameters, regions = [], {}
+    quantity_parameters, regions, finest_levels = [], {}, {}
     for name, quantity_spec in quantities:
-        criterion_spec, corners = _split_region(quantity_spec)
+        criterion_spec, limits = _split_limits(quantity_spec)
         parameters = _quantity_parameters(cls, name, criterion_spec)
         quantity_parameters.append((name, parameters))
-        if corners is not None:
-            regions[name] = Region.read(name, corners)
+        if limits.get("region") is not None:
+            regions[name] = Region.read(name, limits["region"])
+        if limits.get("finest_level") is not None:
+            finest_levels[name] = _as_finest_level(name, limits["finest_level"])
 
-    return cls(quantities=quantity_parameters, denoise=denoise, regions=regions)
+    return cls(
+        quantities=quantity_parameters,
+        denoise=denoise,
+        regions=regions,
+        finest_levels=finest_levels,
+    )

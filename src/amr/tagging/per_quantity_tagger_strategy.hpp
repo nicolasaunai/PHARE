@@ -42,21 +42,36 @@ struct NoQuantityParameters
 template<std::size_t dim>
 using PhysicalRegion = core::Box<double, dim>;
 
-/**
- * @brief The region outside which a quantity tags nothing.
- *
- * @param quantity config dict of the quantity, at path "simulation/AMR/refinement/tagging/Q<i>"
- * @return the box between "region/lower" and "region/upper", nothing if the quantity has no region
- */
+/// Where a quantity may tag: everywhere, unless its config says otherwise.
 template<std::size_t dim>
-std::optional<PhysicalRegion<dim>> readRegion(initializer::PHAREDict const& quantity)
+struct TaggingLimits
 {
-    if (!quantity.contains("region"))
-        return std::nullopt;
-    auto const& region = quantity["region"];
-    return PhysicalRegion<dim>{initializer::parseDimXYZType<double, dim>(region, "lower"),
-                               initializer::parseDimXYZType<double, dim>(region, "upper")};
-}
+    std::optional<PhysicalRegion<dim>> region;
+    std::optional<int> finestLevel; ///< the finest level its tags may create
+
+    /// @param quantity config dict of the quantity, path "simulation/AMR/refinement/tagging/Q<i>"
+    static TaggingLimits read(initializer::PHAREDict const& quantity)
+    {
+        TaggingLimits limits;
+        if (quantity.contains("region"))
+        {
+            auto const& region = quantity["region"];
+            limits.region
+                = PhysicalRegion<dim>{initializer::parseDimXYZType<double, dim>(region, "lower"),
+                                      initializer::parseDimXYZType<double, dim>(region, "upper")};
+        }
+        if (quantity.contains("finest_level"))
+            limits.finestLevel = quantity["finest_level"].template to<int>();
+        return limits;
+    }
+
+    bool mayRefine(int levelNumber) const { return !finestLevel or levelNumber < *finestLevel; }
+
+    bool mayTag(core::Point<double, dim> const& cellCentre) const
+    {
+        return !region or core::isIn(cellCentre, *region);
+    }
+};
 
 /**
  * @brief CRTP base for tagging based on a single criterion applied to a list of quantities.
@@ -64,7 +79,8 @@ std::optional<PhysicalRegion<dim>> readRegion(initializer::PHAREDict const& quan
  * The criterion is made of an indicator function (the same for all quantities), and a per-quantity
  * threshold and set of parameters. The criterion is met in a cell if at least one quantity has its
  * indicator exceeding its threshold. A quantity given with a region tags only the cells whose
- * centre is in it.
+ * centre is in it. One given with a finest level tags only the levels coarser than that level: its
+ * tags never create a finer one.
  *
  * This class expects its child to implement the indicator with the following interface:
  *
@@ -122,7 +138,7 @@ public:
         for (auto const& [name, spec] : tagging::parseQuantities(dict))
             quantities_.emplace_back(tagging::resolveQuantity<Model>(name), spec.threshold,
                                      Parameters::read(spec.parameters, name),
-                                     readRegion<dimension>(spec.parameters));
+                                     TaggingLimits<dimension>::read(spec.parameters));
 
         auto constexpr reach  = Derived::stencil_reach;
         auto constexpr ghosts = ghostWidth_();
@@ -147,29 +163,24 @@ public:
 
 private:
     /// A tagged quantity, resolved from its name: how to get its components from the model, along
-    /// with its threshold and parameters.
+    /// with its threshold, parameters and limits.
     struct TaggedQuantity
     {
-        tagging::quantity_accessor_t<Model> components;  ///< the components on the current patch
-        double threshold;                                ///< the criterion's threshold
-        Parameters parameters;                           ///< the criterion's parameters
-        std::optional<PhysicalRegion<dimension>> region; ///< where it may tag, everywhere if none
+        tagging::quantity_accessor_t<Model> components; ///< the components on the current patch
+        double threshold;                               ///< the criterion's threshold
+        Parameters parameters;                          ///< the criterion's parameters
+        TaggingLimits<dimension> limits;                ///< where it may tag
     };
 
-    /// Bundles the components' recentered views of a single quantity, along with its threshold and
-    /// parameters.
+    /// Bundles the components' recentered views of a single quantity, along with its threshold,
+    /// parameters and limits.
     struct TaggedQuantityRecenteredComponents
     {
         std::vector<recentered_field_type>
-            recenteredFields;         ///< recentered views of the components' fields.
-        double threshold;             ///< the criterion's threshold for this quantity.
-        Parameters const* parameters; ///< the criterion's parameters for this quantity.
-        std::optional<PhysicalRegion<dimension>> region; ///< where this quantity may tag.
-
-        bool mayTag(core::Point<double, dimension> const& cellCentre) const
-        {
-            return !region or core::isIn(cellCentre, *region);
-        }
+            recenteredFields;                   ///< recentered views of the components' fields.
+        double threshold;                       ///< the criterion's threshold for this quantity.
+        Parameters const* parameters;           ///< the criterion's parameters for this quantity.
+        TaggingLimits<dimension> const* limits; ///< where this quantity may tag.
     };
 
     /// Retrieve the ghost layer width
@@ -202,14 +213,16 @@ void PerQuantityTaggerStrategy<Derived, Model, Parameters>::tag(Model& model,
 {
     auto const allDual = core::ConstArray<core::QtyCentering, dimension>(core::QtyCentering::dual);
 
-    // build the recentered views of all quantities' components
+    // build the recentered views of the components of all quantities that may refine this level
     std::vector<TaggedQuantityRecenteredComponents> quantities;
-    for (auto const& [components, threshold, parameters, region] : quantities_)
+    for (auto const& [components, threshold, parameters, limits] : quantities_)
     {
+        if (not limits.mayRefine(layout.levelNumber()))
+            continue;
         auto& quantity      = quantities.emplace_back();
         quantity.threshold  = threshold;
         quantity.parameters = &parameters;
-        quantity.region     = region;
+        quantity.limits     = &limits;
         for (auto const& component : components(model))
             quantity.recenteredFields.emplace_back(component, allDual, layout);
     }
@@ -245,9 +258,9 @@ void PerQuantityTaggerStrategy<Derived, Model, Parameters>::tag(Model& model,
 
         // lambda expressing the tagging criterion for a single tagged quantity
         auto const passes = [&](auto const& quantity) {
-            if (not quantity.mayTag(cellCentre))
+            auto const& [recenteredFields, threshold, parameters, limits] = quantity;
+            if (not limits->mayTag(cellCentre))
                 return false;
-            auto const& [recenteredFields, threshold, parameters, region] = quantity;
             return derived_().indicator(std::span<recentered_field_type const>(recenteredFields),
                                         cellId, layout, *parameters)
                    > threshold;
