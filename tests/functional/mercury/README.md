@@ -126,6 +126,19 @@ at the magnetopause, so its place depends on eta.
   the X points, the field that piles up, and the closed flux.
 - The current sheet at an X point is as thin as the mesh allows, 1 to 1.5 d_i: nothing is claimed on its inside.
 
+### `--exosphere sodium`: ions born around the planet
+
+The planet absorbs ions, and with a field out of the plane nothing brings new ones: ahead of the planet the density falls
+from 0.2 to 0.007 in 157 / Omega_ci. In nature sunlight ionises the sodium of the exosphere. `mercury_exosphere.py` turns
+a published number of ions per second (1e24, uncertain by a factor 4 each way at least) into the `source` of a population:
+0.013 n_sw Omega_ci at the subsolar point, a height scale of 1.4 d_i, nothing on the night side.
+
+* A planet of 15 d_i keeps the density and the mass that sodium adds. Not its gyroradius, 4 times too large compared
+  with the planet: nothing to say about dawn and dusk, nor about where the ions fall.
+* `--exosphere protons` creates as many protons. Mercury does not: its hydrogen gives 50 to 500 times fewer. It is a test
+  of the source, steady 5 times sooner.
+* `smoke`, 4 ranks: mass created over the integral of the rate 0.985 (sodium, 558 macro-particles) and 0.999 (protons).
+
 ### The hyper-resistivity
 
 PHARE's 'spatial' mode: `nu (|B| / (n + 0.1) + 1) / 4^level`, nu = 0.01 dx^2 with the dx of level 0. Two bounds:

@@ -95,6 +95,8 @@ class MercuryRun:
     first_dump_period: float | None = None
     nbr_restart_files: int = 4
     dump_particles: bool = False  # at the end of the run
+    # the ions born around the planet: one of mercury_exosphere.EXOSPHERES. None: the wind brings all the ions
+    exosphere: str | None = None
     max_core_hours: float = 50.0
 
     # ------------------------------------------------------------------------ planet and dipole
