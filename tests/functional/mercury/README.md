@@ -1,16 +1,19 @@
 # Mercury in hybrid PIC: Python side
 
-Everything the Mercury runs need that is not C++: the 2D deck, units, fields of the initial state and
+Everything the Mercury runs need that is not C++: the 2D and 3D decks, units, fields of the initial state and
 of the faces, known answers for the tests, measurements. `scan` without its level 1 has reached its end (steady from t = 99
 on); `scan` itself was stopped near t = 59, when its shock was seen to be held (below).
 
 | file | content |
 |---|---|
-| `mercury_2d.py` | the 2D deck and its command line |
-| `mercury_parameters.py` | the parameters of the runs (`smoke`, `scan`, `showcase`), box, refined levels, start; each number with its reason |
-| `mercury_budget.py` | what to read before launching: stability, geometry, cost; refuses a run that breaks a budget |
+| `mercury_2d.py`, `mercury_3d.py` | the scripts to run |
+| `mercury_deck.py` | what they share: the declaration of the simulation, the command line, `--restart` |
+| `mercury_run.py` | what the parameters of the 2D and the 3D runs share: wind, mesh, time, box, start |
+| `mercury_parameters.py`, `mercury_parameters_3d.py` | the parameters of the runs, box, refined levels; each number with its reason |
+| `mercury_budget.py`, `mercury_budget_3d.py` | what to read before launching: stability, geometry, cost; refuses a run that breaks a budget |
 | `mercury_level_edges.py` | is the border of a refined level near enough to the shock or the magnetopause to hold it? |
 | `mercury_2d_look.py` | first look at a run: boundaries, limiter, absorbed flux, maps, movie frames |
+| `mercury_3d_look.py` | the same in 3D: boundaries, day-side flux, shock towards the sides and the corners of level 1, maps |
 | `mercury_units.py` | SI to PHARE units for a solar wind, Mercury's constants with their sources, the scaled planet, Aizawa et al. 2021 case (a) |
 | `mercury_fields.py` | the dipole with the convention of `ph.DipoleExternalField`, the image-dipole start, the face functions |
 | `derive_start_field.py` | sympy derivation of these fields, written apart; run it to prove the identities |
@@ -21,6 +24,8 @@ on); `scan` itself was stopped near t = 59, when its shock was seen to be held (
 | `mercury_analysis.py` | boundary finders, Hall limiter map and lost force, budgets, on plain arrays |
 | `test_mercury_python.py` | the checks: `python3 test_mercury_python.py`, 2 s, one core, no compiled PHARE |
 | `test_mercury_2d.py` | the checks of the deck, pharein's included: same, 20 s, with `<repo>/pyphare` in the `PYTHONPATH` |
+| `test_mercury_3d.py` | the same for the 3D deck, 30 s |
+| `made_up_run.py` | for the tests: the files of a run whose answer is known |
 
 Needs numpy, scipy (both in `requirements.txt`), and sympy for `test_mercury_python.py` and
 `derive_start_field.py` only (not in `requirements.txt`).
@@ -212,6 +217,87 @@ since: 7), and the faces, which hold the magnetic flux while the ions go through
 of 12 R0 (17 R_M). The box of the plan (8 R_M) would have had the shock on its side faces from the
 planet's terminator on. The wide wings are cheap: they are on level 0.
 
+## The 3D deck
+
+    export PYTHONPATH=<build>:<repo>/pyphare                  # modules for 3D, order 1, 6 refined particles
+    python3 mercury_3d.py --case small3d --budget
+    mpirun -n 8 python3 -u mercury_3d.py --case smoke3d
+    python3 mercury_3d_look.py phare_outputs/mercury_3d/small3d
+
+No PHARE run has been made with it yet. Aizawa et al. 2021 case (a), with a planet of 8 d_i: B_eq = 10 B_IMF at R_M, core 0.8 R_M, dipole
+0.2 R_M north, wind V = 5. Expected standoff R0 = 11.36 d_i = 1.42 R_M, with the dipole that the core induces.
+
+| case | field of the wind | levels | core-hours, with the costs of 2D |
+|---|---|---|---|
+| `smoke3d` | north | dx 2 / 1; every ingredient once, measures nothing | 0.3 |
+| `small3d` | north | dx 1 / 0.5 | 945 to 1170; 250 to 306 without level 1 |
+| `small3d_south` | south | same | same |
+
+**The core-hours use the cost per push and per cell of 2D runs: the real ones are higher.** They are set at the top of
+`mercury_budget_3d.py`. If the budget then refuses the runs, from the least to the most harmful: `--particles-per-cell 30`
+(18 to 23 % less), `--run-length 23` (10 %), `--no-fine-level` (74 %, and 1.6 cells per mantle instead of 3.2).
+
+**Both cases can be steady with a core**, unlike in 2D: lines go round a sphere, and those closed in the tail come back by the flanks.
+
+### What a planet of 8 d_i can tell
+
+The plan calls this run a demonstration of the code. It is one:
+
+- **Mercury is 7 times larger**: 58.7 d_i in case (a). Here the ions' gyroradius in the sheath, 3 to 5 d_i for those that the shock reflects, is
+  as large as the sheath (6 d_i) and as the distance from the magnetopause to the surface (3.4). Nothing on the inside of the sheath or of
+  the magnetosphere carries over to Mercury: cusps, precipitation, tail, reconnection rate. The literature asks for a
+  standoff of 20 d_i or more for a magnetosphere like a planet's (Omidi et al. 2004, recalled, NOT VERIFIED); this one has 11.
+- **The standoff agrees with the four codes of Aizawa et al. for a poor reason.** 1.42 R_M is the pressure balance, put in the start. Their
+  band, 1.30 to 1.50 R_M, is 10.4 to 12 d_i here: 1.6 d_i wide, 3 cells of level 1. To be in it says that the pressure balance holds in 3D, that is of
+  the dipole, the core and the wind's face, not that the kinetic physics is right. To be out of it says that something is wrong or that the size matters.
+- **The bow shock** (2.12 R_M in the codes, 1.99 to 2.21) is where the size should be seen first.
+- The mantle has 3.2 cells at dx = 0.5, and the surface is a staircase.
+- What can be measured: that a run stands, whether its start is forgotten, and the *difference* between a northward and a
+  southward field.
+
+### The start and the side faces in 3D
+
+The field of the wind is uniform everywhere out of the core at t = 0, magnetosphere included: it makes no current. In 2D, where it is out of the plane, it stops
+at the front. The dipole and its image are ended before the side faces by a weight in y and one in z (`MagnetosphereSides`). On the four side faces
+the total field is the wind's to round-off, so its normal component is 0 there, uniform along x as Faraday's law asks (above).
+
+### The refined level in 3D
+
+The fronts are surfaces of revolution around the line through the dipole, along the wind; the borders are rectangles. Same rule: no slow front less than 5 coarse
+cells from a border it is parallel to, within 50 degrees. The magnetopause and the noses obey it. **The flanks of the shock do not, and
+no box can make them.** Six cells separate the two fronts. The sides must be 25 d_i or more from the axis for the
+magnetopause, and 22 or less for the shock to cross them at more than 50 degrees. With 26 it crosses at 45 (43 for a near shock, 50 for a far
+one), which `smallest_shock_crossing` accepts: by the formula the force along the front's normal is a third of what it is on a parallel border. Steps instead of a
+box leave no margin; sides at 45, to let the shock out downstream, cost 3 times more.
+
+*How to see it*: the crossing is worst along the middle of each side, and above 50 degrees where |y| = |z|. `mercury_3d_look.py` prints the distance of the shock to the
+axis in both directions. In a northward run the two should agree but for the anisotropy of the field; the run
+with `--no-fine-level`, a quarter of the cost, tells the two causes apart.
+
+### The numbers that differ from 2D
+
+| | 2D | 3D | why |
+|---|---|---|---|
+| hyper-resistivity nu / dx^2 | 0.01 | 0.0025 | dissipation number `(eta k^2 + nu k^4) dt` with `k^2 = 12 / dx^2` instead of 8, and |B| = 40 instead of 10 at the surface |
+| mantle resistivity | 15 | 8 | 15 scaled with R_M |
+| damping layer | 20 d_i, 15 | 16 d_i, 15 | no whistler grows with it, in the model of the face; with 8 they grow at 0.07 |
+
+nu is 1.4 times the bound that holds the noise at the edge of a level. If the finer level is the one that needs it, only 0.35 of it: **if
+noise grows at the edge of level 1**, the remedy is `--time-step-factor 0.5 --hyper-resistivity-factor 2.9`, at twice the cost.
+The dissipation number reaches 1 at |B| = 43 in an empty cell; the start has 38 at the north pole of the surface, 40 with the southward field.
+
+### Is the start forgotten?
+
+In 2D the flux ahead of the planet had no way out, and the start chose the magnetopause. In 3D the lines can go round the planet. One run cannot show it: the
+start puts the front where it is expected. **`--start-front-factor 1.25`** begins with the front at 14.2 d_i: both runs must end at the same
+place. If the flux were kept, they would end 0.8 to 0.9 d_i apart. `--no-fine-level` is enough for this pair.
+
+### To check at the first 3D run
+
+1. The list of 2D, `smoke3d` first: no NaN, div B1, B1 = 0 in the core, the total field on the four side faces and at the eight corners.
+2. In the first 1 / Omega_ci, |B| at the poles of the surface: under 43 in cells that empty.
+3. Seconds per step and memory, against the budget's.
+
 ## The dipole
 
 Southward dipole of strength M: the field points north at the equator, `B = M / r^d`, d = 2 or 3.
@@ -290,8 +376,7 @@ Each comes with its drift between the two halves of the window. Quote one with t
 ## Open points
 
 1. **Side faces.** Without `sides`, the start's field on a side face is the dipole's plus its image's,
-   which a prescribed-wind face cannot hold (see "The side faces"). `sides` exists in 2D only: 3D
-   needs its own answer.
+   which a prescribed-wind face cannot hold (see "The side faces").
 2. **The mantle starts with a strong B1** (largest |B1| 10 to 12 in 2D, 7 to 8 in 3D, for R_M = 15): the image field
    kept out of the core is squeezed between the core and the surface. It relaxes in a mantle
    diffusion time (0.2 at eta = 15). Starting from the exact field around a conducting cylinder
