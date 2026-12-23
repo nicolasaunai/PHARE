@@ -870,13 +870,14 @@ TEST(PerQuantity, IndicatorReceivesThePatchLayout)
 
 // a patch of 20 x 20 cells of 0.05 whose lower corner is at (5, 5) in the domain
 template<typename GridLayout>
-GridLayout patchAwayFromDomainCorner()
+GridLayout patchAwayFromDomainCorner(int levelNumber = 0)
 {
     using PHARE::core::ConstArray;
     using PHARE::core::Point;
     return GridLayout{ConstArray<double, 2>(0.05), ConstArray<std::uint32_t, 2>(20),
                       Point<double, 2>{5., 5.},
-                      PHARE::core::Box<int, 2>{Point<int, 2>{100, 100}, Point<int, 2>{119, 119}}};
+                      PHARE::core::Box<int, 2>{Point<int, 2>{100, 100}, Point<int, 2>{119, 119}},
+                      levelNumber};
 }
 
 TEST(PerQuantity, TagsOnlyInItsRegion)
@@ -899,6 +900,28 @@ TEST(PerQuantity, TagsOnlyInItsRegion)
 
     dict["Q1"]["threshold"] = 0.5; // the region of a quantity does not hold for the others
     EXPECT_TRUE(allEqual(tagsOf(CellValueCriterion<Model>{dict}, model), 1));
+}
+
+TEST(PerQuantity, RefinesUpToItsFinestLevel)
+{
+    using Model = MockHybridModel<2>;
+    auto dict   = quantitiesDict({{"Bx", 0.5}, {"By", 0.5}});
+
+    dict["Q0"]["finest_level"] = 2;
+    dict["Q1"]["finest_level"] = 1;
+
+    auto const allTagged = [&](int levelNumber, double bx, double by) {
+        Model model{patchAwayFromDomainCorner<Model::gridlayout_type>(levelNumber)};
+        fillB(model, bx, by, 0.);
+        auto const tags = tagsOf(CellValueCriterion<Model>{dict}, model);
+        EXPECT_TRUE(allEqual(tags, 0) or allEqual(tags, 1));
+        return allEqual(tags, 1);
+    };
+    EXPECT_TRUE(allTagged(0, 1., 0.));
+    EXPECT_TRUE(allTagged(1, 1., 0.));
+    EXPECT_FALSE(allTagged(2, 1., 0.));
+    EXPECT_TRUE(allTagged(0, 0., 1.));
+    EXPECT_FALSE(allTagged(1, 0., 1.));
 }
 
 TEST(PerQuantity, InvalidQuantityThrowsAtConstruction)

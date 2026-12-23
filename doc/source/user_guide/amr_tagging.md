@@ -74,15 +74,30 @@ The parameters of each method, given per quantity next to its threshold:
 
 `ref_magnitude` is in the units of the quantity. An unknown parameter is an error.
 
-With every method, a quantity can also have a `region`, a box `(lower, upper)` in the coordinates of the
-domain: cells whose centre is outside it are not tagged by this quantity. This keeps the finer levels
-on the part of a structure that is studied:
+With every method, a quantity can also have two limits, which keep the finer levels on the structure
+that is studied, and as fine as it needs:
+
+- `region`, a box `(lower, upper)` in the coordinates of the domain: cells whose centre is outside it
+  are not tagged by this quantity.
+- `finest_level`: its tags create levels up to this one, and none finer.
 
 ```python
 "quantities": {
-    "Bz": {"threshold": 0.3, "ref_magnitude": 1.0, "region": ((0.0, 20.0), (50.0, 80.0))},
+    "Bz": {
+        "threshold": 0.1,
+        "ref_magnitude": 1.0,
+        "region": ((0.0, 20.0), (50.0, 80.0)),
+        "finest_level": 1,
+    },
+    "By": 0.1,
 }
 ```
+
+**A level that holds a shock should hold all the plasma that comes out of it.** The ions of a coarse
+level also move under the finer ones, unseen, and there they are not heated as the fine ones are. Where
+the shocked plasma leaves the fine level they become the plasma. In a perpendicular shock of Alfvén Mach
+number 5, 0.5 / 0.25 ion inertial lengths, whose fine level ended 8 to 16 lengths behind the front, it
+was half as hot and a fifth denser there. A low threshold tags the waves behind the front too.
 
 Giving `tagging` without `refinement="tagging"` is an error.
 

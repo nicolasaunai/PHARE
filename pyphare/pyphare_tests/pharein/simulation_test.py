@@ -804,6 +804,24 @@ class TestSimulation(unittest.TestCase):
             with self.subTest(region), self.assertRaisesRegex(error, message):
                 self.tagging_simulation(tagging={"quantities": quantities})
 
+    def test_finest_level_of_a_quantity(self):
+        def tagging(finest_level):
+            global_vars.sim = None
+            quantities = {
+                "Bx": 0.1,
+                "By": {"threshold": 0.2, "finest_level": finest_level},
+            }
+            return self.tagging_simulation(tagging={"quantities": quantities})
+
+        dp = FakeDictPopulator()
+        general.populate_amr(dp, tagging(finest_level=1))
+        base = "simulation/AMR/refinement/tagging/"
+        self.assertEqual(dp.calls[base + "Q1/finest_level"], 1)
+        self.assertNotIn(base + "Q0/finest_level", dp.calls)
+        for wrong in (0, 1.5, "1", True):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, "finest_level"):
+                tagging(wrong)
+
     def test_regrid_invalid_rejected(self):
         with self.assertRaisesRegex(ValueError, "regrid must be one of"):
             self.tagging_simulation(regrid="never")
