@@ -51,6 +51,7 @@ class RunBudget:
     SECONDS_PER_PUSH: ClassVar[tuple] = SECONDS_PER_PUSH
     SECONDS_PER_CELL_STEP: ClassVar[float] = SECONDS_PER_CELL_STEP
     BYTES_PER_PARTICLE: ClassVar[float] = BYTES_PER_PARTICLE
+    COST_LABEL: ClassVar[str] = "cost, ranks that wait included"
 
     def __init__(self, parameters):
         self.parameters = parameters
@@ -318,7 +319,7 @@ class RunBudget:
             ("cells per level", self._per_level(self.parameters.nbr_cells, "d")),
             ("macro-particles per level", self._per_level(self.nbr_particles, ".2e")),
             ("memory", f"{self.memory_GB:.1f} GB"),
-            ("cost, ranks that wait included", f"{low_cost:.3g} to {high_cost:.3g} core-hours"),
+            (self.COST_LABEL, f"{low_cost:.3g} to {high_cost:.3g} core-hours"),
         ]
 
 

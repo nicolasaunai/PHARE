@@ -64,7 +64,7 @@ AROUND_THE_PLANET = {1: (Block(-14, 14, 14, -14, 14),)}
 @dataclass(frozen=True)
 class Mercury3D(MercuryRun):
     ndim: ClassVar[int] = 3
-    # Decision of the plan: two jobs of 3 h on 192 cores. The cost goes as its fourth power
+    # Decision of the plan: two jobs of 3 h on 192 cores or so. The cost goes as its fourth power
     PLANET_RADIUS: ClassVar[float] = 8.0
     # That of 2D times 8 / 15, so that the field crosses a mantle of 0.2 R_M in the same fraction of R_M / V
     MANTLE_RESISTIVITY: ClassVar[float] = 8.0
@@ -147,7 +147,7 @@ SMALL3D = Mercury3D(
 # The same run with the field of the wind turned: it reconnects with the planet's
 SMALL3D_SOUTH = replace(SMALL3D, name="small3d_south", IMF_north=-1.0)
 
-# Goes through every ingredient in 4 / Omega_ci, and measures nothing: 1.6 cells in the mantle
+# Goes through every ingredient in 6 / Omega_ci, and measures nothing: 1.6 cells in the mantle
 SMOKE3D = Mercury3D(
     "smoke3d",
     mesh_size=2.0,
@@ -157,7 +157,7 @@ SMOKE3D = Mercury3D(
     upstream=28.0,
     downstream=36.0,
     half_width=40.0,
-    run_length=1.5,
+    run_length=2.2,
     dump_period=1.0,
     first_dump_period=0.05,
     nbr_restart_files=2,
