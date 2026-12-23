@@ -243,6 +243,10 @@ Run monitoring
    * - ``"absorbed_ions"``
      - ions absorbed by the :doc:`planet` since the start of the run
      - ``absorbed_ions.h5``
+   * - ``"created_ions"``
+     - ions created by the ``source`` of the populations since the start of the run, see
+       :doc:`hybrid_inputs`
+     - ``created_ions.h5``
 
 ``MetaDiagnostics(quantity="tags")`` writes the refinement tags (cells marked
 for refinement) to ``tags.h5``.

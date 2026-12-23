@@ -149,7 +149,7 @@ Profiles: numbers or functions
 ------------------------------
 
 ``bx``, ``by``, ``bz`` and every population parameter except ``charge``,
-``mass``, ``nbr_part_per_cell``, ``density_cut_off`` and ``init`` can be:
+``mass``, ``nbr_part_per_cell``, ``density_cut_off``, ``init`` and ``source`` can be:
 
 * a **number**, for a uniform value (``bx=1.0``);
 * a **function** of the coordinates, with one argument per dimension:
@@ -196,6 +196,46 @@ otherwise launch waves you did not ask for.
 **Magnetic field and div B.** PHARE does not check that your initial field has
 zero divergence: choose ``bx``, ``by``, ``bz`` so that
 :math:`\nabla\cdot\mathbf{B} = 0`.
+
+
+Ion source
+----------
+
+The ``source`` of a population creates ions in the plasma during the run, at the rate :math:`S` you give:
+:math:`\partial_t n + \nabla\cdot(n\mathbf{u}) = S(\mathbf{x})`. For instance the sodium that
+sunlight ionises around a planet:
+
+.. code-block:: python
+
+   def rate(x, y):
+       altitude = np.hypot(x - 40, y - 40) - 8
+       return 0.016 * np.exp(-altitude / 1.4)
+
+   ph.MaxwellianFluidModel(
+       protons={...},
+       sodium={"charge": 1, "mass": 23, "density": 0.0, "init": {"seed": 12},
+               "source": {"rate": rate, "vth": 0.036, "weight": 0.016}},
+   )
+   ph.InfoDiagnostics(quantity="created_ions")
+
+* ``rate``: ions created per unit volume and time, in units of :math:`n_0 \Omega_{ci}`, a number or a
+  function of the position, positive or 0. It does not depend on the time.
+* ``vth``, ``velocity``: the thermal velocity of the new ions, the same in all directions, and their bulk
+  velocity ``(vx, vy, vz)``, 0 by default.
+* ``weight``: the density that one new macro-particle adds to its cell. Take the density you expect
+  divided by the number of macro-particles per cell you want. A cell receives
+  ``rate * time_step / weight`` macro-particles per step on average, which can be far below 1.
+
+The population needs a seed. No ion is created in a :doc:`planet`. An electron comes with each ion: the
+plasma stays neutral. The momentum that the new ions take from the electric field is lost by the others.
+
+``Run(path).GetCreatedIons("sodium")`` gives the number of macro-particles created since the start, their
+mass, momentum and kinetic energy, over the whole domain: the counterpart of
+``GetAbsorbedIons`` (see :doc:`planet`).
+
+A restarted run draws the same ions as if it had not stopped. The rate may be changed at a restart, or a
+source given to a population that had none. But a run cannot go on with a population that its restart
+files do not have.
 
 
 Options
@@ -248,6 +288,9 @@ Population (keys of each population dictionary):
    * - ``init``
      - ``{"seed": <int>}`` to make the particle draw reproducible
      - random
+   * - ``source``
+     - creates ions during the run, see `Ion source`_
+     - none
 
 Units are those of :doc:`/theory/normalization`: densities in :math:`n_0`,
 velocities in Alfvén speed :math:`v_0`, magnetic field in :math:`B_0`. The
