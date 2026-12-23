@@ -66,7 +66,7 @@ def declare_simulation(parameters, outputs, checkpoints, restart_time=None):
         dl=(parameters.mesh_size,) * 2,
         time_step=parameters.time_step,
         final_time=parameters.final_time,
-        refinement_boxes=parameters.refinement_boxes,
+        **parameters.refinement,
         smallest_patch_size=SMALLEST_PATCH,
         largest_patch_size=LARGEST_PATCH,
         interp_order=1,
@@ -224,7 +224,7 @@ def parameters_from(options):
     if options.no_core:
         changes["has_core"] = False
     if options.no_fine_level:
-        changes["refined_regions"] = case.refined_regions[:-1]
+        changes |= case.without_finest_level()
     if options.no_steady_shock:
         changes["measures_bow_shock"] = False
     if options.dump_particles:
