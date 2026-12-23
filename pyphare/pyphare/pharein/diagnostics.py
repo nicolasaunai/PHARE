@@ -646,6 +646,11 @@ class MetaDiagnostics(Diagnostics):
 # ------------------------------------------------------------------------------
 
 
+def _has_ion_source(model):
+    """False without a model yet: only a MaxwellianFluidModel can have a source."""
+    return hasattr(model, "has_ion_source") and model.has_ion_source()
+
+
 class InfoDiagnostics(Diagnostics):
     """
     Writes lightweight run-monitoring information to disk, cheap enough to
@@ -686,7 +691,7 @@ class InfoDiagnostics(Diagnostics):
             raise RuntimeError(
                 "Error: the 'absorbed_ions' diagnostics needs a Planet, declared before it"
             )
-        if quantity == "created_ions" and not (sim.model and sim.model.has_ion_source()):
+        if quantity == "created_ions" and not _has_ion_source(sim.model):
             raise RuntimeError(
                 "Error: the 'created_ions' diagnostics needs a population with a 'source',"
                 " declared before it"

@@ -171,6 +171,104 @@ class IonsFlyingAcrossARefinedLevelTest(IonSourceTest):
         )
 
 
+class BirthsAtOpenFacesAndInMovingLevelsTest(IonSourceTest):
+    def test_the_nodes_of_open_faces_have_the_density_of_the_others(self):
+        """1D, no field: nothing moves, n = S t everywhere. An open face doubles what the ions of its
+        only cell give to its node: the ions must be born before that, or half of the births of the
+        step would be missing from that node. One step only: at the next one the older ions are
+        deposited again, which would hide the error."""
+        nbr_births, time_step = 2000, 0.1
+        weight = 1 / 128
+        sim = self.declare_source_deck(
+            "open_faces",
+            {
+                "ions": born_population(
+                    {
+                        "rate": nbr_births * weight / time_step,
+                        "vth": 0.0,
+                        "weight": weight,
+                    }
+                )
+            },
+            cells=(40,),
+            steps=1,
+            time_step=time_step,
+            refinement_boxes={"L0": {"B0": [(0,), (11,)]}},  # against the lower face
+            domain_boundaries={"xlower": {"type": "open"}, "xupper": {"type": "open"}},
+        )
+        simulator = Simulator(sim).run()
+        # a face node: 2 w times the sum of (1 - distance), uniform in [0, 1]
+        noise = 1 / np.sqrt(3 * nbr_births)
+        nbr_face_nodes = 0
+        for ilvl, level in enumerate(self.levels(simulator)):
+            faces = (0, 40 * planets.refinement_ratio**ilvl)
+            for patch in level.getPopDensities().get("ions", []):
+                density = np.array(patch.data)[patch.nGhosts : -patch.nGhosts]
+                nodes = int(patch.lower[0]) + np.arange(len(density))
+                at_faces = density[np.isin(nodes, faces)] / (nbr_births * weight)
+                nbr_face_nodes += len(at_faces)
+                self.assertTrue(
+                    np.all(np.abs(at_faces - 1) < planets.standard_deviations * noise),
+                    f"n / (S t) = {at_faces} on the faces of level {ilvl}, noise {noise}",
+                )
+        (nbr_face_nodes,) = self.sum_over_ranks(sim, [nbr_face_nodes])
+        self.assertEqual(nbr_face_nodes, 3)  # both on level 0, one on level 1
+        simulator.reset()
+
+    def test_each_place_is_counted_once_when_the_levels_move(self):
+        """Refined by tagging: a level goes away and comes back. The number of births is whole on
+        each level (8 per step in a coarse cell, 2 per sub-step in a fine one): the mass created is
+        that of the rate at each time, to round-off."""
+        slab = planets.PlanetInAMovingHierarchyTest
+        cells, time_step, mass = (40, 30), 0.1, 4
+        weight = 2.0**-20  # so light that the new ions do not disturb the plasma
+        rate = 8 * weight / time_step
+        sim = self.declare_source_deck(
+            "moving",
+            {
+                "protons": {
+                    **planets.population(slab.slab_density, 30, thermal=0.1),
+                    "vbulkx": uniform(4.0),
+                    "vbulky": uniform(0.0),
+                },
+                "born": born_population(
+                    {"rate": rate, "vth": 0.1, "weight": weight}, mass=mass
+                ),
+            },
+            cells=cells,
+            steps=10,
+            time_step=time_step,
+            fields={"bx": uniform(0.0), "by": uniform(0.0), "bz": slab.slab_field},
+            electrons={"Te": 0.0, "hall_limiter": True},
+            refinement="tagging",
+            max_nbr_levels=2,
+            tagging={
+                "method": "lohner-per-direction",
+                "quantities": {"Bz": {"threshold": 0.3, "ref_magnitude": 0.05}},
+            },
+            nesting_buffer=1,
+            clustering="tile",
+            tag_buffer="1",
+            smallest_patch_size=10,
+            largest_patch_size=10,
+            regrid="always",
+        )
+        simulator = Simulator(sim).initialize()
+        nbr_levels = []
+        for _ in range(10):
+            simulator.advance()
+            nbr_levels.append(len(self.levels(simulator)))
+        simulator.reset()
+
+        disappeared_at = nbr_levels.index(1)
+        self.assertIn(2, nbr_levels[:disappeared_at])
+        self.assertIn(2, nbr_levels[disappeared_at:])
+        created = self.created(sim, "born")
+        np.testing.assert_allclose(
+            created.mass, mass * rate * np.prod(cells) * created.times, rtol=1e-12
+        )
+
+
 def picked_up(S, mass, V, end, steps=2000):
     """The velocities (vx + i vy) of a wind of density 1 and of the ions born at rest in it at the
     rate S, B = 1 along z. All is uniform: E = -ue x B, ue = (u + G) / (1 + S t), with G the flux

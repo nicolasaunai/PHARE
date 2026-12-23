@@ -16,8 +16,15 @@ from pyphare.pharein.boundary import (
 _REQUIRED_SOURCE_KEYS = ("rate", "vth", "weight")
 
 
+def _is_3_numbers(value):
+    is_sequence = isinstance(value, (tuple, list)) or np.ndim(value) == 1
+    return (
+        is_sequence and len(value) == 3 and all(_is_number(number) for number in value)
+    )
+
+
 def _check_source(population_name, source, seed):
-    """The parameters of an ion source, normalized."""
+    """The parameters of an ion source, with the default velocity if none is given."""
     where = f"Error: the 'source' of population '{population_name}'"
     if not isinstance(source, dict):
         raise TypeError(f"{where} must be a dict, got {source!r}")
@@ -36,7 +43,7 @@ def _check_source(population_name, source, seed):
         )
 
     rate, vth, weight = source["rate"], source["vth"], source["weight"]
-    velocity = tuple(source.get("velocity", (0.0, 0.0, 0.0)))
+    velocity = source.get("velocity", (0.0, 0.0, 0.0))
     if not (callable(rate) or _is_number(rate)):
         raise TypeError(f"{where}: 'rate' must be a function or a number, got {rate!r}")
     if not _is_number(vth) or vth < 0:
@@ -45,7 +52,7 @@ def _check_source(population_name, source, seed):
         raise ValueError(
             f"{where}: 'weight' must be a finite number > 0, got {weight!r}"
         )
-    if len(velocity) != 3 or not all(_is_number(component) for component in velocity):
+    if not _is_3_numbers(velocity):
         raise ValueError(
             f"{where}: 'velocity' must be 3 finite numbers, got {velocity!r}"
         )

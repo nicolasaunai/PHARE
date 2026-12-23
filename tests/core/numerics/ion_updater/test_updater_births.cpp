@@ -67,14 +67,15 @@ double uniformRate(double, double)
     return 5. * weight / dt;
 }
 
-auto dictWith(Rate const& rate, std::vector<std::string> const& names = {"sodium"})
+auto dictWith(Rate const& rate, std::vector<std::string> const& names = {"sodium"},
+              std::size_t const seed = 12)
 {
     auto dict = makeDict(names);
     for (std::size_t i = 0; i < names.size(); ++i)
     {
         auto& pop                                   = dict["ions"]["pop" + std::to_string(i)];
         pop["mass"]                                 = mass;
-        pop["particle_initializer"]["init"]["seed"] = std::optional<std::size_t>{12};
+        pop["particle_initializer"]["init"]["seed"] = std::optional{seed};
         pop["source"]["rate"]                       = asInitFunction(rate);
         pop["source"]["thermal_velocity"]           = vth;
         pop["source"]["weight"]                     = weight;
@@ -256,12 +257,15 @@ TEST(AnIonSource, createsTheSameIonsWhateverThePatches)
     EXPECT_EQ(sortedIons({&whole}), sortedIons({&left, &lowerRight, &upperRight}));
 }
 
-TEST(AnIonSource, createsOtherIonsAtEachStepOnEachLevelAndInEachPopulation)
+TEST(AnIonSource, createsOtherIonsForEachSeedStepLevelAndPopulation)
 {
     auto const dict = dictWith(uniformRate, {"sodium", "helium"});
     Patch_t patch{dict, wholeDomain}, later{dict, wholeDomain},
         finer{dict, wholeDomain, {}, {.isRootLevel = false, .level = 1}};
+    auto const dictWithOtherSeed = dictWith(uniformRate, {"sodium", "helium"}, 13);
+    Patch_t reseeded{dictWithOtherSeed, wholeDomain};
     Births_t{patch.ions, patch.boxing}.create(patch.ions, 0., dt);
+    Births_t{reseeded.ions, reseeded.boxing}.create(reseeded.ions, 0., dt);
     Births_t{later.ions, later.boxing}.create(later.ions, dt, 2 * dt);
     Births_t{finer.ions, finer.boxing}.create(finer.ions, 0., dt);
 
@@ -272,6 +276,7 @@ TEST(AnIonSource, createsOtherIonsAtEachStepOnEachLevelAndInEachPopulation)
                                        [&](auto const& other) { return other.delta == ion.delta; });
         });
     };
+    EXPECT_EQ(nbrInCommonWith(sortedIons({&reseeded})), 0);
     EXPECT_EQ(nbrInCommonWith(sortedIons({&later})), 0);
     EXPECT_EQ(nbrInCommonWith(sortedIons({&finer})), 0);
     EXPECT_EQ(nbrInCommonWith(sortedIons({&patch}, 1)), 0);
