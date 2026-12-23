@@ -238,6 +238,12 @@ class SphereMode:
         return field_of_potential(potential)
 
 
+def nodes_of_one_patch_only(component, ndim):
+    """All but the last node of a patch along the direction of this component of B: the next patch has
+    it too, and the sums would depend on the patches."""
+    return tuple(slice(-1) if axis == component else slice(None) for axis in "xyz"[:ndim])
+
+
 def decay_rate_error(test, radius, core_fraction, mode, exterior_ratio=40.0):
     """Relative error on the decay rate of the slowest mode, `radius` cells in the body."""
     box = 4 * radius
@@ -274,9 +280,11 @@ def decay_rate_error(test, radius, core_fraction, mode, exterior_ratio=40.0):
         variance = 0.0
         for component in mode.components:
             moments = np.zeros(3)
+            own_nodes = nodes_of_one_patch_only(component, mode.ndim)
             for _, nodes, field in test.domain_values(simulator, "EM_B", component):
-                in_core = distance_to(center, nodes) <= core_radius
-                moments += [np.sum(field[~in_core] ** power) for power in range(3)]
+                out_of_core = distance_to(center, nodes) > core_radius
+                values = field[own_nodes][out_of_core[own_nodes]]
+                moments += [np.sum(values**power) for power in range(3)]
             number, total, squares = test.sum_over_ranks(sim, moments)
             variance += squares / number - (total / number) ** 2
         return np.sqrt(variance)
