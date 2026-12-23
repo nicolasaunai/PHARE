@@ -246,7 +246,7 @@ def parameters_from(deck, options):
         if getattr(options, name):
             changes[changed] = value
     if options.no_fine_level:
-        changes["refined_regions"] = case.refined_regions[:-1]
+        changes |= variant(case, **changes).without_finest_level()
     return variant(case, **changes)
 
 

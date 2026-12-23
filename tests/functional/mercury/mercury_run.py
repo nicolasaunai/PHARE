@@ -258,6 +258,10 @@ class MercuryRun:
         }
         return {"refinement_boxes": boxes}
 
+    def without_finest_level(self):
+        """What to change for it, see variant."""
+        return {"refined_regions": self.refined_regions[:-1]}
+
     def nbr_cells(self, level):
         if level == 0:
             return prod(self.cells)

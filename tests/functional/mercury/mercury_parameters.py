@@ -2,7 +2,7 @@
 The parameters of the 2D runs of Mercury's magnetosphere, and what follows from them.
 
     Mercury2D   everything a run is made of, frozen; no PHARE in it
-    CASES       smoke, scan, showcase, southward
+    CASES       smoke, scan, showcase, bands, southward
 
 What they share with the 3D runs is in mercury_run.py. Frame: wind along +x, north along +y. R0 is the standoff distance
 expected for the dipole of the run: the box, the refined regions and the duration are given in R0
@@ -14,6 +14,7 @@ from functools import cached_property
 from math import ceil, sqrt
 from typing import ClassVar
 
+import mercury_level_edges as level_edges
 import mercury_references as references
 from mercury_run import (
     DENSITY_AT_REST,
@@ -26,8 +27,9 @@ from mercury_run import (
 )
 
 __all__ = [
-    "CASES", "DENSITY_AT_REST", "DENSITY_FLOOR", "PLANET_MARGIN_CELLS", "PLANET_RADIUS", "SCAN", "SHOWCASE", "SMOKE",
-    "SOUTHWARD", "STAIRCASES", "WIND", "Mercury2D", "Stair", "variant",
+    "BANDS", "BAND_DENSITIES", "CASES", "DENSITY_AT_REST", "DENSITY_FLOOR", "PLANET_MARGIN_CELLS", "PLANET_RADIUS",
+    "SCAN", "SHOCK_FINEST_LEVEL", "SHOWCASE", "SMOKE", "SOUTHWARD", "STAIRCASES", "TAG_BUFFER", "WIND", "Mercury2D",
+    "Stair", "variant",
 ]  # fmt: skip
 
 # The smallest scaled planet of the plan: its magnetopause is 20 d_i away or more
@@ -113,6 +115,31 @@ STAIRCASES = {
     },
 }
 
+# Levels that follow the bow shock and the magnetopause (Mercury2D.nbr_band_levels). Tags where a field changes by more than a
+# threshold per cell, over its value + a reference; read on dumps of showcase
+#   shock          Bz, over the wind's, for level 1 alone. The shock itself changes by 0.36 to 0.53 per cell of 1 d_i. The
+#                  threshold is far lower, under the waves of the sheath: level 1 then holds the WHOLE sheath, without a hole. It
+#                  must: where the plasma of a shock leaves the level that holds the shock, it is replaced by the ions of the
+#                  coarser level, half as hot (1D, milestone M6h). The wind stays under it: 0 to 2 cells tagged
+#   magnetopause   Bx and By of B1, over the field just inside it: up to 100 degrees from the wind on every level. The IMF is out of
+#                  the plane: the noise of the wind and of the sheath stays under 0.03
+SHOCK_FINEST_LEVEL = 1
+SHOCK_TAGS = {"threshold": 0.08, "ref_magnitude": 1.0, "finest_level": SHOCK_FINEST_LEVEL}
+MAGNETOPAUSE_TAGS = {"threshold": 0.08, "ref_magnitude": references.ram_pressure_field(WIND.V)}
+# Where they are looked for, d_i: on each side of the dipole, and behind the planet's centre. As far as the level 1 that was
+# found not to move the fronts (run179, shock and sheath on dx 0.5): the start's front is as high as the box, and level 1
+# must not come near to the damping layer
+SHOCK_BAND_HALF_HEIGHT = 80.0
+MAGNETOPAUSE_BAND_HALF_HEIGHT = 42.0
+BAND_ENDS = 40.0
+# Cells of the coarser level between the tags and the border: after a regrid, and always. The rule of mercury_level_edges.py asks
+# for 5.
+TAG_BUFFER = 8
+REGRID_MARGIN = level_edges.NEAREST_BORDER_CELLS
+# Of level 1, 2, 3, in d_i^2, planet included, and their mean density. Estimate from dumps of showcase, t = 6 to 150
+BAND_AREAS = (17000.0, 2500.0, 1500.0)
+BAND_DENSITIES = (1.5, 1.0, 0.6)
+
 
 @dataclass(frozen=True)
 class Mercury2D(MercuryRun):
@@ -132,6 +159,8 @@ class Mercury2D(MercuryRun):
     southward_IMF: float = 0.0
     # what each refined level is, from level 1: "magnetopause", a box that follows the standoff, or one of STAIRCASES
     refined_regions: tuple = ("magnetopause",)
+    # or, with refined_regions=(), how many levels follow the bow shock and the magnetopause in bands
+    nbr_band_levels: int = 0
 
     # in R0: 25 % beyond the farthest nose of BowShock2D, its downstream reference, 18 % beyond the
     # shock there: ample, that estimate is too large. The shock then leaves through the outflow face and not
@@ -148,6 +177,8 @@ class Mercury2D(MercuryRun):
     borders_may_hold_fronts: bool = False
 
     def __post_init__(self):
+        if self.refined_regions and self.nbr_band_levels:
+            raise ValueError("refined levels are boxes or bands: give refined_regions=() with nbr_band_levels")
         if not 0.0 <= self.southward_IMF <= 1.0:
             raise ValueError(
                 f"the southward part of a field of 1 is between 0 and 1, got {self.southward_IMF:g}. A northward "
@@ -217,6 +248,57 @@ class Mercury2D(MercuryRun):
     def refined_boxes(self, level):
         return self.stairs(level)
 
+    # ------------------------------------------------------------------------ levels in bands
+
+    @property
+    def nbr_levels(self):
+        return super().nbr_levels + self.nbr_band_levels
+
+    @property
+    def refinement(self):
+        if not self.nbr_band_levels:
+            return super().refinement
+        magnetopause_tags = {**MAGNETOPAUSE_TAGS, "region": self.magnetopause_band_region}
+        return {
+            "refinement": "tagging",
+            "max_nbr_levels": self.nbr_levels,
+            "tag_buffer": TAG_BUFFER,
+            "regrid_margin": REGRID_MARGIN,
+            "tagging": {
+                "method": "gradient-scale",
+                "quantities": {
+                    "Bx": magnetopause_tags,
+                    "By": magnetopause_tags,
+                    "Bz": {**SHOCK_TAGS, "region": self.shock_band_region},
+                },
+            },
+        }
+
+    @property
+    def shock_band_region(self):
+        return self._region_from_the_inflow_face(SHOCK_BAND_HALF_HEIGHT)
+
+    @property
+    def magnetopause_band_region(self):
+        return self._region_from_the_inflow_face(MAGNETOPAUSE_BAND_HALF_HEIGHT)
+
+    def _region_from_the_inflow_face(self, half_height):
+        """(lower, upper) corners in the domain, around the dipole's row."""
+        x_centre, y_dipole = self.centre[0], self.dipole.position[1]
+        return ((0.0, y_dipole - half_height), (x_centre + BAND_ENDS, y_dipole + half_height))
+
+    def without_finest_level(self):
+        """What to change for it, see variant."""
+        if self.nbr_band_levels:
+            return {"nbr_band_levels": self.nbr_band_levels - 1}
+        return super().without_finest_level()
+
+    def nbr_cells(self, level):
+        """An estimate for a level in bands."""
+        if level == 0 or not self.nbr_band_levels:
+            return super().nbr_cells(level)
+        return round(BAND_AREAS[level - 1] / self.mesh_size_of(level) ** 2)
+
 
 # The upstream edge of level 1, at 33 d_i, holds the bow shock 6 d_i short of its place; north and south level 1 ends
 # within 5 cells of the flanks of the magnetopause. Kept: the published numbers of scan refer to this box. The shock is
@@ -229,6 +311,16 @@ SHOWCASE = Mercury2D(
     refined_regions=("staircase", "staircase"),
     nbr_restart_files=20,
     max_core_hours=600.0,
+)
+
+# The same with levels that follow the fronts: level 1 the bow shock, the sheath and the magnetopause, the finer ones the
+# magnetopause alone. More levels with --nbr-band-levels
+BANDS = Mercury2D(
+    "bands",
+    refined_regions=(),
+    nbr_band_levels=2,
+    nbr_restart_files=20,
+    max_core_hours=900.0,
 )
 
 # The wind's field reconnects with the planet's, ahead of it and in the tail. In 2D no steady state exists with a
@@ -260,4 +352,4 @@ SMOKE = Mercury2D(
     borders_may_hold_fronts=True,
 )
 
-CASES = {case.name: case for case in (SMOKE, SCAN, SHOWCASE, SOUTHWARD)}
+CASES = {case.name: case for case in (SMOKE, SCAN, SHOWCASE, BANDS, SOUTHWARD)}
