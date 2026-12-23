@@ -289,20 +289,26 @@ def as_list_per_level(refinement_boxes):
     return list_per_level
 
 
-def shrink_by_nesting_buffer(coarser_box, nesting_buffer, level_domain_box, periodicities):
+def with_nesting_buffer(box, nesting_buffer, level_domain_box, periodicities):
     """
-    The region of coarser_box in which a finer box may lie.
-    Every edge is pulled in by the nesting buffer, except an edge lying on a
-    non-periodic domain face: a fine patch may touch the physical boundary
-    (tagging-driven refinement produces such patches), whereas a periodic edge
+    What the coarser level has to cover for a finer box to nest in it: the box and the nesting
+    buffer around it. The buffer stops at a non-periodic domain face: a fine patch may touch the
+    physical boundary (tagging-driven refinement produces such patches), whereas a periodic edge
     is not an edge and the fine level must nest properly across it.
     """
-    nonperiodic = ~np.asarray(periodicities, dtype=bool)
-    on_lower_face = nonperiodic & (coarser_box.lower == level_domain_box.lower)
-    on_upper_face = nonperiodic & (coarser_box.upper == level_domain_box.upper)
-    lower_buffer = np.where(on_lower_face, 0, nesting_buffer)
-    upper_buffer = np.where(on_upper_face, 0, nesting_buffer)
-    return Box(coarser_box.lower + lower_buffer, coarser_box.upper - upper_buffer)
+    buffered = boxm.grow(box, nesting_buffer)
+    # the box itself is never cut: one that leaves the domain is not covered
+    lower_in_domain = np.minimum(
+        box.lower, np.maximum(buffered.lower, level_domain_box.lower)
+    )
+    upper_in_domain = np.maximum(
+        box.upper, np.minimum(buffered.upper, level_domain_box.upper)
+    )
+    periodic = np.asarray(periodicities, dtype=bool)
+    return Box(
+        np.where(periodic, buffered.lower, lower_in_domain),
+        np.where(periodic, buffered.upper, upper_in_domain),
+    )
 
 
 def check_refinement_boxes(ndim, **kwargs):
@@ -349,14 +355,12 @@ def check_refinement_boxes(ndim, **kwargs):
             refined_coarser_boxes = boxes_per_level[ilvl]
             level_domain_box = boxm.refine(domain_box, refinement_ratio**ilvl)
 
-            coarse_nCell = 0
-            for refined_coarser in refined_coarser_boxes:
-                intersection = box * shrink_by_nesting_buffer(
-                    refined_coarser, nesting_buffer, level_domain_box, periodicities
-                )
-                coarse_nCell += 0 if intersection is None else intersection.nCells()
-
-            if coarse_nCell != box.nCells():
+            # the buffer may lie across coarser boxes that touch: they are one region
+            to_cover = with_nesting_buffer(
+                box, nesting_buffer, level_domain_box, periodicities
+            )
+            not_covered = to_cover - refined_coarser_boxes
+            if not_covered:
                 raise ValueError(
                     f"Box({box}) is incompatible with coarser boxes({refined_coarser_boxes}) and nest_buffer({nesting_buffer})"
                 )
