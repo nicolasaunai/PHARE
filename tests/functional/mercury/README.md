@@ -227,15 +227,16 @@ planet's terminator on. The wide wings are cheap: they are on level 0.
 No PHARE run has been made with it yet. Aizawa et al. 2021 case (a), with a planet of 8 d_i: B_eq = 10 B_IMF at R_M, core 0.8 R_M, dipole
 0.2 R_M north, wind V = 5. Expected standoff R0 = 11.36 d_i = 1.42 R_M, with the dipole that the core induces.
 
-| case | field of the wind | levels | core-hours, with the costs of 2D |
+| case | field of the wind | levels | core-hours, without and with ranks that wait |
 |---|---|---|---|
-| `smoke3d` | north | dx 2 / 1; every ingredient once, measures nothing | 0.3 |
-| `small3d` | north | dx 1 / 0.5 | 945 to 1170; 250 to 306 without level 1 |
+| `smoke3d` | north | dx 2 / 1; every ingredient once, measures nothing | 0.2 to 0.3 |
+| `small3d` | north | dx 1 / 0.5 | 739 to 1110; 191 to 286 without level 1 |
 | `small3d_south` | south | same | same |
 
-**The core-hours use the cost per push and per cell of 2D runs: the real ones are higher.** They are set at the top of
-`mercury_budget_3d.py`. If the budget then refuses the runs, from the least to the most harmful: `--particles-per-cell 30`
-(18 to 23 % less), `--run-length 23` (10 %), `--no-fine-level` (74 %, and 1.6 cells per mantle instead of 3.2).
+The cost of a push and of a cell are measured, on 8 ranks at most and in a uniform wind. **How long the ranks wait for the busiest one is not**: PHARE gives
+them equal numbers of cells, not of ions. The model of `m8/ranks_and_patches_3d.py` says 1.95 times for 192 ranks, and it said 1.3 to 2 times too much in 2D:
+the budget takes 1.5. At 1.95, 1440 core-hours. Memory: 37 GB, and 0.25 per rank. If a run is too long, from the least to the most harmful:
+`--run-length 23` (10 % less), `--particles-per-cell 30` (29 %), `--no-fine-level` (74 %, and 1.6 cells in the mantle instead of 3.2).
 
 **Both cases can be steady with a core**, unlike in 2D: lines go round a sphere, and those closed in the tail come back by the flanks.
 
@@ -251,7 +252,8 @@ The plan calls this run a demonstration of the code. It is one:
   band, 1.30 to 1.50 R_M, is 10.4 to 12 d_i here: 1.6 d_i wide, 3 cells of level 1. To be in it says that the pressure balance holds in 3D, that is of
   the dipole, the core and the wind's face, not that the kinetic physics is right. To be out of it says that something is wrong or that the size matters.
 - **The bow shock** (2.12 R_M in the codes, 1.99 to 2.21) is where the size should be seen first.
-- The mantle has 3.2 cells at dx = 0.5, and the surface is a staircase.
+- The mantle has 3.2 cells at dx = 0.5, and the surface is a staircase. The core on the mesh acts as a sphere half a cell smaller
+  (`m8/staircase_sphere.py`): 0.005 d_i on the standoff.
 - What can be measured: that a run stands, whether its start is forgotten, and the *difference* between a northward and a
   southward field.
 

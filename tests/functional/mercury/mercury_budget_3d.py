@@ -10,14 +10,22 @@ from typing import ClassVar
 import mercury_level_edges as level_edges
 import mercury_references as references
 import numpy as np
-from mercury_budget import SECONDS_PER_CELL_STEP, SECONDS_PER_PUSH, RunBudget
+from mercury_budget import RunBudget
 from mercury_run import DENSITY_AT_REST, WIND
 
-# The place to set the cost of 3D. These are the numbers of 2D, order 1, 4 refined particles: TOO SMALL for 3D, order 1,
-# 6 refined particles (8 nodes per particle for 4). To be replaced by measured ones
-SECONDS_PER_PUSH_3D = SECONDS_PER_PUSH
-SECONDS_PER_CELL_STEP_3D = SECONDS_PER_CELL_STEP
-BYTES_PER_PARTICLE_3D = 100
+# Measured with order 1, 6 refined particles, a uniform wind on a planet, patches of 12 cells (m8/cost_3d.txt). Per push,
+# 1 and 8 ranks: 0.38 and 0.40. Per cell and step of its level, exchanges included, 8 ranks. No rank waited for ions there
+SECONDS_PER_PUSH_3D = 0.38e-6
+SECONDS_PER_CELL_STEP_3D = 10.7e-6
+# The time of the busiest rank over the mean one. PHARE gives every rank as many cells, and the sheath has the ions. A
+# model of the patches of small3d on 192 ranks gives 1.95 (m8/ranks_and_patches_3d.py); in 2D the same model gave 1.3 to
+# 2 times what was then measured. NOT MEASURED in 3D
+LARGEST_WAIT_3D = 1.95 / 1.3
+BYTES_PER_PARTICLE_3D = 180
+BYTES_PER_CELL_3D = 5000
+RANK_ALONE_GB = 0.25  # each rank, before any cell
+
+BYTES_PER_SAVED_PARTICLE = 68  # weight, cell, place in it, velocity
 
 # In units of R0 / V. In 2D (MeasuredFronts2D) the nose of the shock stood from 99 / Omega_ci on
 STEADY_IN_2D = 99.0 * WIND.V / references.MeasuredFronts2D.STANDOFF
@@ -29,9 +37,7 @@ VALUES_PER_NODE = 7  # B1, bulk velocity, density
 
 
 class Budget3D(RunBudget):
-    SECONDS_PER_PUSH: ClassVar[tuple] = SECONDS_PER_PUSH_3D
-    SECONDS_PER_CELL_STEP: ClassVar[float] = SECONDS_PER_CELL_STEP_3D
-    BYTES_PER_PARTICLE: ClassVar[float] = BYTES_PER_PARTICLE_3D
+    COST_LABEL: ClassVar[str] = "cost, without and with ranks that wait"
 
     # ------------------------------------------------------------------------------- stability
 
@@ -100,6 +106,27 @@ class Budget3D(RunBudget):
         return np.mean(np.where(in_planet, 0.0, n))
 
     @property
+    def core_hours(self):
+        """(if no rank waits, if they wait for the busiest one as much as expected). Output not counted."""
+        seconds = self.nbr_pushes * SECONDS_PER_PUSH_3D + self.nbr_cell_steps * SECONDS_PER_CELL_STEP_3D
+        return (seconds / 3600.0, LARGEST_WAIT_3D * seconds / 3600.0)
+
+    @property
+    def memory_GB(self):
+        """Of the particles and the cells, all ranks together: RANK_ALONE_GB per rank on top."""
+        cells = sum(self.parameters.nbr_cells(level) for level in self._levels)
+        return (self._nbr_particles_in_all * BYTES_PER_PARTICLE_3D + cells * BYTES_PER_CELL_3D) / 1e9
+
+    @property
+    def _nbr_particles_in_all(self):
+        return sum(self.nbr_particles(level) for level in self._levels)
+
+    @property
+    def checkpoint_GB(self):
+        """The ions alone."""
+        return self._nbr_particles_in_all * BYTES_PER_SAVED_PARTICLE / 1e9
+
+    @property
     def files_GB(self):
         """All the dumps of the fields, the ghost nodes of patches of the largest size included. No checkpoint."""
         p = self.parameters
@@ -161,8 +188,9 @@ class Budget3D(RunBudget):
             *self._rows_of_crossings(),
             ("shock height at the outflow face", f"{self.shock_height_at_outflow:.0f} d_i"),
             *self._rows_of_cost(),
+            ("memory of each rank on top", f"{RANK_ALONE_GB} GB"),
             ("files of the fields", f"{self.files_GB:.0f} GB in {len(p.dump_times)} dumps"),
-            ("checkpoints", f"{p.nbr_restart_files}, each about as large as the memory"),
+            ("checkpoints", f"{p.nbr_restart_files}, {self.checkpoint_GB:.0f} GB of ions in each"),
         ]  # fmt: skip
 
     def _rows_of_crossings(self):
