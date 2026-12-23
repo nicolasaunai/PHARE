@@ -164,6 +164,10 @@ The file name is fixed by the diagnostic you asked for. The getter fails with
      - ``InfoDiagnostics("absorbed_ions")``; no time given, the totals at all
        the written times (see :doc:`/user_guide/planet`)
      - ``absorbed_ions.h5``
+   * - ``GetCreatedIons(pop)``
+     - ``InfoDiagnostics("created_ions")``; as ``GetAbsorbedIons`` (see
+       :doc:`/user_guide/hybrid_inputs`)
+     - ``created_ions.h5``
    * - ``GetMHDrho``, ``GetMHDV``, ``GetMHDP``, ``GetMHDrhoV``, ``GetMHDEtot``
      - ``MHDDiagnostics`` with quantity ``rho``, ``V``, ``P``, ``rhoV``, ``Etot``
      - ``mhd_rho.h5``, ``mhd_V.h5``, ``mhd_P.h5``, ``mhd_rhoV.h5``, ``mhd_Etot.h5``
