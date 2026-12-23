@@ -20,11 +20,16 @@ from tests.simulator import SimulatorTest
 
 ph.NO_GUI()
 
-reflective_box = {
-    f"{direction}{side}": {"type": "reflective"}
-    for direction in "xy"
-    for side in ("lower", "upper")
-}
+
+def reflective_faces(directions):
+    return {
+        f"{direction}{side}": {"type": "reflective"}
+        for direction in directions
+        for side in ("lower", "upper")
+    }
+
+
+reflective_box = reflective_faces("xy")
 
 
 def population(density, ppc=20, bulk=(0.0, 0.0, 0.0), thermal=0.3, charge=1, mass=1):
@@ -266,40 +271,63 @@ class DipoleTest(HybridExternalFieldTest):
     northward = (0.0, -2.0 * np.pi * dipole_strength)
 
     def cold_deck(self, **kwargs):
-        return dict(
-            populations={"protons": population(1.0, ppc=10, thermal=0.0)},
-            Te=0.0,
-            cells=(40, 40),
-            dl=(0.4, 0.4),
-            time_step=0.001,
-            domain_boundaries=reflective_box,
-            refinement_boxes={"L0": {"B0": [(10, 10), (29, 29)]}},
+        return {
+            **dict(
+                populations={"protons": population(1.0, ppc=10, thermal=0.0)},
+                Te=0.0,
+                cells=(40, 40),
+                dl=(0.4, 0.4),
+                time_step=0.001,
+                domain_boundaries=reflective_box,
+                refinement_boxes={"L0": {"B0": [(10, 10), (29, 29)]}},
+                external_field=partial(
+                    ph.DipoleExternalField,
+                    position=(8.0, 8.0),
+                    moment=self.northward,
+                    radius=2.0,
+                ),
+            ),
+            **kwargs,
+        }
+
+    def cold_deck_3d(self, **kwargs):
+        """Half as many cells per direction, for the same box and the same places."""
+        return self.cold_deck(
+            populations={"protons": population(1.0, ppc=2, thermal=0.0)},
+            cells=(20, 20, 20),
+            dl=(0.8, 0.8, 0.8),
+            domain_boundaries=reflective_faces("xyz"),
+            refinement_boxes={"L0": {"B0": [(5, 5, 5), (14, 14, 14)]}},
             external_field=partial(
                 ph.DipoleExternalField,
-                position=(8.0, 8.0),
-                moment=self.northward,
+                position=(8.0, 8.0, 8.0),
+                moment=(0.0, 0.0, -4.0 * np.pi * self.dipole_strength),
                 radius=2.0,
             ),
             **kwargs,
         )
 
-    def test_cold_plasma_at_rest_stays_at_rest(self):
+    @data(2, 3)
+    def test_cold_plasma_at_rest_stays_at_rest(self, ndim):
         """No motion source: E, B1 and the velocities are 0, not small, on every level. A curl
         of B0 in the current of Ohm's law or of the friction would move the ions, a B0 refined
         or averaged between the levels would make a B1."""
+        cold_deck = self.cold_deck if ndim == 2 else self.cold_deck_3d
         run, times = self.run_deck(
-            "cold_dipole",
-            dumped_steps=(0, 10),
+            f"cold_dipole_{ndim}d",
+            dumped_steps=(0, 10 if ndim == 2 else 4),
             em_quantities=("E", "B1"),
-            **self.cold_deck(resistivity=0.02, hyper_resistivity=1e-3),
+            **cold_deck(resistivity=0.02, hyper_resistivity=1e-3),
         )
         for time in times:
-            for hierarchy in (
+            hierarchies = [
                 run.GetB1(time, all_primal=False),
                 run.GetE(time, all_primal=False),
                 run._master().GetVi(time),
-                run._master().GetJ(time, all_primal=False),
-            ):
+            ]
+            if ndim == 2:  # the older reader has no J in 3D
+                hierarchies.append(run._master().GetJ(time, all_primal=False))
+            for hierarchy in hierarchies:
                 levels = hierarchy.levels(time)
                 self.assertEqual(len(levels), 2)
                 for level in levels.values():
@@ -309,7 +337,29 @@ class DipoleTest(HybridExternalFieldTest):
                                 pd.dataset[:], 0.0, err_msg=name
                             )
             J = run.GetJ(time)  # the new reader takes the curl of B1 as well
-            self.assertEqual(float(abs(J["z"]).max()), 0.0)
+            for component in "xyz":
+                self.assertEqual(float(abs(J[component]).max()), 0.0)
+
+    def test_total_field_is_the_dipole_in_3d(self):
+        """The total field in the files is north at the equator, M / r^3, and 2 M / r^3 to the south
+        at the poles, within the truncation of a discrete curl: h^2 / 24 of two third derivatives of A,
+        which are fourth ones of M / r, at most 4! M / r^5 within half a cell."""
+        run, times = self.run_deck(
+            "dipole_field_3d", dumped_steps=(0, 1), **self.cold_deck_3d()
+        )
+        M = self.dipole_strength
+        for ilvl, level in run.GetB(times[0], all_primal=False).levels(times[0]).items():
+            mesh, nbr_checked = 0.8 / 2**ilvl, 0
+            for patch in level.patches:
+                Bz = patch.patch_datas["Bz"]
+                x, y, z = (c - 8.0 for c in Bz.meshgrid())
+                r = np.sqrt(x**2 + y**2 + z**2)
+                around = r > 3.0
+                expected = M * (1 / r**3 - 3 * z**2 / r**5)
+                truncation = 2 * mesh**2 * M / (r - mesh / 2) ** 5
+                self.assertTrue(np.all((abs(Bz.dataset[:] - expected) < truncation)[around]))
+                nbr_checked += np.count_nonzero(around & (truncation < 0.2 * M / r**3))
+            self.assertGreater(nbr_checked, 0)
 
     def test_total_field_is_the_dipole(self):
         """The compiled dipole points to +y on the equator for a moment along -y, B is the

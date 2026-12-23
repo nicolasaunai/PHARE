@@ -11,7 +11,8 @@ an angle a of the x axis:
                            b = (cos(a) cos(ky dx/2), sin(a) cos(kx dx/2))
 
 (the cosines come from the averages of J from the edges to the nodes of B, and back). The largest value is
-K = 4, for B along an axis. The electrons are cold and the ions at rest, so that nothing moves but
+K = 4, for B along an axis. In 3D |k| has a third component, and b one more factor, cos(kz dz/2): for the B
+of these tests the largest value is that of 2D, at kz = 0. The electrons are cold and the ions at rest, so that nothing moves but
 the waves of the small out-of-plane field given at the start.
 """
 
@@ -79,6 +80,7 @@ class HallLimiterTest(SimulatorTest):
         seed=seed_amplitude,
         electrons=None,
         external_field=None,
+        nbr_cells=None,
         **simulation,
     ):
         """The values of B at the start and at the end, all the levels and components together.
@@ -87,7 +89,7 @@ class HallLimiterTest(SimulatorTest):
         ph.global_vars.sim = None
         ndim = simulation.pop("ndim", 2)
         sim = self.simulation(
-            cells=(cells,) * ndim,
+            cells=nbr_cells or (cells,) * ndim,
             dl=(dx,) * ndim,
             time_step=time_step,
             time_step_nbr=nbr_steps,
@@ -161,6 +163,8 @@ class WhistlerBoundaryTest(HallLimiterTest):
             refinement_boxes={"L0": {"B0": [(5, 5), (14, 14)]}},
             nbr_steps=9,
         ),
+        dict(angle=0.0, ndim=3, nbr_cells=(12, 10, 10), ppc=100),
+        dict(angle=np.pi / 6, ndim=3, nbr_cells=(12, 10, 10), ppc=100),
     )
     def test_the_boundary_is_2(self, case):
         """The amplitude of the fastest wave is multiplied by 0.7 at 1.8 and 1.5 at 2.2."""
@@ -215,6 +219,31 @@ class LowDensityTest(HallLimiterTest):
         if case.pop("external", False):
             case["external_field"] = self.all_external
         self.assertLess(self.rms_after(200, hall_limiter=True, **case), 0.05)
+
+    def test_with_the_limiter_a_3d_run_does_not_blow_up(self):
+        """B along no axis. w dt of the fastest whistler is over 12 without the limiter, at most 2 with it:
+        the bound for any B and n in 2D and 3D, 1 where they are uniform. Without it the ions cross 2 cells
+        at the third step, an error."""
+        deck = dict(
+            ndim=3,
+            nbr_cells=(20, 10, 10),
+            density=lambda x, y, z: with_a_void(x, y),
+            ppc=20,
+            B=(0.7, 0.5, lambda x, y, z: 0.5 + noise(seed_amplitude)(x, y, z)),
+        )
+        electrons = {"Te": 0.1, "density_floor": 0.01}
+        without, limited = (
+            self.rms_change(
+                "low_density_3d",
+                nbr_steps=nbr_steps,
+                electrons={**electrons, "hall_limiter": hall_limiter},
+                **{**self.deck, **deck},
+            )
+            for hall_limiter, nbr_steps in ((False, 2), (True, 100))
+        )
+        print(f"LIMITER 3D rms change of B: without, 2 steps {without:.3f}; with, 100 steps {limited:.4f}")
+        self.assertGreater(without, 0.1)
+        self.assertLess(limited, 0.05)
 
     @data(False, True)
     def test_the_limited_density_is_4_dt_B_over_dx2_on_all_levels(self, external):
