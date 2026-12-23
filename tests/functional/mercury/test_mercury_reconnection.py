@@ -16,8 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import mercury_reconnection as reconnection
 import numpy as np
+from made_up_run import MadeUpRun
 from mercury_parameters import SCAN, WIND, variant
-from test_mercury_2d import MadeUpRun, x_faces, y_faces
+from test_mercury_2d import x_faces, y_faces
 
 from pyphare.pharesee.run import Run
 
@@ -54,7 +55,7 @@ class FluxFunctionTest(unittest.TestCase):
     def test_read_from_a_run(self):
         """The start of the made-up run: B along z in the wind, no flux ahead of the front, M / r on the planet."""
         with tempfile.TemporaryDirectory() as directory:
-            MadeUpRun(directory)
+            MadeUpRun(directory, SCAN, shock_distance=62.0)
             flux = reconnection.read_flux_function(Run(directory), SCAN, 1.0)
         self.assertEqual(flux.A_z.shape, (SCAN.cells[0] + 1, SCAN.cells[1] + 1))
         ahead = flux.x < SCAN.start.x_plane - SCAN.start.transition_width

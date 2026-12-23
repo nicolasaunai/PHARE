@@ -21,12 +21,12 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import derive_bow_shock_2d as gas
-import h5py
 import mercury_2d_look as look
 import mercury_deck as deck
 import mercury_level_edges as level_edges
 import mercury_references as references
 import numpy as np
+from made_up_run import MadeUpRun
 from mercury_2d import DECK
 from mercury_budget import Budget, BudgetError
 from mercury_fields import MagnetosphereSides
@@ -759,122 +759,24 @@ class SimulationTest(unittest.TestCase):
 # ----------------------------------------------------------------- the analysis, on a made-up run
 
 
-class MadeUpRun:
-    """The files a scan run would write, with a known answer: the start of the deck, which has its
-    current sheet at the standoff, and a bow shock added in front of it at 'shock_distance'.
-    Two levels, one patch each. Bz follows the density in the wind."""
-
-    shock_distance = 62.0
-    compression = references.perpendicular_shock_compression(5.0, 0.65, 0.65)
-    absorbed_per_time = 30.0  # 1/5 of n V 2 R_M = 150
-    times = (0.0, 1.0, 2.0, 3.0)
-    ghosts = 2
-
-    def __init__(self, directory):
-        self.directory = Path(directory)
-        deck.save_parameters(SCAN, self.directory)
-        self._write("EM_B1", "EM_B1", self._magnetic_field(total=False), YEE_B)
-        self._write("EM_B", "EM_B", self._magnetic_field(total=True), YEE_B)
-        V = [lambda x, y: SCAN.start.velocity_functions()[0](x, y) / self._shock_density(x)]
-        V += [lambda x, y: 0.0 * x] * 2
-        self._write("ions_bulkVelocity", "bulkVelocity", V, NODES * 3)
-        self._write("ions_charge_density", "charge_density", [self._density], NODES)
-        self._write_absorbed_ions()
-
-    def _shock_density(self, x):
-        ramp = np.tanh((x - SCAN.centre[0] + self.shock_distance) / 2.0)
-        return 1.0 + 0.5 * (self.compression - 1.0) * (1.0 + ramp)
-
-    def _density(self, x, y):
-        return SCAN.start.density_function()(x, y) * self._shock_density(x)
-
-    def _magnetic_field(self, total):
-        def component(i):
-            def value(x, y):
-                B = SCAN.start.magnetic_functions()[i](x, y)
-                if i == 2:
-                    B = B * self._shock_density(x)
-                return B + (SCAN_B0(x, y)[i] if total else 0.0)
-
-            return value
-
-        return [component(i) for i in range(3)]
-
-    def _patches(self):
-        yield 0, (0, 0), np.array(SCAN.cells) - 1
-        ((lower, upper),) = np.array(SCAN.refinement_boxes(1))
-        yield 1, 2 * lower, 2 * upper + 1
-
-    def _write(self, stem, dataset, components, centerings):
-        with h5py.File(self.directory / f"{stem}.h5", "w") as file:
-            file.attrs.update(
-                cell_width=[SCAN.mesh_size] * 2,
-                domain_box=np.array(SCAN.cells, dtype=np.int32) - 1,
-                dimension=np.uint64(2),
-                interpOrder=np.uint64(1),
-                layoutType="yee",
-                origin=[0.0, 0.0],
-                periodicities=np.array([0, 0], dtype=np.int32),
-            )
-            if stem == "EM_B":
-                file.attrs["external_field_in_B"] = np.uint64(1)
-            for time in self.times:
-                for level, lower, upper in self._patches():
-                    patch = file.create_group(f"t/{time:.10f}/pl{level}/p0#0")
-                    self._fill(patch, dataset, components, centerings, level, lower, upper)
-
-    def _fill(self, patch, dataset, components, centerings, level, lower, upper):
-        dx = SCAN.mesh_size_of(level)
-        patch.attrs.update(
-            lower=np.array(lower, dtype=np.int32),
-            upper=np.array(upper, dtype=np.int32),
-            nbrCells=np.array(upper - lower + 1, dtype=np.uint32),
-            origin=np.array(lower) * dx,
-            mpi_rank=np.uint64(0),
-        )
-        names = [dataset] if len(components) == 1 else [f"{dataset}_{c}" for c in "xyz"]
-        for name, component, centering in zip(names, components, centerings, strict=True):
-            x, y = np.meshgrid(
-                *(
-                    (np.arange(lo - self.ghosts, hi + 1 + self.ghosts + is_primal)
-                     + (0.0 if is_primal else 0.5)) * dx
-                    for lo, hi, is_primal in zip(lower, upper, centering)
-                ),
-                indexing="ij",
-            )  # fmt: skip
-            values = patch.create_dataset(name, data=component(x, y).astype(np.float32))
-            values.attrs["ghosts"] = np.uint64(self.ghosts)
-
-    def _write_absorbed_ions(self):
-        with h5py.File(self.directory / "absorbed_ions.h5", "w") as file:
-            for time in self.times:
-                mass = self.absorbed_per_time * time
-                file.create_group(f"t/{time:.10f}/protons").attrs.update(
-                    particles=int(mass), mass=mass, momentum=[mass, 0.0, 0.0], kinetic_energy=mass
-                )
-
-
-# where each component is on the mesh: (primal along x, primal along y)
-YEE_B = ((True, False), (False, True), (False, False))
-NODES = ((True, True),)
-
-
 class LookTest(unittest.TestCase):
     """mercury_2d_look.py through pharesee's own reader."""
+
+    shock_distance = 62.0
 
     @classmethod
     def setUpClass(cls):
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
         cls.path = Path(directory.name)
-        MadeUpRun(cls.path)
+        MadeUpRun(cls.path, SCAN, shock_distance=cls.shock_distance)
         cls.run_ = Run(str(cls.path))
         cls.times = np.array(MadeUpRun.times)
 
     def test_boundaries(self):
         history = look.subsolar_history(self.run_, SCAN, self.times)
         shock, magnetopause = look.boundaries(history, SCAN, (0.0, 3.0))
-        self.assertAlmostEqual(shock.distance, MadeUpRun.shock_distance, delta=0.1)
+        self.assertAlmostEqual(shock.distance, self.shock_distance, delta=0.1)
         # the middle of the sheet of the start, to a cell of level 1
         self.assertAlmostEqual(magnetopause.distance, SCAN.standoff, delta=0.5)
         self.assertAlmostEqual(magnetopause.drift, 0.0)
