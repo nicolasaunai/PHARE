@@ -682,6 +682,22 @@ class TestSimulation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._boxes_sim({"L0": level1, "L1": inside_interior_x_buffer})
 
+    def test_refinement_box_across_two_touching_coarser_boxes(self):
+        # level 1 is a staircase: its boxes touch at level-1 x = 40, and both hold y 24..35
+        narrow, wide = [(10, 12), (19, 17)], [(20, 10), (30, 20)]
+        level1 = {"B0": narrow, "B1": wide}
+
+        across_the_seam = {"B0": [(30, 25), (50, 34)]}
+        self._boxes_sim({"L0": level1, "L1": across_the_seam})
+
+        in_the_buffer_of_the_narrow_box = {"B0": [(30, 24), (50, 34)]}
+        with self.assertRaises(ValueError):
+            self._boxes_sim({"L0": level1, "L1": in_the_buffer_of_the_narrow_box})
+
+        one_cell_apart = {"B0": [(9, 12), (18, 17)], "B1": wide}
+        with self.assertRaises(ValueError):
+            self._boxes_sim({"L0": one_cell_apart, "L1": across_the_seam})
+
     def test_denoise_reaches_model_keys_with_model_defaults(self):
         def one(*xyz):
             return 1.0 + 0.0 * xyz[0]
