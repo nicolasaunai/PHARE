@@ -134,6 +134,47 @@ class PlanetTest(unittest.TestCase):
         declare_simulation()
         Planet(center=(4.0, 16.0), radius=3.0)
 
+    # In cells of L0 this planet goes from (14, 13) to (26, 25); in cells of L1 from (28, 27) to (52, 51)
+    off_the_grid = {"center": (10.1, 9.9), "radius": 3.0}
+    crossed_by = {"L0": [((20, 5), (35, 35))]}
+
+    def declare_with_boxes(self, boxes, **interior):
+        declare_simulation(
+            refinement_boxes={
+                level: {f"B{i}": [*box] for i, box in enumerate(of_level)}
+                for level, of_level in boxes.items()
+            }
+        )
+        return Planet(**self.off_the_grid, **interior)
+
+    @data(
+        {"L0": [((12, 11), (28, 27))]},
+        {"L0": [((12, 11), (19, 27)), ((20, 11), (28, 27))]},
+        {"L0": [((29, 5), (36, 35))]},  # keeps clear of it
+        {"L0": [((8, 8), (32, 32))], "L1": [((26, 25), (54, 53))]},
+    )
+    def test_accepts_a_level_around_its_mantle_or_clear_of_it(self, boxes):
+        self.declare_with_boxes(boxes, mantle_resistivity=1.0)
+
+    @data(
+        {"L0": [((13, 11), (28, 27))]},
+        {"L0": [((12, 12), (28, 27))]},
+        {"L0": [((12, 11), (27, 27))]},
+        {"L0": [((12, 11), (28, 26))]},
+        {"L0": [((12, 11), (19, 27)), ((21, 11), (28, 27))]},
+        {"L0": [((28, 5), (36, 35))]},
+        {"L0": [((17, 16), (23, 22))]},  # inside
+        crossed_by,
+        {"L0": [((8, 8), (32, 32))], "L1": [((27, 25), (54, 53))]},
+    )
+    def test_refuses_a_level_whose_border_crosses_its_mantle(self, boxes):
+        with self.assertRaisesRegex(ValueError, f"refined level {len(boxes)} crosses"):
+            self.declare_with_boxes(boxes, core_radius=2.0, mantle_resistivity=1.0)
+
+    def test_a_border_may_cross_it_if_it_has_no_mantle(self):
+        self.declare_with_boxes(self.crossed_by)
+        self.declare_with_boxes(self.crossed_by, core_radius=3.0)
+
     def test_needs_a_simulation(self):
         global_vars.sim = None
         with self.assertRaises(RuntimeError):

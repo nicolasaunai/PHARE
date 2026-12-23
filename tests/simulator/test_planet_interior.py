@@ -390,18 +390,20 @@ class PlanetInAPlasmaTest(PlanetInAPlasmaBase):
 
     @data("enclosing", "crossing", "three_levels", None)
     def test_field_of_the_core_never_changes(self, box):
-        """On every level, bit for bit, even with a level border in the core."""
+        """On every level, bit for bit. The 'crossing' box has its border in the core: the planet is then
+        all core, since such a border is refused with a mantle."""
+        planet = {**self.disc, "core_radius": 5.3} if box == "crossing" else self.planet
         refinement = {"refinement_boxes": self.boxes[box]} if box else {}
         steps = 20 if box == "three_levels" else 60
-        sim = self.wind_deck(f"frozen_{box}", steps=steps, **refinement)
+        sim = self.wind_deck(f"frozen_{box}", planet, steps=steps, **refinement)
         simulator = Simulator(sim).initialize()
-        initial = self.core_field(simulator, self.planet)
+        initial = self.core_field(simulator, planet)
         nbr_levels = 1 + len(self.boxes[box]) if box else 1
         nbr_faces = [sum(key[0] == i for key in initial) for i in range(nbr_levels)]
         self.assertTrue(np.all(self.sum_over_ranks(sim, nbr_faces) > 50))
         for _ in range(steps):
             simulator.advance()
-            self.assertEqual(self.core_field(simulator, self.planet), initial)
+            self.assertEqual(self.core_field(simulator, planet), initial)
         simulator.reset()
 
     def test_what_is_absorbed_is_what_the_box_loses(self):

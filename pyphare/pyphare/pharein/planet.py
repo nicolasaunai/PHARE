@@ -12,6 +12,8 @@ from . import boundary, global_vars
 
 _CPPDICT_PATH = "simulation/planet"
 _MIN_CELLS_TO_FACES = 2
+# minCellsToLevelBorder of amr/tagging/planet_tags.hpp, which says why
+_MIN_CELLS_TO_LEVEL_BORDERS = 2
 
 
 def _is_finite_number(value):
@@ -89,6 +91,43 @@ def _check_away_from_faces(center, radius, sim):
         )
 
 
+def _cells_near_planet(center, radius, mesh_size):
+    """Indices, one row per cell, of those within _MIN_CELLS_TO_LEVEL_BORDERS cells of the planet."""
+    center = np.array(center)
+    margin = _MIN_CELLS_TO_LEVEL_BORDERS
+    # one cell more: a planet that ends on a face touches the cell beyond
+    lowest = np.floor((center - radius) / mesh_size).astype(int) - margin - 1
+    highest = np.floor((center + radius) / mesh_size).astype(int) + margin + 1
+    around = [np.arange(low, high + 1) for low, high in zip(lowest, highest)]
+    cells = np.stack(np.meshgrid(*around, indexing="ij"), axis=-1).reshape(-1, len(center))
+    nearest = np.clip(center, (cells - margin) * mesh_size, (cells + 1 + margin) * mesh_size)
+    return cells[np.sum((nearest - center) ** 2, axis=-1) <= radius**2]
+
+
+def _are_in_a_box(cells, boxes):
+    """Mask of the cells, one per row, that one of the boxes holds."""
+    in_each_box = [np.all((cells >= box.lower) & (cells <= box.upper), axis=-1) for box in boxes]
+    return np.any(in_each_box, axis=0)
+
+
+def _check_away_from_level_borders(center, radius, sim):
+    """Next to a border of a refined level that crosses the mantle, the ions would feel eta_m J.
+    With tagging the refined levels cover the planet by themselves."""
+    for level_key, boxes in (sim.refinement_boxes or {}).items():
+        level = int(level_key[1:])
+        mesh_size = np.array(sim.dl) / sim.refinement_ratio**level
+        near_planet = _cells_near_planet(center, radius, mesh_size)
+        is_refined = _are_in_a_box(near_planet, boxes)
+        border_is_too_close = is_refined.any() and not is_refined.all()
+        if border_is_too_close:
+            raise ValueError(
+                f"Error: the border of refined level {level + 1} crosses a planet with a mantle, or"
+                f" is less than {_MIN_CELLS_TO_LEVEL_BORDERS} cells of level {level} away from it:"
+                f" the boxes of L{level} must cover the cells from {near_planet.min(axis=0).tolist()}"
+                f" to {near_planet.max(axis=0).tolist()}, the planet and its margin, or none of them"
+            )
+
+
 class Planet:
     """
     A body that absorbs the ions of a Hybrid simulation: a disc in 2D, a sphere in 3D.
@@ -102,6 +141,10 @@ class Planet:
     (``core_radius``), where the electric field is 0, in a resistive mantle
     (``mantle_resistivity``), where it is ``mantle_resistivity * J`` plus the electron pressure
     term. To give it an interior, give at least one of the two.
+
+    The border of a refined level must not cross a mantle, and no level may appear over a core
+    during the run. With ``refinement="tagging"`` the refined levels, up to ``max_nbr_levels``, cover
+    a body that has an interior from the start. ``refinement_boxes`` that cross a mantle are refused.
 
     What is absorbed is written by ``ph.InfoDiagnostics(quantity="absorbed_ions")``.
 
@@ -149,6 +192,8 @@ class Planet:
         _check_away_from_faces(self.center, self.radius, sim)
         if self.has_interior():
             _check_away_from_layers(self.center, self.radius, sim)
+        if self.mantle_resistivity is not None:
+            _check_away_from_level_borders(self.center, self.radius, sim)
 
         sim.set_planet(self)
 
