@@ -233,7 +233,9 @@ plasma stays neutral. The momentum that the new ions take from the electric fiel
 mass, momentum and kinetic energy, over the whole domain: the counterpart of
 ``GetAbsorbedIons`` (see :doc:`planet`).
 
-A restarted run draws the same ions as if it had not stopped. The rate may be changed at a restart, or a
+A restarted run draws the same ions as an uninterrupted one if both have the same refined levels at the
+same times: with fixed boxes, or with tagging and ``regrid="always"``. The default, ``"auto"``, also uses
+measured computing times, so the levels may differ. The rate may be changed at a restart, or a
 source given to a population that had none. But a run cannot go on with a population that its restart
 files do not have.
 

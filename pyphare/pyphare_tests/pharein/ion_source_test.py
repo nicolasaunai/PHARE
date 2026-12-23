@@ -88,6 +88,9 @@ class IonSourceTest(unittest.TestCase):
         dict(weight=float("inf")),
         dict(weight=None),
         dict(velocity=(1.0, 0.0)),
+        dict(velocity=1.0),
+        dict(velocity=None),
+        dict(velocity=(1.0, (2.0, 3.0), 0.0)),
         dict(velocity=(1.0, 0.0, float("nan"))),
         dict(charge=1),  # that of the population
     )
@@ -120,6 +123,11 @@ class IonSourceTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "source"):
             ph.InfoDiagnostics(quantity="created_ions")
         ph.MaxwellianFluidModel(protons={})
+        with self.assertRaisesRegex(RuntimeError, "source"):
+            ph.InfoDiagnostics(quantity="created_ions")
+
+        declare_simulation()
+        ph.UniformModel()
         with self.assertRaisesRegex(RuntimeError, "source"):
             ph.InfoDiagnostics(quantity="created_ions")
 
