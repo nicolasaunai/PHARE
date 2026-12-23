@@ -4,7 +4,8 @@ With `refinement="tagging"`, refined regions are not given by the user but found
 itself. At initialization and whenever the hierarchy is regridded, a criterion is evaluated in every
 cell of a level. The cells where it is met are tagged, grown by `tag_buffer` cells, and clustered
 into the patches of the next finer level. Refined regions therefore follow the structures of the
-solution as it evolves.
+solution as it evolves. With a planet that has a core or a mantle, the refined levels also cover
+it, whatever the criterion: see {doc}`planet`.
 
 This page gives the syntax. The criteria are defined in {ref}`tagging-for-refinement`.
 
