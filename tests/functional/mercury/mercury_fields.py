@@ -180,7 +180,10 @@ class ImageDipoleStart:
     This squeezes into the mantle the image field that would cross the core. grad chi takes from
     A1 what makes no field but would be turned into one by the taper.
 
-    IMF. Along x it goes through, except the core. Its transverse part stops at the plane.
+    IMF. Along x it goes through, except the core. In 3D its transverse part stops at the plane. In 2D
+    only Bz does: a field in the plane is everywhere from the start, except the core. Uniform, it makes no
+    current, and the magnetosphere is open. Stopped at the plane, all its flux would have to go round the
+    magnetosphere, as a Bx on the sides that grows downstream.
 
     mesh_size. None: B1 is the exact curl of A1, so its divergence on a mesh is a truncation
     error. The mesh size of level 0: B1 is the centred difference of A1, so on the faces of
@@ -216,11 +219,10 @@ class ImageDipoleStart:
             raise ValueError(f"mesh_size must have {self.ndim} values, got {self.mesh_size}")
 
     def _check_sides(self):
-        IMF_x, IMF_y, _ = self.wind.IMF
         if self.ndim != 2:
             raise ValueError("the sides of the start are written in 2D only")
-        if IMF_x != 0 or IMF_y != 0:
-            raise ValueError("the sides of the start need an IMF along z")
+        if self.wind.IMF[0] != 0:
+            raise ValueError("the sides of the start need an IMF across the wind")
         if self.sides.inner < self.planet.radius:
             raise ValueError("the sides of the start must stay out of the planet")
 
@@ -282,7 +284,7 @@ class ImageDipoleStart:
         return (
             inside_sides * A_dipoles
             - self.dipole.potential(*coordinates)
-            + self._imf_potential(coordinates, inside_sides * X)
+            + self._imf_potential(coordinates, X, inside_sides)
             - self._grad_chi(coordinates)
         )
 
@@ -291,17 +293,19 @@ class ImageDipoleStart:
         x_dipole, *transverse = self.dipole.position
         return Dipole((2.0 * self.x_plane - x_dipole, *transverse), self.dipole.moment, 0.0)
 
-    def _imf_potential(self, coordinates, X):
+    def _imf_potential(self, coordinates, X, inside_sides):
+        """0 at the planet's centre, for the taper."""
         IMF_x, IMF_y, IMF_z = self.wind.IMF
         x = coordinates[0]
+        nothing = 0.0 * x
         r = self._from_centre(coordinates)
+        # X is x in the magnetosphere: what derives from this distance is 0 there. For Bz = dA_y/dx the
+        # weight of the sides does not matter
+        ahead_of_plane = x - inside_sides * X
         if self.ndim == 2:
-            along_x = _as_vectors([0.0 * x, 0.0 * x, r[1]])
-        else:
-            along_x = 0.5 * _as_vectors([0.0 * x, -r[2], r[1]])
-        # X is x in the magnetosphere: the transverse potential, hence the IMF, is 0 there. With
-        # sides only A_y is left, and Bz = dA_y/dx whatever their weight in X
-        transverse = _as_vectors([0.0 * x, IMF_z * (x - X), -IMF_y * (x - X)])
+            return _as_vectors([nothing, IMF_z * ahead_of_plane, IMF_x * r[1] - IMF_y * r[0]])
+        along_x = 0.5 * _as_vectors([nothing, -r[2], r[1]])
+        transverse = _as_vectors([nothing, IMF_z * ahead_of_plane, -IMF_y * ahead_of_plane])
         return IMF_x * along_x + transverse
 
     def _grad_chi(self, coordinates):
@@ -340,10 +344,11 @@ class ImageDipoleStart:
         IMF_x, IMF_y, IMF_z = self.wind.IMF
         wind = self._wind_weight(coordinates)
         inside = 1.0 - wind
+        IMF_y_weight = 1.0 if self.ndim == 2 else wind
         B_total = _as_vectors(
             [
                 self._inside_sides(coordinates) * B[0] + IMF_x,
-                inside * B[1] + wind * IMF_y,
+                inside * B[1] + IMF_y_weight * IMF_y,
                 inside * B[2] + wind * IMF_z,
             ]
         )

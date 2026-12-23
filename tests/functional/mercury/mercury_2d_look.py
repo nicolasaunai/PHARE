@@ -24,7 +24,7 @@ import mercury_references as references
 import numpy as np
 from mercury_2d import load_parameters
 from mercury_budget import Budget
-from mercury_parameters import DENSITY_FLOOR, IMF, PLANET_RADIUS, WIND
+from mercury_parameters import DENSITY_FLOOR, PLANET_RADIUS, WIND
 
 from pyphare.pharesee.run import Run
 
@@ -268,7 +268,7 @@ def look(run_directory, window=None, movie=False):
 
     last_frame = read_frame(run, times[-1], picture_box(parameters))
     plot_maps(last_frame, parameters, pictures / "maps.png", colour_limits(parameters))
-    print(f"{parameters.name}, t = {window[0]:g} to {window[1]:g}, IMF {IMF}")
+    print(f"{parameters.name}, t = {window[0]:g} to {window[1]:g}, IMF {parameters.IMF}")
     print(
         f"force J x B lost to the limiter at the last time: {100 * lost_force(parameters, last_frame):.1f} %"
     )

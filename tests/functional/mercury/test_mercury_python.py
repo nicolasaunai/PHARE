@@ -239,6 +239,16 @@ class ImageDipoleStartTest(unittest.TestCase):
                 total = evaluate(start.magnetic_functions(), points) + B0
                 np.testing.assert_allclose(total, np.tile(IMF, (500, 1)).T, atol=1e-11)
 
+    def test_the_field_in_the_plane_goes_through_the_front_in_2D(self):
+        """Only its part out of the plane stops there."""
+        behind = absolute(2, points_around(2, 500, (RADIUS + 1.0, 40.0), np.random.default_rng(8)))
+        with_IMF, without = (
+            evaluate(make_start(2, IMF=IMF).magnetic_functions(), behind)
+            for IMF in ((0.0, -0.5, 0.8), (0.0, 0.0, 0.0))
+        )
+        added = np.tile((0.0, -0.5, 0.0), (500, 1)).T
+        np.testing.assert_allclose(with_IMF - without, added, atol=1e-11)
+
     def test_no_field_crosses_the_plane_and_the_dipole_is_doubled_behind_it(self):
         for ndim in (2, 3):
             start = make_start(ndim, IMF=(0.0, 0.0, 0.0))

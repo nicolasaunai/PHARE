@@ -37,6 +37,7 @@ from mercury_parameters import (
     PLANET_RADIUS,
     SCAN,
     SHOWCASE,
+    SOUTHWARD,
     STAIRCASES,
     WIND,
     Stair,
@@ -85,6 +86,11 @@ def cell_centres(parameters):
 
 def distance_to_planet(parameters, x, y):
     return np.hypot(x - parameters.centre[0], y - parameters.centre[1])
+
+
+def every_staircase():
+    """(level, stairs)"""
+    return [item for layout in STAIRCASES.values() for item in layout.items()]
 
 
 class BudgetTest(unittest.TestCase):
@@ -170,7 +176,7 @@ class BudgetTest(unittest.TestCase):
             Budget(replace(SCAN, mesh_size=2.0)).check()
         self.assertEqual(Budget(SCAN).mesh_at_the_nose, 1.0)
         self.assertEqual(Budget(SHOWCASE).mesh_at_the_nose, 1.0)
-        with mock.patch.dict(STAIRCASES, {1: (Stair(-45, 55, -42, 42),)}):
+        with mock.patch.dict(STAIRCASES["staircase"], {1: (Stair(-45, 55, -42, 42),)}):
             self.assertEqual(Budget(SHOWCASE).mesh_at_the_nose, 0.5)
 
     def test_cost_of_the_showcase(self):
@@ -199,6 +205,55 @@ def straight_front(x, y, degrees):
     angle = np.radians(degrees)
     half = 50.0 * np.array((-np.sin(angle), np.cos(angle)))
     return level_edges.Front.along("front", [np.array((x, y)) - half, np.array((x, y)) + half])
+
+
+class SouthwardFieldTest(unittest.TestCase):
+    """A part of the wind's field in the plane, against the planet's at its equator."""
+
+    def test_the_wind_keeps_its_mach_number(self):
+        self.assertEqual(SCAN.IMF, (0.0, 0.0, 1.0))
+        self.assertEqual(variant(SCAN, southward_IMF=1.0).IMF, (0.0, -1.0, 0.0))
+        np.testing.assert_allclose(SOUTHWARD.IMF, (0.0, -0.5, np.sqrt(0.75)))
+
+    def test_a_northward_field_is_refused(self):
+        for value in (-0.1, 1.1):
+            with self.subTest(value), self.assertRaisesRegex(ValueError, "between 0 and 1.*northward"):
+                variant(SCAN, southward_IMF=value)
+
+    def test_a_conducting_core_is_refused_for_longer_than_the_closed_flux_ahead_of_it_lasts(self):
+        """From the core, at 12, to the front at R0. A_z is -M / 12 on the core. On the front the dipole and its image
+        cancel, and what the taper asks to be 0 at the planet's centre is left: -M / (2 R0) - b R0. The flux is 75 for
+        b = 0.5, and the wind brings V b = 2.5 per unit time."""
+        with_core = replace(SOUTHWARD, has_core=True)
+        M, R0, b = with_core.dipole_strength, with_core.standoff, 0.5
+        flux = M / 12 - M / (2 * R0) - b * R0
+        lasts = Budget(with_core).time_to_open_the_day_side
+        self.assertAlmostEqual(lasts, flux / 2.5, delta=0.03 * lasts)  # the front is not a step
+        with self.assertRaisesRegex(BudgetError, "core.*no steady state.*--no-core"):
+            Budget(with_core).check()
+        in_R0_over_V = lasts * WIND.V / with_core.standoff
+        Budget(replace(with_core, run_length=0.9 * in_R0_over_V)).check()
+
+    def test_a_field_out_of_the_plane_opens_nothing(self):
+        self.assertEqual(Budget(SCAN).time_to_open_the_day_side, np.inf)
+
+    def test_level_1_leaves_room_for_a_magnetopause_that_moves_in(self):
+        """Steps along the tail, inside the magnetopause measured without reconnection and clear of it, are too near to
+        a smaller one."""
+        Budget(SOUTHWARD).check()
+        fronts = Budget(SOUTHWARD).cells_to_fronts(1)
+        self.assertIn(level_edges.ERODED_MAGNETOPAUSE, fronts)
+        self.assertNotIn(level_edges.ERODED_MAGNETOPAUSE, Budget(SHOWCASE).cells_to_fronts(1))
+        *ahead_and_around, tail = SOUTHWARD.stairs(1)
+        wider_tail = (*ahead_and_around, replace(tail, south=-20, north=26))
+        with mock.patch.dict(STAIRCASES["long staircase"], {1: wider_tail}):
+            broken = Budget(SOUTHWARD).broken()
+            self.assertTrue(any("may hold the eroded magnetopause" in budget for budget in broken), broken)
+            self.assertFalse(any("may hold the magnetopause" in budget for budget in broken), broken)
+
+    def test_the_tail_has_room_before_the_damping_layer(self):
+        self.assertGreater(Budget(SOUTHWARD).gap_before_outflow_layer, 20.0)
+        self.assertGreater(SOUTHWARD.stairs(1)[-1].ends, 100.0)
 
 
 class LevelEdgeTest(unittest.TestCase):
@@ -276,7 +331,7 @@ class LevelEdgeTest(unittest.TestCase):
             1: (Stair(-26, -20, -12, 12), Stair(-20, -9, -26, 26), Stair(-9, 55, -42, 42)),
             2: (Stair(-24, -19, -10, 10), Stair(-19, -7, -20, 20), Stair(-7, 18, -29, 29), Stair(18, 43, -8, 8)),
         }  # fmt: skip
-        with mock.patch.dict(STAIRCASES, first_trial):
+        with mock.patch.dict(STAIRCASES["staircase"], first_trial):
             budget = Budget(SHOWCASE)
             self.assertLess(budget.cells_to_fronts(1)["magnetopause"], 1.5)
             self.assertLess(budget.cells_to_fronts(2)["magnetopause"], 0.5)
@@ -348,7 +403,7 @@ class GeometryTest(unittest.TestCase):
                     self.assertGreaterEqual(nearest, PLANET_RADIUS + margin)
 
     def test_stairs_touch_and_end_on_whole_cells(self):
-        for level, stairs in STAIRCASES.items():
+        for level, stairs in every_staircase():
             for stair in stairs:
                 edges = np.array((stair.begins, stair.ends, stair.south, stair.north))
                 cells = edges / SHOWCASE.mesh_size_of(level - 1)
@@ -361,7 +416,7 @@ class GeometryTest(unittest.TestCase):
         """The nose of level 2: 24 to 19 d_i ahead of the centre, (77, 261); cells of 0.5, last one included."""
         self.assertEqual(SHOWCASE.refinement_boxes(2)[0], ((106, 498), (115, 555)))
         for level in (1, 2):
-            area = sum((s.ends - s.begins) * (s.north - s.south) for s in STAIRCASES[level])
+            area = sum((s.ends - s.begins) * (s.north - s.south) for s in STAIRCASES["staircase"][level])
             self.assertEqual(SHOWCASE.nbr_cells(level), area / SHOWCASE.mesh_size_of(level) ** 2)
 
     def test_unknown_region(self):
@@ -464,7 +519,11 @@ class StartOnTheDecksMeshTest(unittest.TestCase):
 
     def test_total_field_and_plasma_are_the_winds_on_the_prescribed_faces(self):
         """Tangential E = -V x B is then uniform along each face: nothing moves the normal field."""
-        length_x, length_y = (cells * SCAN.mesh_size for cells in SCAN.cells)
+        for parameters in (SCAN, with_the_box_of_scan(southward_IMF=0.5), with_the_box_of_scan(southward_IMF=1.0)):
+            self.check_prescribed_faces(parameters.start, parameters.IMF)
+
+    def check_prescribed_faces(self, start, IMF):
+        _, length_y = (cells * SCAN.mesh_size for cells in SCAN.cells)
         along_x = (np.arange(SCAN.cells[0]) + 0.5) * SCAN.mesh_size
         along_y = (np.arange(SCAN.cells[1]) + 0.5) * SCAN.mesh_size
         faces = {
@@ -473,16 +532,16 @@ class StartOnTheDecksMeshTest(unittest.TestCase):
             "yupper": (along_x, 0.0 * along_x + length_y),
         }
         for location, points in faces.items():
-            with self.subTest(location):
-                B1 = np.array([b(*points) for b in SCAN.start.magnetic_functions()])
+            with self.subTest(location, IMF=IMF):
+                B1 = np.array([b(*points) for b in start.magnetic_functions()])
                 total = B1 + SCAN_B0(*points)
                 np.testing.assert_allclose(
-                    total, np.outer((0, 0, 1), np.ones(points[0].size)), atol=ROUND_OFF
+                    total, np.outer(IMF, np.ones(points[0].size)), atol=ROUND_OFF
                 )
-                on_face = np.array([b(*points) for b in SCAN.start.inflow_face_functions(location)])
+                on_face = np.array([b(*points) for b in start.inflow_face_functions(location)])
                 np.testing.assert_allclose(on_face, total - SCAN_B0(*points), atol=ROUND_OFF)
-                np.testing.assert_allclose(SCAN.start.density_function()(*points), 1.0)
-                np.testing.assert_allclose(SCAN.start.velocity_functions()[0](*points), WIND.V)
+                np.testing.assert_allclose(start.density_function()(*points), 1.0)
+                np.testing.assert_allclose(start.velocity_functions()[0](*points), WIND.V)
 
     def test_without_sides_the_normal_field_of_a_side_face_grows(self):
         """Why the start has sides. Ez = -V By imposed on the face with the By of the start gives
@@ -521,10 +580,25 @@ class StartOnTheDecksMeshTest(unittest.TestCase):
 
         self.assertAlmostEqual(np.log2(error(0.1) / error(0.05)), 2.0, delta=0.2)
 
-    def test_sides_are_refused_with_an_in_plane_imf(self):
-        southward = replace(SCAN.start.wind, IMF=(0.0, -1.0, 0.0))
+    def test_a_southward_field_is_added_everywhere_outside_the_planet(self):
+        """It makes no current: the start is the one without it, plus a uniform field."""
+        southward = with_the_box_of_scan(southward_IMF=1.0).start
+        without = replace(southward, wind=replace(southward.wind, IMF=(0.0, 0.0, 0.0)))
+        for points, component, added in ((x_faces(SCAN), 0, 0.0), (y_faces(SCAN), 1, -1.0)):
+            outside = distance_to_planet(SCAN, *points) > PLANET_RADIUS + SCAN.mesh_size
+            difference = southward.magnetic_functions()[component](*points)
+            difference = difference - without.magnetic_functions()[component](*points)
+            np.testing.assert_allclose(difference[outside], added, atol=ROUND_OFF)
+
+    def test_a_southward_field_adds_nothing_to_the_strongest_mantle(self):
+        """The taper squeezes it between the core and the surface, against the field of the image."""
+        surface = [Budget(with_the_box_of_scan(southward_IMF=b)).largest_surface_field for b in (0.0, 0.5, 1.0)]
+        self.assertLess(max(surface[1:]), surface[0] + 1.0)
+
+    def test_sides_are_refused_with_a_field_along_the_wind(self):
+        along_the_wind = replace(SCAN.start.wind, IMF=(1.0, 0.0, 0.0))
         with self.assertRaises(ValueError):
-            replace(SCAN.start, wind=southward)
+            replace(SCAN.start, wind=along_the_wind)
         with self.assertRaises(ValueError):
             MagnetosphereSides(inner=10.0, outer=5.0)
 
@@ -537,6 +611,11 @@ class StartOnTheDecksMeshTest(unittest.TestCase):
         distance = SCAN.standoff - SCAN.start.transition_width
         dipole_alone = SCAN.dipole_strength / distance**2
         self.assertTrue(1.0 < By[0] / dipole_alone < 2.0)
+
+
+def with_the_box_of_scan(**changes):
+    """No budget asked for."""
+    return replace(SCAN, **changes)
 
 
 def SCAN_B0(x, y):
@@ -843,6 +922,11 @@ class CommandLineTest(unittest.TestCase):
         parameters = self.parameters("--case", "showcase", "--largest-patch", "12")
         self.assertEqual((SHOWCASE.largest_patch, parameters.largest_patch), (40, 12))
         self.assertEqual(parameters.stairs(2), SHOWCASE.stairs(2))
+
+    def test_southward_field(self):
+        parameters = self.parameters("--case", "southward", "--southward-IMF", "1")
+        self.assertEqual(parameters.IMF, (0.0, -1.0, 0.0))
+        self.assertEqual(parameters.name, "southward_southward_IMF-1")
 
     def test_the_case_alone_is_the_case(self):
         for name, case in CASES.items():

@@ -13,6 +13,9 @@ mantle over a conducting core, a super-fast wind.
             +----------------------------------------+
                      prescribed wind (By = 0)
 
+The case 'southward' turns a part of the wind's field into the plane, against the planet's. By is then -b on the side
+faces, uniform: it stays. Its body has no conducting core, see README.md.
+
     python3 mercury_2d.py --case scan --budget                   the numbers, no run
     mpirun -n 4 python3 -u mercury_2d.py --case smoke            the first run
     mpirun -n 16 python3 -u mercury_2d.py --case scan --dipole-strength-factor 1.4
@@ -22,7 +25,7 @@ start if a budget of mercury_budget.py is broken.
 
 * The model's bx, by, bz are B1 = B - B0, B0 being the dipole. So is the B of a prescribed face.
 * Side faces: the wind, tangent to them. They impose Ez = -V By with the By of the start, so By has
-  to be 0 on them or it grows for ever: the start ends its magnetosphere before them. A shock that
+  to be uniform on them or it grows for ever: the start ends its magnetosphere before them. A shock that
   reaches them has no way out (they hold the magnetic flux and let the ions go), hence the wide
   box. '--side-faces open' replaces them by outflow faces, which drain a plasma that does not
   leave fast enough.
@@ -181,6 +184,7 @@ def load_parameters(run_directory):
 
 # command-line options that replace a field of Mercury2D, with its type
 NUMBERS = {
+    "southward_IMF": float,
     "dipole_strength_factor": float,
     "mantle_resistivity_factor": float,
     "hyper_resistivity_factor": float,

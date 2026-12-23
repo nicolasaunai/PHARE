@@ -30,6 +30,8 @@ import numpy as np
 NEAREST_BORDER_CELLS = 5.0  # of the coarser level, on either side
 SMALLEST_COSINE_WHEN_PARALLEL = np.cos(np.radians(50.0))
 NOSE_ON_ITS_WAY_OUT = "nose of the bow shock on its way out"
+# When the wind's field reconnects the magnetopause moves in, by a tenth or two: expected, not measured
+ERODED_MAGNETOPAUSE, SMALLEST_ERODED_SIZE = "eroded magnetopause", 0.8
 FRONT_SAMPLING = 0.1  # d_i, less than half a cell of the finest level
 
 
@@ -61,15 +63,19 @@ def slow_fronts(parameters):
     dipole = np.array(measured.DIPOLE)
     size = parameters.standoff / measured.STANDOFF
 
-    def at_this_standoff(points):
-        return dipole + size * (np.array(points) - dipole)
+    def at_this_standoff(points, eroded_to=1.0):
+        return dipole + eroded_to * size * (np.array(points) - dipole)
 
     nose_on_its_way_out = [(-measured.BOW_SHOCK_NOSE_SLOW_AT, measured.DIPOLE[1])]
-    return (
+    fronts = (
         Front.along("magnetopause", at_this_standoff(measured.MAGNETOPAUSE)),
         Front.along("standing bow shock", at_this_standoff(measured.BOW_SHOCK)),
         Front(NOSE_ON_ITS_WAY_OUT, at_this_standoff(nose_on_its_way_out), np.array([(-1.0, 0.0)])),
     )
+    if parameters.southward_IMF == 0.0:
+        return fronts
+    eroded = at_this_standoff(measured.MAGNETOPAUSE, eroded_to=SMALLEST_ERODED_SIZE)
+    return (*fronts, Front.along(ERODED_MAGNETOPAUSE, eroded))
 
 
 @dataclass(frozen=True)
