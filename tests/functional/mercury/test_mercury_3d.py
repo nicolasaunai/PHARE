@@ -303,14 +303,14 @@ class Budget3DTest(unittest.TestCase):
             self.assertAlmostEqual(budget._mean_density_in(lower, upper), expected)
 
     def test_cost(self):
-        """Counted by hand for one step of level 0, with the measured 0.38 and 10.7 us, 180 and 5000 bytes."""
+        """Counted by hand for one step of level 0, with the measured 0.38 and 14.3 us, 180 and 5000 bytes."""
         budget = Budget3D(SMALL3D)
         coarse, fine = 80 * 128 * 128, 8 * (29 * 50 * 50 + 10 * 56 * 56)
-        coarse_ions, fine_ions = 50 * budget.mean_density(0) * coarse, 50 * budget.mean_density(1) * fine
-        seconds = 0.38e-6 * (coarse_ions + 4 * fine_ions) + 10.7e-6 * (coarse + 4 * fine)
+        coarse_ions, fine_ions = 40 * budget.mean_density(0) * coarse, 40 * budget.mean_density(1) * fine
+        seconds = 0.38e-6 * (coarse_ions + 4 * fine_ions) + 14.3e-6 * (coarse + 4 * fine)
         no_wait, waiting = budget.core_hours
         self.assertAlmostEqual(no_wait, seconds * 15000 / 3600)
-        self.assertAlmostEqual(waiting / no_wait, 1.85 / 1.3)
+        self.assertAlmostEqual(waiting / no_wait, 1.76 / 1.3)
         self.assertAlmostEqual(budget.memory_GB, 180e-9 * (coarse_ions + fine_ions) + 5e-6 * (coarse + fine))
 
 
