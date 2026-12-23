@@ -668,30 +668,39 @@ class InfoDiagnostics(Diagnostics):
           the whole domain: number of macro-particles, mass, momentum and
           kinetic energy. Read it with ``Run.GetAbsorbedIons``. Needs the
           "phareh5" format.
+        * "created_ions" - the same for the ions created by the ``source`` of
+          the populations (:class:`~pyphare.pharein.MaxwellianFluidModel`).
+          Read it with ``Run.GetCreatedIons``.
 
     Unlike other diagnostics, **write_timestamps** defaults to every
     simulation time step if not given explicitly.
     """
 
-    info_quantities = ("particle_count", "absorbed_ions")
+    ion_tallies = ("absorbed_ions", "created_ions")
+    info_quantities = ("particle_count", *ion_tallies)
     type = "info"
 
     @staticmethod
-    def _check_absorbed_ions_can_be_written(sim):
-        if sim.planet is None:
+    def _check_ion_tally_can_be_written(quantity, sim):
+        if quantity == "absorbed_ions" and sim.planet is None:
             raise RuntimeError(
                 "Error: the 'absorbed_ions' diagnostics needs a Planet, declared before it"
+            )
+        if quantity == "created_ions" and not (sim.model and sim.model.has_ion_source()):
+            raise RuntimeError(
+                "Error: the 'created_ions' diagnostics needs a population with a 'source',"
+                " declared before it"
             )
         file_format = (sim.diag_options or {}).get("format", "phareh5")
         if file_format != "phareh5":
             raise RuntimeError(
-                "Error: the 'absorbed_ions' diagnostics is written in the 'phareh5' format "
+                f"Error: the '{quantity}' diagnostics is written in the 'phareh5' format "
                 f"only, not in '{file_format}'"
             )
         options = (sim.diag_options or {}).get("options", {})
         if options.get("fine_dump_lvl_max"):
             raise RuntimeError(
-                "Error: the 'absorbed_ions' diagnostics cannot be used with 'fine_dump_lvl_max': "
+                f"Error: the '{quantity}' diagnostics cannot be used with 'fine_dump_lvl_max': "
                 "it is a total over the levels, which are not at the same time in a fine dump"
             )
 
@@ -714,8 +723,8 @@ class InfoDiagnostics(Diagnostics):
                 InfoDiagnostics.info_quantities
             )
             raise ValueError(error_msg.format(kwargs["quantity"]))
-        if kwargs["quantity"] == "absorbed_ions":
-            self._check_absorbed_ions_can_be_written(global_vars.sim)
+        if kwargs["quantity"] in self.ion_tallies:
+            self._check_ion_tally_can_be_written(kwargs["quantity"], global_vars.sim)
 
         self.quantity = f"/{kwargs['quantity']}"
 

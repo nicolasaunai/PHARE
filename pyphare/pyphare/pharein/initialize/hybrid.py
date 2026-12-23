@@ -127,6 +127,17 @@ def _populate_populations(dp, sim):
         dp.add_int(partinit_path + "nbr_part_per_cell", d["nbrParticlesPerCell"])
         dp.add_double(partinit_path + "density_cut_off", d["density_cut_off"])
 
+        if "source" in d:
+            _populate_ion_source(dp, sim, f"{pop_path}{pop_index:d}/source", d["source"])
+
+
+def _populate_ion_source(dp, sim, path, source):
+    dp.add_init_function(sim.ndim, f"{path}/rate", source["rate"])
+    dp.add_double(f"{path}/thermal_velocity", source["vth"])
+    dp.add_double(f"{path}/weight", source["weight"])
+    for axis, component in zip("xyz", source["velocity"]):
+        dp.add_double(f"{path}/velocity/{axis}", component)
+
 
 def _populate_electromagnetic(dp, sim):
     modelDict = sim.model.model_dict

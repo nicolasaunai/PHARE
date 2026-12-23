@@ -7,7 +7,49 @@ from pyphare.core import phare_utilities
 from pyphare.core.box import Box
 from pyphare.core.gridlayout import HybridGridLayoutFor
 from pyphare.pharein import global_vars
-from pyphare.pharein.boundary import check_inflow_normal_b, check_wind_populations_exist
+from pyphare.pharein.boundary import (
+    _is_number,
+    check_inflow_normal_b,
+    check_wind_populations_exist,
+)
+
+_REQUIRED_SOURCE_KEYS = ("rate", "vth", "weight")
+
+
+def _check_source(population_name, source, seed):
+    """The parameters of an ion source, normalized."""
+    where = f"Error: the 'source' of population '{population_name}'"
+    if not isinstance(source, dict):
+        raise TypeError(f"{where} must be a dict, got {source!r}")
+    missing = [key for key in _REQUIRED_SOURCE_KEYS if key not in source]
+    if missing:
+        raise KeyError(f"{where} needs {missing}")
+    unknown = phare_utilities.not_in_keywords_list(
+        (*_REQUIRED_SOURCE_KEYS, "velocity"), **source
+    )
+    if unknown:
+        raise ValueError(f"{where} does not take {unknown}")
+    if seed is None:
+        raise ValueError(
+            f"{where} needs the population to have a seed, init={{'seed': <int>}}:"
+            " a restarted run would create other ions"
+        )
+
+    rate, vth, weight = source["rate"], source["vth"], source["weight"]
+    velocity = tuple(source.get("velocity", (0.0, 0.0, 0.0)))
+    if not (callable(rate) or _is_number(rate)):
+        raise TypeError(f"{where}: 'rate' must be a function or a number, got {rate!r}")
+    if not _is_number(vth) or vth < 0:
+        raise ValueError(f"{where}: 'vth' must be a finite number >= 0, got {vth!r}")
+    if not _is_number(weight) or weight <= 0:
+        raise ValueError(
+            f"{where}: 'weight' must be a finite number > 0, got {weight!r}"
+        )
+    if len(velocity) != 3 or not all(_is_number(component) for component in velocity):
+        raise ValueError(
+            f"{where}: 'velocity' must be 3 finite numbers, got {velocity!r}"
+        )
+    return {"rate": rate, "vth": vth, "weight": weight, "velocity": velocity}
 
 
 class MaxwellianFluidModel:
@@ -81,6 +123,26 @@ class MaxwellianFluidModel:
         * **nbr_part_per_cell** (``int``), default=100, number of macro-particles loaded per cell for this population.
         * **density_cut_off** (``float``), default=1e-16, cells where `density` evaluates below this value are not populated with particles.
         * **init** (``dict``), optional ``{"seed": <int>}`` to fix the random seed used to draw this population's particle positions/velocities (default: unseeded, i.e. different particles on every run). Each cell draws from its own stream, keyed by the seed, the population name and the cell, so a seeded run gives the same particles whatever the patch layout or number of MPI ranks (for a given compiler and standard library). Two populations with the same seed still get different particles, and renaming a population changes its particles.
+        * **source** (``dict``), optional, creates ions of this population in the plasma during the run, as the ionisation of neutrals does. See below.
+
+    **Ion source** (``source`` of a population):
+
+        * **rate** (*function or number*), number of ions created per unit volume and time at a position, >= 0: a density times the ion cyclotron frequency. It is called at the cell centres of the patches when they are made, not at each step: it cannot depend on the time.
+        * **vth** (``float``), >= 0, thermal velocity of the new ions in each direction.
+        * **weight** (``float``), > 0, density that one new macro-particle adds to its cell, on all levels. The expected density over ``weight`` is thus the number of macro-particles per cell; ``rate * time_step / weight`` are created per cell and step on average, it can be far below 1.
+        * **velocity** (*3 floats*), default ``(0, 0, 0)``, bulk velocity of the new ions.
+
+    The population needs a seed (``init``). Its ``density``, what it has at the start,
+    can be 0. No ion is created in a :class:`~pyphare.pharein.Planet`. What was created is
+    written by ``ph.InfoDiagnostics(quantity="created_ions")``. For instance, photo-ionised sodium:
+
+    .. code-block:: python
+
+        sodium={"charge": 1, "mass": 23, "density": 0.0, "init": {"seed": 12},
+                "source": {"rate": lambda x, y: 0.016 * np.exp(-(x**2 + y**2)),
+                           "vth": 0.036, "weight": 0.016}}
+
+    A run without this population in its restart files cannot be continued with it.
 
     All profile functions (`density`, `vbulk*`, `vth*`, and `bx`/`by`/`bz` above)
     take the spatial coordinates as arguments and must return a value (or an
@@ -158,6 +220,11 @@ class MaxwellianFluidModel:
 
     # ------------------------------------------------------------------------------
 
+    def has_ion_source(self):
+        return any("source" in self.model_dict[name] for name in self.populations)
+
+    # ------------------------------------------------------------------------------
+
     def nbr_populations(self):
         """
         returns the number of species currently registered in the model
@@ -181,6 +248,7 @@ class MaxwellianFluidModel:
         vthz=None,
         init=None,
         density_cut_off=1e-16,
+        source=None,
     ):
         """
         Add an ion population, named `name`, to this model.
@@ -189,7 +257,7 @@ class MaxwellianFluidModel:
         :class:`MaxwellianFluidModel`'s constructor (e.g. `protons={...}`) are
         forwarded to; see the class docstring for the full parameter list
         (`charge`, `mass`, `density`, `vbulkx/y/z`, `vthx/y/z`,
-        `nbr_part_per_cell`, `density_cut_off`, `init`).
+        `nbr_part_per_cell`, `density_cut_off`, `init`, `source`).
         """
 
         init = init if init is not None else {}
@@ -228,6 +296,11 @@ class MaxwellianFluidModel:
                 "density_cut_off": density_cut_off,
             }
         }
+
+        if source is not None:
+            checked = _check_source(name, source, init["seed"])
+            checked["rate"] = self.defaulter(checked["rate"], 0.0)
+            new_population[name]["source"] = checked
 
         keys = self.model_dict.keys()
         if name in keys:
