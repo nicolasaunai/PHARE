@@ -3,8 +3,8 @@
 
 
 #include "amr/messengers/hybrid_messenger_info.hpp"
-#include "amr/physical_models/absorbed_ions_restart.hpp"
 #include "amr/physical_models/external_field_manager.hpp"
+#include "amr/physical_models/ion_tally_restart.hpp"
 #include "amr/physical_models/physical_model.hpp"
 #include "amr/resources_manager/resources_manager.hpp"
 #include "amr/physical_models/hybrid_lazy_moments.hpp"
@@ -117,7 +117,12 @@ public:
             throw std::runtime_error("HybridModel: the external field must be static, the solver "
                                      "has no dB0/dt term.");
         if (planet)
-            absorbedIonsRestart_ = std::make_unique<AbsorbedIonsRestart<Ions>>(state.ions);
+            absorbedIonsRestart_ = std::make_unique<IonTallyRestart<Ions>>(
+                state.ions, [](auto& pop) -> auto& { return pop.absorbed(); },
+                "PHARE_absorbed_ions");
+        if (state.ions.hasSource())
+            createdIonsRestart_ = std::make_unique<IonTallyRestart<Ions>>(
+                state.ions, [](auto& pop) -> auto& { return pop.created(); }, "PHARE_created_ions");
 
         // Boundary conditions are registered for B and E, for the ion charge density and charge
         // flux that Ohm's law needs one node beyond the domain, and one particle condition per ion
@@ -200,7 +205,8 @@ public:
     std::unordered_map<std::string, std::shared_ptr<core::NdArrayVector<dimension, int>>> tags;
 
 private:
-    std::unique_ptr<AbsorbedIonsRestart<Ions>> absorbedIonsRestart_; // with a planet only
+    std::unique_ptr<IonTallyRestart<Ions>> absorbedIonsRestart_; // with a planet only
+    std::unique_ptr<IonTallyRestart<Ions>> createdIonsRestart_;  // with an ion source only
 
     void removeInsidePlanet_(level_t& level, auto const& particleArraysOf)
     {

@@ -257,6 +257,10 @@ struct Patch
         bool isRootLevel = true;
         std::optional<Planet<dim>> planet{};
         std::vector<typename S::Box_t> coveredByFinerLevel{};
+        std::vector<typename S::Box_t> nonOwnedBoxes{};
+        int level = 0; // its mesh size is dx / 2^level
+
+        double meshSize() const { return dx / (1 << level); }
     };
 
     Patch(PHARE::initializer::PHAREDict const& dict_, typename S::Box_t const& box_,
@@ -264,11 +268,12 @@ struct Patch
           Surroundings const& surroundings                 = {})
         : dict{dict_}
         , box{box_}
-        , layout{{dx, dx},
+        , layout{{surroundings.meshSize(), surroundings.meshSize()},
                  {static_cast<std::uint32_t>(box.shape()[0]),
                   static_cast<std::uint32_t>(box.shape()[1])},
-                 {box.lower[0] * dx, box.lower[1] * dx},
-                 box}
+                 {box.lower[0] * surroundings.meshSize(), box.lower[1] * surroundings.meshSize()},
+                 box,
+                 surroundings.level}
         , E{"EM_E", layout, HybridQuantity::Vector::E}
         , B{"EM_B", layout, HybridQuantity::Vector::B}
         , ionChargeDensity{"chargeDensity", HybridQuantity::Scalar::rho,
@@ -282,7 +287,7 @@ struct Patch
         , ions{dict["ions"]}
         , boxing{layout,
                  nonLevelGhostBoxes(box, neighbours),
-                 {},
+                 surroundings.nonOwnedBoxes,
                  surroundings.isRootLevel,
                  PlanetCells<typename S::GridLayout>{surroundings.planet, layout},
                  surroundings.coveredByFinerLevel}

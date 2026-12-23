@@ -64,6 +64,12 @@ namespace core
         NO_DISCARD auto nbrPopulations() const { return populations_.size(); }
         NO_DISCARD auto size() const { return nbrPopulations(); }
 
+        NO_DISCARD bool hasSource() const
+        {
+            return core::any(populations_,
+                             [](auto const& pop) { return pop.source().has_value(); });
+        }
+
         NO_DISCARD field_type const& massDensity() const { return massDensity_; }
         NO_DISCARD field_type& massDensity() { return massDensity_; }
 

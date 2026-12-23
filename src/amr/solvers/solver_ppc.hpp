@@ -13,6 +13,7 @@
 #include "core/utilities/logic.hpp"
 #include "mpi/mpi_utils.hpp"
 #include "core/data/vecfield/vecfield.hpp"
+#include "core/numerics/ion_updater/ion_births.hpp"
 #include "core/numerics/ion_updater/ion_updater.hpp"
 #include "core/numerics/riemann_solvers/mhd_speeds.hpp"
 
@@ -223,16 +224,20 @@ private:
     void moveIons_(level_t& level, HybridModel& model, Messenger& fromCoarser,
                    double const currentTime, double const newTime, core::UpdaterMode mode);
 
+    void createIons_(level_t& level, HybridModel& model, double const currentTime,
+                     double const newTime);
 
-    using Planet_t = std::optional<core::Planet<dimension>>;
 
-    void make_boxes(hierarchy_t const& hierarchy, level_ptr const& level, Planet_t const& planet)
+    void make_boxes(hierarchy_t const& hierarchy, level_ptr const& level, HybridModel const& model)
     {
         auto const finerLevel = finerLevelOf_(hierarchy, *level);
-        auto& levelBoxing = boxing[level->getLevelNumber()] = LevelBoxing{level, finerLevel, {}};
+        auto& levelBoxing     = boxing[level->getLevelNumber()]
+            = LevelBoxing{level, finerLevel, {}, {}};
 
         auto const neighbors = amr::makeSameLevelNeighbors(hierarchy, level->getLevelNumber());
-        auto const finerBoxes = planet and finerLevel
+        // read to count each absorbed and each created ion on one level
+        bool const countsIons = model.planet or model.state.ions.hasSource();
+        auto const finerBoxes = countsIons and finerLevel
                                     ? amr::coarsenedBoxesOf<dimension>(*finerLevel)
                                     : std::vector<core::Box<int, dimension>>{};
 
@@ -247,13 +252,14 @@ private:
                     Boxing_t{layout, amr::makeNonLevelGhostBoxFor<GridLayout>(*patch, neighbors),
                              amr::makeNonOwnedBoxesFor<GridLayout::dimension>(*patch, neighbors),
                              level->getLevelNumber() == 0,
-                             core::PlanetCells<GridLayout>{planet, layout}, coveredByFinerLevel});
+                             core::PlanetCells<GridLayout>{model.planet, layout},
+                             coveredByFinerLevel});
                 !suc)
                 throw std::runtime_error("boxing map insertion failure");
         }
     }
 
-    auto& setup_level(hierarchy_t const& hierarchy, int const levelNumber, Planet_t const& planet)
+    auto& setup_level(hierarchy_t const& hierarchy, int const levelNumber, HybridModel const& model)
     {
         auto level = hierarchy.getPatchLevel(levelNumber);
         // the level may have been re-created without a regrid notification, and the finer level
@@ -263,7 +269,10 @@ private:
             = it == boxing.end()
               or not it->second.isBuiltFor(level, finerLevelOf_(hierarchy, *level));
         if (needsCreating)
-            make_boxes(hierarchy, level, planet);
+        {
+            make_boxes(hierarchy, level, model);
+            prepareIonBirths_(boxing[levelNumber], model.state.ions);
+        }
         return *level;
     }
 
@@ -286,12 +295,14 @@ private:
         return overlaps;
     }
 
-    using Boxing_t = core::UpdaterSelectionBoxing<IonUpdater_t, GridLayout>;
+    using Boxing_t    = core::UpdaterSelectionBoxing<IonUpdater_t, GridLayout>;
+    using IonBirths_t = core::IonBirths<Ions, GridLayout>;
     struct LevelBoxing
     {
         std::weak_ptr<level_t> level;      // identity of the level the boxes were built for
         std::weak_ptr<level_t> finerLevel; // and of the one covering it, null on the finest
         std::unordered_map<std::string /*patchid*/, Boxing_t> patches;
+        std::unordered_map<std::string /*patchid*/, IonBirths_t> births; // empty without a source
 
         bool isBuiltFor(level_ptr const& current, level_ptr const& currentFiner) const
         {
@@ -305,6 +316,26 @@ private:
         }
     };
     std::unordered_map<int /*level*/, LevelBoxing> boxing;
+
+    // Python gives the rates: here, once per set of patches, and not at each step
+    static void prepareIonBirths_(LevelBoxing& levelBoxing, Ions const& ions)
+    {
+        if (not ions.hasSource())
+            return;
+
+        try
+        {
+            for (auto const& [patchId, patchBoxing] : levelBoxing.patches)
+                levelBoxing.births.try_emplace(patchId, ions, patchBoxing);
+        }
+        catch (std::exception const& ex)
+        {
+            PHARE_LOG_ERROR(ex.what());
+        }
+        // a rate may be refused on one rank only: the others must not go on and wait for it
+        if (mpi::any_errors())
+            throw std::runtime_error("SolverPPC: the rate of an ion source was refused");
+    }
 
 
     // the moments of moveIons_ where the particle boundary conditions act, in this order: refill,
@@ -532,7 +563,7 @@ void SolverPPC<HybridModel, AMR_Types>::advanceLevel(hierarchy_t const& hierarch
 
     auto& model       = dynamic_cast<HybridModel&>(level_model);
     auto& fromCoarser = dynamic_cast<HybridMessenger&>(fromCoarserMessenger);
-    auto& level       = setup_level(hierarchy, levelNumber, model.planet);
+    auto& level       = setup_level(hierarchy, levelNumber, model);
 
     predictor1_(level, model, fromCoarser, currentTime, newTime);
 
@@ -800,6 +831,9 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
         fromCoarser.fillIonPopMomentGhosts(ions, level, newTime);
     }
 
+    if (mode != core::UpdaterMode::domain_only)
+        createIons_(level, model, currentTime, newTime);
+
     // particle boundary conditions, after every deposit (an outflow face scales a cut node with
     // its level ghost part, refined levels) and before the border sums: only the faces that act
     // at each moment do something
@@ -861,6 +895,25 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     // no need to update time, since it has been done before
 }
 
+
+/* After the real push only. The trial push has none: its moments are those of the ions that the
+ * real push moves. Before the particle boundary conditions and the border sums, which complete the
+ * moments that the births are deposited in.
+ */
+template<typename HybridModel, typename AMR_Types>
+void SolverPPC<HybridModel, AMR_Types>::createIons_(level_t& level, HybridModel& model,
+                                                    double const currentTime, double const newTime)
+{
+    auto& ions = model.state.ions;
+    if (not ions.hasSource())
+        return;
+
+    PHARE_LOG_SCOPE(1, "SolverPPC::createIons");
+
+    auto const& births = boxing[level.getLevelNumber()].births;
+    for (auto& patch : model.resourcesManager->enumerate(level, ions))
+        births.at(amr::to_string(patch->getGlobalId())).create(ions, currentTime, newTime);
+}
 
 
 /* With a resistive Ohm's law, E holds eta J, the friction of the ions on the electrons. Each

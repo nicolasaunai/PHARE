@@ -46,6 +46,22 @@ void maxwellianVelocity(std::array<double, 3> const& V, std::array<double, 3> co
 }
 
 
+/** @brief Draw a macro-particle anywhere in the cell @p iCell, from a Maxwellian (bulk velocity
+ *  @p V, thermal velocity @p Vth). */
+template<std::size_t dim, typename Generator>
+Particle<dim> maxwellianParticle(double const weight, std::array<int, dim> const& iCell,
+                                 std::array<double, 3> const& V, std::array<double, 3> const& Vth,
+                                 Generator& generator)
+{
+    std::array<double, 3> velocity;
+    maxwellianVelocity(V, Vth, generator, velocity);
+
+    ParticleDeltaDistribution<double> deltaDistrib;
+    auto const delta = for_N_make_array<dim>([&](auto) { return deltaDistrib(generator); });
+    return {weight, iCell, delta, velocity};
+}
+
+
 /**
  * @brief Draw @p nbrParticlesPerCell particles in the cell @p iCell, from a Maxwellian (density
  * @p n, bulk velocity @p V, thermal velocity @p Vth), with the random generator of @p cellKey,
@@ -57,19 +73,11 @@ void loadMaxwellianInCell(ParticleArray& particles, std::array<int, dim> const& 
                           std::array<double, 3> const& Vth, std::uint32_t const nbrParticlesPerCell,
                           std::uint64_t const cellKey)
 {
-    using Particle = typename ParticleArray::value_type;
-
     double const weight = n / nbrParticlesPerCell;
     SplitMix64 randGen{cellKey};
-    ParticleDeltaDistribution<double> deltaDistrib;
-    std::array<double, 3> velocity;
 
     for (std::uint32_t ipart = 0; ipart < nbrParticlesPerCell; ++ipart)
-    {
-        maxwellianVelocity(V, Vth, randGen, velocity);
-        auto const delta = for_N_make_array<dim>([&](auto) { return deltaDistrib(randGen); });
-        particles.emplace_back(Particle{weight, iCell, delta, velocity});
-    }
+        particles.emplace_back(maxwellianParticle(weight, iCell, V, Vth, randGen));
 }
 
 
