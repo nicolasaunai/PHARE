@@ -47,6 +47,7 @@ Frame: the wind blows along +x; north is y in 2D, z in 3D.
 | `smoke` | every ingredient once; measures nothing | dx 2 / 1 | 0.2 |
 | `scan` | standoff and its variants, **not the shock**; without level 1 (`--no-fine-level`) the shock | dx 1 / 0.5 | 66 to 80; 40 to 50 without level 1 |
 | `showcase` | movie, magnetopause at dx 0.25 | dx 1 / 0.5 / 0.25, fixed steps round the magnetopause and the tail | 319 to 372 |
+| `bands` | the same with levels that follow the fronts; the shock at dx 0.5 | dx 1 / 0.5 on shock, sheath and magnetopause / 0.25 on the magnetopause; `--nbr-band-levels 3` adds 0.125 there | see below |
 | `southward` | reconnection ahead of the planet and in the tail; **no shock position to quote** | dx 1 / 0.5, fixed steps, down to 110 d_i in the tail | 108 to 130 |
 
 The cost is for 16 ranks, as measured on `scan`; with more of them, more wait: the pushes, and 26 us per cell and step of its level for all the rest.
@@ -77,6 +78,20 @@ R0, around the dipole. For the magnetopause the rule comes from the formula, not
   beyond the shock, is the other way, and costs more.
 - *Not a front, but slow*: behind the shock the sheath has oscillations that stand, up to the upstream border of level 1. By the
   formula the force there is half of what holds a front. If something looks wrong in `showcase`, look there first.
+
+**`bands`: levels that follow the fronts.** Tags where a field changes by more than a threshold per cell (`SHOCK_TAGS`,
+`MAGNETOPAUSE_TAGS` in `mercury_parameters.py`, with the numbers they come from). Bz makes level 1: it holds the bow shock **and the
+whole sheath**. Bx and By make every level, along the magnetopause. The planet is covered on every level, as `ph.Planet` asks. A regrid
+leaves 8 cells between the tags and the border, `regrid_margin` never less than 5: the rule above, kept while the fronts move.
+
+*Why level 2 does not take the shock alone*: the plasma leaves it behind the shock, and is replaced there by the ions of level 1, which
+crossed the shock without its fine fields. 1D, Mach 5, 0.5 / 0.25: half as hot and a fifth denser, wherever the level ends (8, 12, 16
+d_i behind). To refine the shock further, refine the sheath too (`SHOCK_FINEST_LEVEL = 2`): on level 2 the waves of the sheath are
+weaker per cell, look for holes.
+
+The budget cannot know the borders of these levels before the run. Look at them after it, or during it:
+
+    python3 mercury_2d_borders.py phare_outputs/mercury_2d/bands
 
 `showcase` is for jobs of 3 hours on 192 cores: more than one, each goes on with `--restart` from the last checkpoint, 8 / Omega_ci
 apart. The levels are cut in small patches there, `--largest-patch 12`: fixed boxes are shared by numbers of cells, and

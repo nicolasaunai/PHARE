@@ -43,7 +43,11 @@ DECK = mercury_deck.Deck(
     budget_class=Budget,
     outputs=Path("phare_outputs/mercury_2d"),
     description=__doc__,
-    field_options={"southward_IMF": {"type": float}, "dipole_strength_factor": {"type": float}},
+    field_options={
+        "southward_IMF": {"type": float},
+        "dipole_strength_factor": {"type": float},
+        "nbr_band_levels": {"type": int},
+    },
     switches={
         "no_steady_shock": (
             "measures_bow_shock",

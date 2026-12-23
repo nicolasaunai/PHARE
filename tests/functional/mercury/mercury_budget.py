@@ -15,7 +15,12 @@ from typing import ClassVar
 import mercury_level_edges as level_edges
 import mercury_references as references
 import numpy as np
-from mercury_parameters import LARGEST_MESH_AT_SHOCK, STAIRCASES
+from mercury_parameters import (
+    BAND_DENSITIES,
+    LARGEST_MESH_AT_SHOCK,
+    SHOCK_FINEST_LEVEL,
+    STAIRCASES,
+)
 from mercury_run import DENSITY_AT_REST, DENSITY_FLOOR, WIND
 
 # Seconds per push of one macro-particle on one core: measured on level 0 (LOG, M0), 2D order 1.
@@ -207,8 +212,9 @@ class RunBudget:
         return range(self.parameters.nbr_levels)
 
     @property
-    def _refined_levels(self):
-        return range(1, self.parameters.nbr_levels)
+    def _levels_in_boxes(self):
+        """The levels whose borders are known before the run. Those in bands are looked at after it, mercury_2d_borders.py."""
+        return range(1, 1 + len(self.parameters.refined_regions))
 
     # ----------------------------------------------------------------------------- the verdict
 
@@ -226,7 +232,7 @@ class RunBudget:
             yield "the damping layer of the outflow face reaches level 1 or the planet"
 
     def _held_fronts(self):
-        for level in self._refined_levels:
+        for level in self._levels_in_boxes:
             for front, cells in self.cells_to_fronts(level).items():
                 if cells < level_edges.NEAREST_BORDER_CELLS:
                     yield (
@@ -306,7 +312,7 @@ class RunBudget:
         def distance_to(front, cells):
             return f"{cells:.1f} ({front})" if np.isfinite(cells) else f"none ({front})"
 
-        for level in self._refined_levels:
+        for level in self._levels_in_boxes:
             distances = ", ".join(distance_to(*item) for item in self.cells_to_fronts(level).items())
             yield (
                 f"cells to a front, level {level}",
@@ -380,9 +386,11 @@ class Budget(RunBudget):
     def mesh_at_the_nose(self):
         """Of the finest level that reaches the nose of the shock."""
         p = self.parameters
+        if p.nbr_band_levels:
+            return p.mesh_size_of(min(p.nbr_band_levels, SHOCK_FINEST_LEVEL))
         holds_the_nose = [
             level
-            for level in self._refined_levels
+            for level in self._levels_in_boxes
             if -p.stairs(level)[0].begins > self.standing_nose
         ]
         return p.mesh_size_of(max(holds_the_nose, default=0))
@@ -415,6 +423,8 @@ class Budget(RunBudget):
         """Particles per cell over the nominal number: the shocked wind is denser."""
         if level == 0:
             return max(references.BowShock2D.MEAN_DENSITY_IN_DOMAIN)
+        if self.parameters.nbr_band_levels:
+            return BAND_DENSITIES[level - 1]
         if self.parameters.refined_regions[level - 1] in STAIRCASES:
             return STAIRCASE_DENSITY
         return max(references.BowShock2D.MEAN_DENSITY_AT_MAGNETOPAUSE)

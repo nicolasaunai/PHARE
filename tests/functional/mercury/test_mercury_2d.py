@@ -21,6 +21,7 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import derive_bow_shock_2d as gas
+import mercury_2d_borders as borders
 import mercury_2d_look as look
 import mercury_deck as deck
 import mercury_level_edges as level_edges
@@ -31,6 +32,7 @@ from mercury_2d import DECK
 from mercury_budget import Budget, BudgetError
 from mercury_fields import MagnetosphereSides
 from mercury_parameters import (
+    BANDS,
     CASES,
     DENSITY_AT_REST,
     DENSITY_FLOOR,
@@ -40,6 +42,7 @@ from mercury_parameters import (
     SHOWCASE,
     SOUTHWARD,
     STAIRCASES,
+    TAG_BUFFER,
     WIND,
     Stair,
     variant,
@@ -67,6 +70,7 @@ SCANS = (
     ),
 )
 ALL_RUNS = (*CASES.values(), *SCANS[1:])
+RUNS_IN_BOXES = [run for run in ALL_RUNS if not run.nbr_band_levels]
 
 
 def x_faces(parameters):
@@ -399,9 +403,45 @@ class LevelEdgeTest(unittest.TestCase):
         self.assertAlmostEqual(measured.BOW_SHOCK_NOSE / measured.STANDOFF, 1.79, places=2)
 
 
+class BordersInTheDumpsTest(unittest.TestCase):
+    """mercury_2d_borders on circles round a dipole at (80, 60): density 3 within 40 d_i, field in the plane within 20."""
+
+    DIPOLE = np.array((80.0, 60.0))
+
+    def frame(self, shock=40.0, magnetopause=20.0):
+        x, y = np.arange(0.0, 161.0, 0.5), np.arange(-20.0, 141.0, 0.5)
+        distance = np.hypot(*np.meshgrid(x - self.DIPOLE[0], y - self.DIPOLE[1], indexing="ij"))
+        inside = (distance < magnetopause).astype(float)
+        B = np.array([5.0 * inside, 0.0 * inside, 1.0 - inside])
+        return look.Frame(0.0, x, y, 1.0 + 2.0 * (distance < shock), B, B, B, B)
+
+    def test_fronts_are_found(self):
+        for front, radius in zip(borders.fronts_on_rays(self.frame(), self.DIPOLE), (40.0, 20.0), strict=True):
+            np.testing.assert_allclose(front.distances, radius, atol=0.5)
+
+    def test_distance_to_the_parallel_border_only(self):
+        """A square of 24 d_i: 4 from the magnetopause ahead of the dipole, where the side is parallel to it."""
+        _, magnetopause = borders.fronts_on_rays(self.frame(), self.DIPOLE)
+        everywhere = np.ones_like(borders.ANGLES, dtype=bool)
+        front = borders.as_front(magnetopause, np.zeros(2), everywhere)
+        sides = list(level_edges.borders([Stair(-24.0, 24.0, -24.0, 24.0)]))
+        cells = borders.cells_to_borders(front, sides, coarse_mesh=0.5)
+        ahead = borders.ANGLES == 0.0
+        self.assertAlmostEqual(cells[ahead][0], 4.0 / 0.5, delta=1.0)
+        self.assertTrue(np.all(cells[~ahead] > cells[ahead][0] - 0.5))
+
+    def test_a_front_that_moves_fast_is_not_slow(self):
+        (shock, magnetopause), (later_shock, later_magnetopause) = (
+            borders.fronts_on_rays(self.frame(shock), self.DIPOLE) for shock in (40.0, 42.0)
+        )
+        self.assertFalse(np.any(borders.is_slow(shock, later_shock, elapsed=2.0)))
+        self.assertTrue(np.all(borders.is_slow(shock, later_shock, elapsed=4.0)))
+        self.assertTrue(np.all(borders.is_slow(magnetopause, later_magnetopause, elapsed=2.0)))
+
+
 class GeometryTest(unittest.TestCase):
     def test_refined_levels_hold_the_planet_with_its_margin(self):
-        for parameters in ALL_RUNS:
+        for parameters in RUNS_IN_BOXES:
             for level in range(1, parameters.nbr_levels):
                 with self.subTest(parameters.name, level=level):
                     margin = PLANET_MARGIN_CELLS * parameters.mesh_size_of(level)
@@ -433,7 +473,7 @@ class GeometryTest(unittest.TestCase):
 
     def test_level_1_is_inside_the_domain(self):
         """That a finer level is inside the coarser one is for pharein to say: SimulationTest."""
-        for parameters in ALL_RUNS:
+        for parameters in RUNS_IN_BOXES:
             if parameters.nbr_levels > 1:
                 with self.subTest(parameters.name):
                     lower, upper = np.array(parameters.refinement_boxes(1)).transpose(1, 0, 2)
@@ -450,11 +490,17 @@ class GeometryTest(unittest.TestCase):
                 layer_begins = (
                     parameters.cells[0] - parameters.outflow_layer_cells
                 ) * parameters.mesh_size
-                if parameters.nbr_levels > 1:
+                if parameters.refined_regions:
                     _, (last_refined_cell, _) = parameters.refinement_boxes(1)[-1]
                     level_1_ends = (last_refined_cell + 1) * parameters.mesh_size
                     self.assertGreater(layer_begins, level_1_ends)
                 self.assertGreater(layer_begins, parameters.centre[0] + PLANET_RADIUS)
+
+    def test_bands_stay_out_of_the_damping_layer(self):
+        """Behind the last tag: the buffer, and one tile of the clustering, 8 cells too."""
+        last_tag = max(ends for _, (ends, _) in (BANDS.magnetopause_band_region, BANDS.shock_band_region))
+        level_1_ends = last_tag + 2 * TAG_BUFFER * BANDS.mesh_size
+        self.assertLess(level_1_ends, (BANDS.cells[0] - BANDS.outflow_layer_cells) * BANDS.mesh_size)
 
     def test_dipole_clamp_is_strictly_in_the_core(self):
         for parameters in ALL_RUNS:
@@ -723,6 +769,20 @@ class SimulationTest(unittest.TestCase):
             cells = sum(box.nCells() for box in sim.refinement_boxes[f"L{level - 1}"])
             self.assertEqual(4 * cells, SHOWCASE.nbr_cells(level))
 
+    def test_bands(self):
+        sim, _ = self.declare(BANDS)
+        self.assertEqual((sim.refinement, sim.max_nbr_levels, sim.regrid), ("tagging", 3, "auto"))
+        self.assertGreaterEqual(sim.regrid_margin, level_edges.NEAREST_BORDER_CELLS)
+        nose = np.array(BANDS.centre) - (Budget(BANDS).standing_nose, 0.0)
+        region = sim.tagging.regions["Bz"]
+        self.assertTrue(np.all(np.less(region.lower, nose)) and np.all(np.less(nose, region.upper)))
+        self.assertEqual(sim.tagging.finest_levels, {"Bz": 1})
+        self.assertEqual(self.declare(variant(BANDS, nbr_band_levels=3))[0].max_nbr_levels, 4)
+
+    def test_boxes_and_bands_do_not_mix(self):
+        with self.assertRaisesRegex(ValueError, "boxes or bands"):
+            variant(SHOWCASE, nbr_band_levels=1)
+
     def test_damping_layer(self):
         for parameters, cells in ((SCAN, 20), (CASES["smoke"], 10)):
             sim, _ = self.declare(parameters)
@@ -826,7 +886,8 @@ class CommandLineTest(unittest.TestCase):
         )
 
     def test_the_finest_level_of_the_showcase_can_be_dropped(self):
-        self.assertEqual(self.parameters("--case", "showcase", "--no-fine-level").nbr_levels, 2)
+        for case in ("showcase", "bands"):
+            self.assertEqual(self.parameters("--case", case, "--no-fine-level").nbr_levels, 2)
 
     def test_patches_for_more_ranks(self):
         parameters = self.parameters("--case", "showcase", "--largest-patch", "12")

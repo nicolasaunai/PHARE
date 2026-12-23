@@ -151,7 +151,7 @@ class Budget3D(RunBudget):
     def _held_fronts(self):
         yield from super()._held_fronts()
         accepted = self.parameters.smallest_shock_crossing
-        for level in self._refined_levels:
+        for level in self._levels_in_boxes:
             for shock, degrees in self.shock_crossings(level).items():
                 if degrees < accepted:
                     yield (
@@ -195,7 +195,7 @@ class Budget3D(RunBudget):
 
     def _rows_of_crossings(self):
         accepted = self.parameters.smallest_shock_crossing
-        for level in self._refined_levels:
+        for level in self._levels_in_boxes:
             angles = ", ".join(
                 f"{degrees:.0f} ({shock})" for shock, degrees in self.shock_crossings(level).items()
             )

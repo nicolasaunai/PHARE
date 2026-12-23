@@ -31,7 +31,7 @@ from math import inf
 import mercury_references as references
 import numpy as np
 
-NEAREST_BORDER_CELLS = 5.0  # of the coarser level, on either side
+NEAREST_BORDER_CELLS = 5  # of the coarser level, on either side
 PARALLEL_BELOW = 50.0  # degrees between the normals
 SMALLEST_COSINE_WHEN_PARALLEL = np.cos(np.radians(PARALLEL_BELOW))
 NOSE_ON_ITS_WAY_OUT = "nose of the bow shock on its way out"
