@@ -251,6 +251,13 @@ class SouthwardFieldTest(unittest.TestCase):
             self.assertTrue(any("may hold the eroded magnetopause" in budget for budget in broken), broken)
             self.assertFalse(any("may hold the magnetopause" in budget for budget in broken), broken)
 
+    def test_the_shock_stays_under_the_side_faces_of_a_longer_box(self):
+        """160 d_i from the axis 77 d_i behind the planet, then 0.82 per d_i."""
+        self.assertAlmostEqual(Budget(SCAN).measured_shock_height_at_outflow, 160.0, delta=0.5)
+        height = Budget(SOUTHWARD).measured_shock_height_at_outflow
+        self.assertAlmostEqual(height, 160.0 + 0.82 * 76.0, delta=1.0)
+        self.assertLess(height, SOUTHWARD.domain.half_width - 30.0)
+
     def test_the_tail_has_room_before_the_damping_layer(self):
         self.assertGreater(Budget(SOUTHWARD).gap_before_outflow_layer, 20.0)
         self.assertGreater(SOUTHWARD.stairs(1)[-1].ends, 100.0)
