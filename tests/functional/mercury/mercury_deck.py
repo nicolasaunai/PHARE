@@ -13,6 +13,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mercury_exosphere import EXOSPHERES
 from mercury_run import DENSITY_FLOOR, WIND, variant
 
 import pyphare.pharein as ph
@@ -36,6 +37,7 @@ FIELD_OPTIONS = {
     "run_length": {"type": float},
     "max_core_hours": {"type": float},
     "side_faces": {"choices": ("wind", "open")},
+    "exosphere": {"choices": tuple(EXOSPHERES)},
 }
 # {option: (field, value, help)}
 SWITCHES = {
@@ -169,10 +171,19 @@ def declare_plasma(parameters):
             "nbr_part_per_cell": parameters.particles_per_cell,
             "init": {"seed": SEED},
         },
+        **exospheric_ions(parameters),
     )
     ph.ElectronModel(
         closure="isothermal", Te=WIND.Te, density_floor=DENSITY_FLOOR, hall_limiter=True
     )
+
+
+def exospheric_ions(parameters):
+    """{population: its arguments}, empty without an exosphere."""
+    if parameters.exosphere is None:
+        return {}
+    exosphere = EXOSPHERES[parameters.exosphere]
+    return {exosphere.population: exosphere.population_arguments(parameters.planet, SEED)}
 
 
 def declare_diagnostics(parameters):
@@ -183,6 +194,13 @@ def declare_diagnostics(parameters):
     for quantity in ("charge_density", "bulkVelocity"):
         ph.FluidDiagnostics(quantity=quantity, write_timestamps=times)
     ph.InfoDiagnostics(quantity="absorbed_ions", write_timestamps=times)
+    if parameters.exosphere is not None:
+        ph.InfoDiagnostics(quantity="created_ions", write_timestamps=times)
+        ph.FluidDiagnostics(
+            quantity="density",
+            population_name=EXOSPHERES[parameters.exosphere].population,
+            write_timestamps=times,
+        )
     if parameters.dump_particles:
         ph.ParticleDiagnostics(
             quantity="domain", population_name="protons", write_timestamps=times[-1:]
