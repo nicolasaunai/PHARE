@@ -240,7 +240,9 @@ Integrator<_dimension>::Integrator(
         and cppdict::get_value(dict, "simulation/AMR/regrid", std::string{"always"}) == "auto")
         griddingStrategy = std::make_shared<RegridCadenceGridding>(
             gridding, hierarchy, tagAndInitStrategy.get(),
-            dict["simulation"]["AMR"]["tag_buffer"].template to<int>());
+            TagMargins{.tagBuffer = dict["simulation"]["AMR"]["tag_buffer"].template to<int>(),
+                       .regridMargin
+                       = cppdict::get_value(dict, "simulation/AMR/regrid_margin", 0)});
 
     timeRefIntegrator_ = std::make_shared<SAMRAI::algs::TimeRefinementIntegrator>(
         "TimeRefinementIntegrator", db, hierarchy, timeRefLevelStrategy, griddingStrategy);

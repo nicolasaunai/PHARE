@@ -305,8 +305,10 @@ are not.
    finish(fig, axs)
 
 **1. Edge: a tag outside level j+1.** These cells need refinement and have none: rebuild at
-once. Typical case: a structure moves or grows out of its refined region. ``probe_`` counts
-them as ``taggedOutsideFiner`` (:src:`src/amr/wrappers/regrid_cadence.hpp#L502-L508`,
+once. Typical case: a structure moves or grows out of its refined region. With
+``regrid_margin`` = m, a tag also counts as outside when a cell that level j+1 could cover, and does
+not, is within m cells of it. ``probe_`` counts
+them as ``taggedWithoutMargin`` (:src:`src/amr/wrappers/regrid_cadence.hpp#L502-L508`,
 :src:`src/amr/wrappers/regrid_cadence.hpp#L483-L484`).
 
 .. plot::

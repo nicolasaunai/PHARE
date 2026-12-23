@@ -261,6 +261,11 @@ read from ``pyphare/pharein/simulation.py``.
        2 steps of their parent level. ``"auto"``: they are rebuilt only when
        the tags need it. See :doc:`amr_tagging`.
      - ``"auto"``. Anything else raises ``ValueError``.
+   * - ``regrid_margin``
+     - With ``regrid="auto"`` only. The finer level is also rebuilt when a
+       tagged cell has fewer cells than this to its border. See
+       :doc:`amr_tagging`.
+     - 0. Above ``tag_buffer``, or with ``"always"``, raises ``ValueError``.
    * - ``clustering``
      - How the tagged cells are grouped into patches: ``"tile"`` (SAMRAI's
        tile clustering) or ``"berger"`` (the Berger-Rigoutsos algorithm).

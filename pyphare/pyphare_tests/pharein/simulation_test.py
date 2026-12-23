@@ -763,6 +763,21 @@ class TestSimulation(unittest.TestCase):
             general.populate_amr(dp, sim)
             self.assertEqual(dp.calls["simulation/AMR/regrid"], expected)
 
+    def test_regrid_margin(self):
+        sim = self.tagging_simulation(tag_buffer=4, regrid_margin=4)
+        dp = FakeDictPopulator()
+        general.populate_amr(dp, sim)
+        self.assertEqual(dp.calls["simulation/AMR/regrid_margin"], 4)
+        for wrong in (
+            {"tag_buffer": 4, "regrid_margin": 5},
+            {"tag_buffer": 4, "regrid_margin": -1},
+            {"tag_buffer": 4, "regrid_margin": 2.5},
+            {"tag_buffer": 4, "regrid_margin": 2, "regrid": "always"},
+        ):
+            global_vars.sim = None
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, "regrid_margin"):
+                self.tagging_simulation(**wrong)
+
     def test_region_of_a_quantity(self):
         region = ((0.1,), (0.3,))
         sim = self.tagging_simulation(

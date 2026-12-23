@@ -265,6 +265,21 @@ ph.Simulation(
 - `regrid` is used only with `refinement="tagging"`. Any value other than `"auto"` or `"always"`
   raises `ValueError`.
 
+A rebuilt level ends `tag_buffer` cells away from the tags, but `"auto"` then lets a moving structure
+come up to the border of the level before it rebuilds (case 1). Where the border of a level may disturb
+what it comes near, `regrid_margin` keeps it away:
+
+```python
+    tag_buffer=8,
+    regrid_margin=5,  # rebuild when a tag has fewer than 5 cells to the border; default 0
+```
+
+- In cells of the coarser level, from 0 to `tag_buffer`. The difference between the two is what a structure may
+  move between two rebuilds. It is refused with `regrid="always"`, where the margin is `tag_buffer`.
+- It keeps the border away from the *tags*: a stretch of the structure that is not tagged has no margin.
+- A finer level only extends where its own coarser level exists. There, and across a periodic edge, the
+  margin may be smaller, and no rebuild is made for it.
+
 ## Examples
 
 Default criterion on the magnetic field, as when `tagging` is not given:
