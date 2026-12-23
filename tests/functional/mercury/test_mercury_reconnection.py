@@ -105,7 +105,21 @@ class XPointTest(unittest.TestCase):
         self.assertAlmostEqual(reconnection.closed_day_flux(flux, SOUTHWARD), expected, delta=0.5)
 
 
+    def test_an_x_point_beyond_the_window_is_on_its_edge(self):
+        """A field so weak that the tail closes in the damping layer: 68 d_i behind the dipole, it begins at 57."""
+        flux = on_nodes(dipole_and_uniform_field, uniform=0.3)
+        self.assertTrue(reconnection.tail_x_point(flux, SOUTHWARD).on_edge)
+        self.assertFalse(reconnection.tail_x_point(on_nodes(dipole_and_uniform_field), SOUTHWARD).on_edge)
+
+
 class RateTest(unittest.TestCase):
+    def test_no_rate_from_x_points_on_the_edge(self):
+        times = np.arange(5.0)
+        weak = [on_nodes(dipole_and_uniform_field, uniform=0.2)] * 5
+        history = reconnection.history(times, weak, SOUTHWARD)
+        with self.assertRaisesRegex(ValueError, "5 of 5"):
+            reconnection.mean_rate(times, history.tail, (0.0, 4.0))
+
     def test_the_rate_is_the_field_ez_at_the_x_point(self):
         """The whole potential falls at V b = 5: a steady state, both X points have the rate of the wind."""
         times = np.arange(5.0)
@@ -129,8 +143,9 @@ class RateTest(unittest.TestCase):
 
     def test_mean_rate_over_a_window(self):
         times = np.arange(11.0)
-        rates = reconnection.mean_rate(times, -3.0 * times + 0.1 * (-1.0) ** times, (2.0, 8.0))
-        self.assertAlmostEqual(rates, 3.0, delta=0.05)
+        A_z = -3.0 * times + 0.1 * (-1.0) ** times
+        x_points = [reconnection.XPoint(0.0, 0.0, value, on_edge=False) for value in A_z]
+        self.assertAlmostEqual(reconnection.mean_rate(times, x_points, (2.0, 8.0)), 3.0, delta=0.05)
 
 
 class UniformRun:

@@ -245,6 +245,8 @@ class MeasuredFronts2D:
         (-38.9, 0), (-38.6, 10), (-37.1, 20), (-34.3, 30), (-30.0, 40), (-25.0, 50), (-19.0, 60), (-11.8, 70),
         (-3.5, 80),
     )  # fmt: skip
+    # Farther behind, its distance to the axis on the north side, the larger one, and what it gains per d_i from there on
+    BEHIND, BOW_SHOCK_HEIGHT_BEHIND, BOW_SHOCK_SLOPE_BEHIND = 77.0, 160.0, 0.82
     # Its nose on its way out, at t = 16. It slows down all along: 0.9 V_A at 26 d_i, 0.5 at 31, 0.25 beyond 32.5. An
     # edge of level 1 at 27 let it through, one at 33 held it: this place, 5 cells after the first, separates the two
     BOW_SHOCK_NOSE_SLOW_AT = 32.3

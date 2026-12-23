@@ -185,10 +185,14 @@ def history(times, fluxes, parameters):
     return History(np.asarray(times), day, tail, np.array(closed))
 
 
-def mean_rate(times, A_z, window):
-    """Slope of a straight line through A_z over the window, against the noise of the differences."""
-    inside = (times >= window[0]) & (times <= window[1])
-    slope, _ = np.polyfit(times[inside], A_z[inside], 1)
+def mean_rate(times, x_points, window):
+    """Slope of a straight line through their A_z over the window. An island that leaves changes A_z by 10 or so: give
+    it 40 / Omega_ci or more."""
+    inside = np.flatnonzero((times >= window[0]) & (times <= window[1]))
+    on_edge = sum(x_points[i].on_edge for i in inside)
+    if on_edge:
+        raise ValueError(f"{on_edge} of {inside.size} X points are on the edge of the window where they are looked for")
+    slope, _ = np.polyfit(times[inside], [x_points[i].A_z for i in inside], 1)
     return -slope
 
 
@@ -240,8 +244,11 @@ def print_window(found, parameters, window):
     wind = WIND.V * parameters.southward_IMF
     print(f"t = {window[0]:g} to {window[1]:g}, the wind brings {wind:g}")
     for name, x_points in (("day", found.day), ("tail", found.tail)):
-        A_z = np.array([point.A_z for point in x_points])
-        rate = mean_rate(found.times, A_z, window)
+        try:
+            rate = mean_rate(found.times, x_points, window)
+        except ValueError as no_x_point:
+            print(f"  {name:4s} no rate: {no_x_point}")
+            continue
         print(f"  {name:4s} rate {rate:.2f} = {rate / wind:.2f} of the wind's")
 
 

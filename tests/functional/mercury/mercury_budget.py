@@ -218,6 +218,15 @@ class Budget:
         return max(references.BowShock2D.HEIGHT_DOWNSTREAM) * self.parameters.standoff
 
     @property
+    def measured_shock_height_at_outflow(self):
+        """With the field out of the plane, at the size of this magnetosphere, straight on behind the place where it was
+        measured: the shock bends towards the wind, so not more."""
+        measured, p = references.MeasuredFronts2D, self.parameters
+        size = p.standoff / measured.STANDOFF
+        farther = p.domain.downstream - size * measured.BEHIND
+        return size * measured.BOW_SHOCK_HEIGHT_BEHIND + measured.BOW_SHOCK_SLOPE_BEHIND * farther
+
+    @property
     def side_face_field(self):
         """Field the side faces add at the subsolar magnetopause, over the field there. The normal
         field is 0 on them, as with mirror dipoles 2 k H away, k = +-1, +-2...: at most
@@ -381,7 +390,8 @@ class Budget:
             ("mantle diffusion time", f"{self.mantle_diffusion_time:.3f}"),
             ("bow shock expected at", f"{self.standing_nose:.1f} d_i, as measured without refined level"),
             *self._rows_of_fronts(),
-            ("shock height at the outflow face", f"{self.shock_height_at_outflow:.0f} d_i"),
+            ("shock height at the outflow face", f"{self.shock_height_at_outflow:.0f} d_i for a gas and "
+                                                 f"3.5 R0, {self.measured_shock_height_at_outflow:.0f} as measured"),
             ("field added by the side faces", f"{100 * self.side_face_field:.2f} % at the "
                                               "magnetopause"),
             ("cells per level", per_level(p.nbr_cells, "d")),
