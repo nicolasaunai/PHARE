@@ -13,7 +13,7 @@ from mercury_fields import centred_curl
 
 class MadeUpRun:
     """The start of the deck, which has its current sheet at the front of the start, and a bow shock added in front of
-    it, a plane 'shock_distance' ahead of the planet. Two levels, one patch each. With 'compress_field',
+    it, a plane 'shock_distance' ahead of the planet. Two levels, one patch per box. With 'compress_field',
     Bz - B0z follows the density of the shock, down to the planet."""
 
     compression = references.perpendicular_shock_compression(5.0, 0.65, 0.65)
@@ -63,8 +63,8 @@ class MadeUpRun:
 
     def _patches(self):
         yield 0, np.zeros_like(self.parameters.cells), np.array(self.parameters.cells) - 1
-        ((lower, upper),) = np.array(self.parameters.refinement_boxes(1))
-        yield 1, 2 * lower, 2 * upper + 1
+        for lower, upper in np.array(self.parameters.refinement_boxes(1)):
+            yield 1, 2 * lower, 2 * upper + 1
 
     def _write(self, stem, dataset, components, centerings):
         ndim, cells = self.parameters.ndim, np.array(self.parameters.cells, dtype=np.int32)
@@ -80,12 +80,12 @@ class MadeUpRun:
             )
             if stem == "EM_B":
                 file.attrs["external_field_in_B"] = np.uint64(1)
-            for level, lower, upper in self._patches():
-                first_patch = f"t/{self.times[0]:.10f}/pl{level}/p0#0"
-                patch = file.create_group(first_patch)
+            first_dump = f"t/{self.times[0]:.10f}"
+            for number, (level, lower, upper) in enumerate(self._patches()):
+                patch = file.create_group(f"{first_dump}/pl{level}/p0#{number}")
                 self._fill(patch, dataset, components, centerings, level, lower, upper)
-                for time in self.times[1:]:
-                    file.copy(first_patch, f"t/{time:.10f}/pl{level}/p0#0")
+            for time in self.times[1:]:
+                file.copy(first_dump, f"t/{time:.10f}")
 
     def _fill(self, patch, dataset, components, centerings, level, lower, upper):
         dx = self.parameters.mesh_size_of(level)

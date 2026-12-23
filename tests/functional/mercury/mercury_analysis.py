@@ -46,6 +46,23 @@ def magnetopause_position(x, J_magnitude, x_shock, x_surface, margin):
     return _parabola_top(x, J_magnitude, peak)
 
 
+def magnetopause_at_density_drop(distances, n, J_magnitude, *, shock, surface, n_wind=1.0, reach=2.5):
+    """Distance of the largest |J| within 'reach' of the place where the density, on the way in from the shock, falls below
+    the wind's. A strong field of the sheath or an overshoot of the shock can carry more current than the magnetopause:
+    they are not where the density falls. Increasing distances."""
+    emptied = np.flatnonzero((n < n_wind) & (distances > surface) & (distances < shock))
+    if emptied.size == 0:
+        raise ValueError("the density stays above the wind's from the bow shock to the surface")
+    drop = distances[emptied[-1]]
+    if drop >= shock - reach:
+        raise ValueError("the density falls right behind the bow shock")
+    searched = np.flatnonzero((distances > surface) & (np.abs(distances - drop) <= reach))
+    peak = searched[np.argmax(J_magnitude[searched])]
+    if peak in (searched[0], searched[-1]):
+        raise ValueError("the largest |J| is not at the density drop: the shock's or the surface's is larger")
+    return _parabola_top(distances, J_magnitude, peak)
+
+
 def _parabola_top(x, values, peak):
     """The top of the parabola through the peak and its two neighbours, on a uniform mesh."""
     before, top, after = values[peak - 1 : peak + 2]

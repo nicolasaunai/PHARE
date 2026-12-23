@@ -276,6 +276,9 @@ class PublishedFronts3D:
     # Four codes with northward IMF, Aizawa et al. 2021 case (a) (report S3): mean, smallest, largest
     MAGNETOPAUSE_NOSE = (1.40, 1.30, 1.50)
     BOW_SHOCK_NOSE = (2.12, 1.99, 2.21)
+    # The magnetopause of a blunt body stands this much farther than that of a plane: field 2.44 times the dipole's, 0.88 of
+    # the ram pressure on it. Textbook numbers, recalled, NOT VERIFIED
+    BLUNT_OVER_PLANE_STANDOFF = (2.44 / (2.0 * np.sqrt(0.88))) ** (1.0 / 3.0)  # 1.09
     # Those a run of a small planet has to have room for: with 8 d_i in the radius the ions' gyroradius is not small
     # against the sheath, 6 d_i, and may push the shock away. 2.6 is a guess
     BOW_SHOCK_NOSES = (1.99, 2.12, 2.6)

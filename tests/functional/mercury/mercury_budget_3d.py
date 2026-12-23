@@ -18,9 +18,9 @@ from mercury_run import DENSITY_AT_REST, WIND
 SECONDS_PER_PUSH_3D = 0.38e-6
 SECONDS_PER_CELL_STEP_3D = 10.7e-6
 # The time of the busiest rank over the mean one. PHARE gives every rank as many cells, and the sheath has the ions. A
-# model of the patches of small3d on 192 ranks gives 1.95 (m8/ranks_and_patches_3d.py); in 2D the same model gave 1.3 to
+# model of the patches of small3d on 192 ranks gives 1.85 (m8/ranks_and_patches_3d.py); in 2D the same model gave 1.3 to
 # 2 times what was then measured. NOT MEASURED in 3D
-LARGEST_WAIT_3D = 1.95 / 1.3
+LARGEST_WAIT_3D = 1.85 / 1.3
 BYTES_PER_PARTICLE_3D = 180
 BYTES_PER_CELL_3D = 5000
 RANK_ALONE_GB = 0.25  # each rank, before any cell
@@ -33,7 +33,7 @@ STEADY_IN_2D = 99.0 * WIND.V / references.MeasuredFronts2D.STANDOFF
 LARGEST_FIELD_IN_THE_LAYER = 3.0
 
 BYTES_PER_VALUE, GHOST_NODES = 4, 2  # of the files of the fields
-VALUES_PER_NODE = 7  # B1, bulk velocity, density
+VALUES_PER_NODE = 10  # E, B1, bulk velocity, density
 
 
 class Budget3D(RunBudget):
