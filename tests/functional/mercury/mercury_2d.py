@@ -49,9 +49,8 @@ from pyphare.pharein.restarts import find_latest_time_from_restarts
 OUTPUTS = Path("phare_outputs/mercury_2d")
 PARAMETERS_FILE = "parameters.json"  # next to the diagnostics, read by mercury_2d_look.py
 
-# Measured on the first 140 steps of scan, 16 ranks: 0.31 s per step, against 0.50 s with patches of 10 to 20
-# cells. The ghost cells are half as many again as the cells of a small patch
-SMALLEST_PATCH, LARGEST_PATCH = 10, 40
+# The ghost cells are half as many again as the cells of a patch of this side
+SMALLEST_PATCH = 10
 SEED = 1973  # any number: two runs of the same deck on as many ranks draw the same ions
 
 
@@ -68,7 +67,7 @@ def declare_simulation(parameters, outputs, checkpoints, restart_time=None):
         final_time=parameters.final_time,
         **parameters.refinement,
         smallest_patch_size=SMALLEST_PATCH,
-        largest_patch_size=LARGEST_PATCH,
+        largest_patch_size=parameters.largest_patch,
         interp_order=1,
         hyper_resistivity=parameters.hyper_resistivity,
         hyper_mode="spatial",
@@ -188,6 +187,7 @@ NUMBERS = {
     "time_step_factor": float,
     "half_width_factor": float,
     "particles_per_cell": int,
+    "largest_patch": int,
     "run_length": float,
     "max_core_hours": float,
 }
@@ -224,7 +224,7 @@ def parameters_from(options):
     if options.no_core:
         changes["has_core"] = False
     if options.no_fine_level:
-        changes |= case.without_finest_level()
+        changes["refined_regions"] = case.refined_regions[:-1]
     if options.no_steady_shock:
         changes["measures_bow_shock"] = False
     if options.dump_particles:

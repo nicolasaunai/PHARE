@@ -23,6 +23,7 @@ import mercury_analysis as analysis
 import mercury_references as references
 import numpy as np
 from mercury_2d import load_parameters
+from mercury_budget import Budget
 from mercury_parameters import DENSITY_FLOOR, IMF, PLANET_RADIUS, WIND
 
 from pyphare.pharesee.run import Run
@@ -283,9 +284,8 @@ def look(run_directory, window=None, movie=False):
     end = (window[1] - 0.25 * (window[1] - window[0]), window[1])
     if found and np.count_nonzero(times >= end[0]) >= FEWEST_FRAMES:
         print_boundaries(boundaries(history, parameters, end), end)
-    nearest, farthest = (nose * parameters.standoff for nose in references.BowShock2D.NOSE)
     print(
-        f"expected: magnetopause {parameters.standoff:.2f} d_i, bow shock {nearest:.0f} to {farthest:.0f} d_i"
+        f"expected: magnetopause {parameters.standoff:.2f} d_i, bow shock {Budget(parameters).standing_nose:.1f} d_i"
     )
     plot_subsolar(history, parameters, window, found, pictures / "subsolar.png")
 

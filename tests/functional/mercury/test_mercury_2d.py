@@ -13,7 +13,9 @@ import tempfile
 import unittest
 import warnings
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("MPLBACKEND", "Agg")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +24,7 @@ import derive_bow_shock_2d as gas
 import h5py
 import mercury_2d as deck
 import mercury_2d_look as look
+import mercury_level_edges as level_edges
 import mercury_references as references
 import numpy as np
 from mercury_budget import Budget, BudgetError
@@ -34,9 +37,9 @@ from mercury_parameters import (
     PLANET_RADIUS,
     SCAN,
     SHOWCASE,
-    SMOKE,
+    STAIRCASES,
     WIND,
-    Region,
+    Stair,
     variant,
 )
 
@@ -61,12 +64,7 @@ SCANS = (
         SCAN, dipole_strength_factor=2.8, hyper_resistivity_factor=0.5, max_core_hours=350.0
     ),
 )
-# The showcase with boxes in place of tags: level 1 up to the bow shock
-FIXED_SHOWCASE = variant(
-    SHOWCASE, nbr_tagged_levels=0, refined_regions=("bow shock", "magnetopause")
-)
-RUNS_WITH_BOXES = (SMOKE, *SCANS, FIXED_SHOWCASE)
-ALL_RUNS = (*CASES.values(), *SCANS[1:], FIXED_SHOWCASE)
+ALL_RUNS = (*CASES.values(), *SCANS[1:])
 
 
 def x_faces(parameters):
@@ -91,14 +89,9 @@ def distance_to_planet(parameters, x, y):
 
 class BudgetTest(unittest.TestCase):
     def test_every_run_of_the_plan_passes(self):
-        for parameters in (SMOKE, *SCANS, variant(SHOWCASE, measures_bow_shock=False)):
+        for parameters in ALL_RUNS:
             with self.subTest(parameters.name):
                 Budget(parameters).check()
-
-    def test_the_showcase_does_not_measure_the_bow_shock(self):
-        """Its tags cross the shock while it moves out, and the border of a level holds a shock."""
-        with self.assertRaisesRegex(BudgetError, "on the path of the bow shock"):
-            Budget(SHOWCASE).check()
 
     def test_dissipation_number(self):
         """eta S dt = 15 * 8 * 0.004 = 0.48. The hyper-resistivity of an empty cell where |B| = 9.9
@@ -159,7 +152,7 @@ class BudgetTest(unittest.TestCase):
             ({"hyper_resistivity_factor": 2.2}, "dissipation number"),
             ({"hyper_resistivity_factor": 0.17}, "hyper-resistivity"),
             ({"half_width_factor": 0.8}, "side faces"),
-            ({"upstream_length": 2.7}, "inflow face"),
+            ({"upstream_length": 1.7}, "inflow face"),  # 37 d_i, the nose stands at 38.9
             ({"run_length": 20.0}, "settling times"),
             ({"max_core_hours": 10.0}, "core-hours"),
             ({"downstream_length": 1.8}, "damping layer"),
@@ -176,8 +169,23 @@ class BudgetTest(unittest.TestCase):
         with self.assertRaisesRegex(BudgetError, "bow shock is on a mesh of 2"):
             Budget(replace(SCAN, mesh_size=2.0)).check()
         self.assertEqual(Budget(SCAN).mesh_at_the_nose, 1.0)
-        self.assertEqual(Budget(FIXED_SHOWCASE).mesh_at_the_nose, 0.5)
-        self.assertEqual(Budget(SHOWCASE).mesh_at_the_nose, 1.0)  # the tags leave the shock alone
+        self.assertEqual(Budget(SHOWCASE).mesh_at_the_nose, 1.0)
+        with mock.patch.dict(STAIRCASES, {1: (Stair(-45, 55, -42, 42),)}):
+            self.assertEqual(Budget(SHOWCASE).mesh_at_the_nose, 0.5)
+
+    def test_cost_of_the_showcase(self):
+        """Counted by hand for one step of level 0, density 1.3 on it and 0.75 on the others."""
+        cell_steps = 154 * 522 + 4 * SHOWCASE.nbr_cells(1) + 16 * SHOWCASE.nbr_cells(2)
+        ions = 50 * (1.3 * 154 * 522 + 0.75 * (cell_steps - 154 * 522))
+        seconds = ions * 0.31e-6 + cell_steps * 26e-6
+        budget = Budget(SHOWCASE)
+        self.assertAlmostEqual(budget.core_hours[0], seconds * SHOWCASE.nbr_steps / 3600)
+
+    def test_gap_before_the_damping_layer(self):
+        """The layer begins 57 d_i behind the planet."""
+        for case, gap in ((SHOWCASE, 2.0), (SCAN, 37.0), (variant(SCAN, refined_regions=()), 42.0)):
+            with self.subTest(case.name):
+                self.assertAlmostEqual(Budget(case).gap_before_outflow_layer, gap)
 
     def test_cost_of_the_stopped_base_run(self):
         """Same levels as now, 16 ranks, 6460 s for 16640 steps: 28.7 core-hours."""
@@ -186,63 +194,204 @@ class BudgetTest(unittest.TestCase):
         self.assertTrue(0.9 * lowest < measured < 1.1 * highest, (lowest, measured, highest))
 
 
+def straight_front(x, y, degrees):
+    """100 d_i long, through (x, y), its normal turned by 'degrees' from the wind's direction."""
+    angle = np.radians(degrees)
+    half = 50.0 * np.array((-np.sin(angle), np.cos(angle)))
+    return level_edges.Front.along("front", [np.array((x, y)) - half, np.array((x, y)) + half])
+
+
+class LevelEdgeTest(unittest.TestCase):
+    """No border of a refined level parallel to a slow front within 5 cells of the coarser level."""
+
+    BOX = (Stair(-20, 30, -10, 10),)
+
+    def test_distance_to_a_border_on_either_side_of_it(self):
+        for x in (-23.0, -17.0):
+            with self.subTest(x=x):
+                front = straight_front(x, 0.0, 0.0)
+                self.assertAlmostEqual(level_edges.cells_to_front(front, self.BOX, 1.0), 3.0)
+                self.assertAlmostEqual(level_edges.cells_to_front(front, self.BOX, 0.5), 6.0)
+
+    def test_each_side_of_a_level_is_a_border(self):
+        """Fronts 2 d_i outside the box, along each side."""
+        for x, y, degrees in ((-22, 0, 0), (32, 0, 0), (5, -12, 90), (5, 12, 90)):
+            with self.subTest(x=x, y=y):
+                front = straight_front(x, y, degrees)
+                self.assertAlmostEqual(level_edges.cells_to_front(front, self.BOX, 1.0), 2.0)
+
+    def test_a_front_goes_through_borders_that_lie_across_it(self):
+        """Through the south and north sides, 25 d_i from the two others, which are parallel to it."""
+        through_the_middle = straight_front(5.0, 0.0, 0.0)
+        self.assertAlmostEqual(level_edges.cells_to_front(through_the_middle, self.BOX, 1.0), 25.0)
+
+    def test_parallel_means_less_than_50_degrees(self):
+        """A front through the middle of the upstream side, tilted."""
+        for degrees, held in ((49.0, True), (-49.0, True), (51.0, False), (-51.0, False)):
+            with self.subTest(degrees=degrees):
+                cells = level_edges.cells_to_front(
+                    straight_front(-20.0, 0.0, degrees), (Stair(-20, 30, -40, 40),), 1.0
+                )
+                self.assertEqual(cells < 0.1, held)
+
+    def test_a_front_that_passes_a_corner(self):
+        """3 d_i ahead of the upstream side but 4 above its end: 5 d_i away from the corner."""
+        above_the_corner = level_edges.Front(
+            "front", np.array([(-23.0, 14.0)]), np.array([(-1.0, 0.0)])
+        )
+        self.assertAlmostEqual(level_edges.cells_to_front(above_the_corner, self.BOX, 1.0), 5.0)
+
+    def test_what_two_stairs_share_is_not_a_border(self):
+        """A front on the seam: the level is there on both sides. Where a step sticks out, it is a border."""
+        on_the_seam = level_edges.Front.along("front", [(0.0, -9.0), (0.0, 9.0)])
+        same_height = (Stair(-20, 0, -10, 10), Stair(0, 30, -10, 10))
+        self.assertAlmostEqual(level_edges.cells_to_front(on_the_seam, same_height, 1.0), 20.0)
+        for step in (Stair(0, 30, -10, 15), Stair(0, 30, -15, 10), Stair(0, 30, -10, 5)):
+            with self.subTest(step):
+                ends = sorted((10, step.north) if step.north != 10 else (step.south, -10))
+                on_the_step = level_edges.Front.along("front", [(0.0, ends[0]), (0.0, ends[1])])
+                cells = level_edges.cells_to_front(on_the_step, (same_height[0], step), 1.0)
+                self.assertAlmostEqual(cells, 0.0)
+
+    def test_against_the_runs_with_an_edge_ahead_of_the_nose(self):
+        """The nose only. scan3: held at 33. edge_27: went through. edge_45: as without any edge. 42 was not run:
+        3 d_i ahead of the place where the shock stands."""
+        _, *shocks = level_edges.slow_fronts(SCAN)
+        for edge, clear in ((27, True), (33, False), (42, False), (45, True)):
+            with self.subTest(edge=edge):
+                box = (Stair(-edge, 20, -10, 16),)
+                cells = min(level_edges.cells_to_front(shock, box, 1.0) for shock in shocks)
+                self.assertEqual(cells >= level_edges.NEAREST_BORDER_CELLS, clear)
+
+    def test_the_showcase_is_clear_of_every_front(self):
+        budget = Budget(SHOWCASE)
+        for level in (1, 2):
+            for front, cells in budget.cells_to_fronts(level).items():
+                with self.subTest(front, level=level):
+                    self.assertGreater(cells, 5.0)
+
+    def test_stairs_that_forget_that_the_dipole_is_north_of_the_centre(self):
+        """The first trial of these stairs: a step of level 2 on the magnetopause, one of level 1 a cell from it."""
+        first_trial = {
+            1: (Stair(-26, -20, -12, 12), Stair(-20, -9, -26, 26), Stair(-9, 55, -42, 42)),
+            2: (Stair(-24, -19, -10, 10), Stair(-19, -7, -20, 20), Stair(-7, 18, -29, 29), Stair(18, 43, -8, 8)),
+        }  # fmt: skip
+        with mock.patch.dict(STAIRCASES, first_trial):
+            budget = Budget(SHOWCASE)
+            self.assertLess(budget.cells_to_fronts(1)["magnetopause"], 1.5)
+            self.assertLess(budget.cells_to_fronts(2)["magnetopause"], 0.5)
+            with self.assertRaisesRegex(BudgetError, "border of level 2 may hold the magnetopause"):
+                budget.check()
+
+    def test_the_stairs_are_for_one_dipole_strength(self):
+        for factor, front in ((1.4, "magnetopause"), (0.9, "nose of the bow shock on its way out")):
+            broken = Budget(variant(SHOWCASE, dipole_strength_factor=factor)).broken()
+            with self.subTest(factor):
+                self.assertTrue(any(f"may hold the {front}" in budget for budget in broken), broken)
+
+    def test_the_box_of_scan_holds_the_shock_and_says_so(self):
+        """Its budget is shown and accepted; without the exemption it is refused."""
+        self.assertAlmostEqual(
+            Budget(SCAN).cells_to_fronts(1)[level_edges.NOSE_ON_ITS_WAY_OUT], 33.0 - 32.3
+        )
+        self.assertIn("0.7 (nose of the bow shock on its way out); 5 wanted", Budget(SCAN).table())
+        with self.assertRaisesRegex(BudgetError, "level 1 may hold the nose of the bow shock"):
+            Budget(replace(SCAN, borders_may_hold_fronts=False)).check()
+
+    def test_the_fronts_grow_with_the_standoff_around_the_dipole(self):
+        """At twice the standoff every point is twice as far from the dipole, which stays 3 d_i north."""
+        larger = variant(SCAN, dipole_strength_factor=2.8)
+        size = larger.standoff / SCAN.standoff
+        self.assertGreater(size, 1.5)
+        for front, grown in zip(
+            level_edges.slow_fronts(SCAN), level_edges.slow_fronts(larger), strict=True
+        ):
+            with self.subTest(front.name):
+                begin, end = (points[[0, -1]] - (0.0, 3.0) for points in (front.points, grown.points))
+                np.testing.assert_allclose(end, size * begin)
+        *_, nose = level_edges.slow_fronts(larger)
+        self.assertAlmostEqual(nose.points[0][1], 3.0)
+
+    def test_without_the_steady_shock_the_magnetopause_is_still_checked(self):
+        with self.assertRaisesRegex(BudgetError, "may hold the magnetopause"):
+            Budget(
+                variant(SHOWCASE, measures_bow_shock=False, dipole_strength_factor=1.4)
+            ).check()
+
+    def test_measured_fronts(self):
+        """The tables against the numbers stated beside them."""
+        measured = references.MeasuredFronts2D
+        x, y = np.array(measured.MAGNETOPAUSE).T
+        ahead = x < -3.4  # up to 70 degrees from the wind
+        radius = np.hypot(x[ahead], y[ahead] - SCAN.planet.dipole_north_offset)
+        self.assertAlmostEqual(np.mean(radius), 20.5, delta=0.1)
+        self.assertAlmostEqual(np.std(radius), 1.1, delta=0.1)
+        self.assertIn(measured.SUBSOLAR_MAGNETOPAUSE, measured.MAGNETOPAUSE)
+        self.assertEqual(measured.DIPOLE, (0.0, SCAN.planet.dipole_north_offset))
+        self.assertEqual(min(measured.BOW_SHOCK)[0], -measured.BOW_SHOCK_NOSE)
+        # the shock is an arch without kinks, to 1 d_i
+        steps_ahead = -np.diff(np.array(measured.BOW_SHOCK)[:, 0])
+        self.assertTrue(np.all(np.diff(steps_ahead) < 1.0), steps_ahead)
+        self.assertAlmostEqual(measured.STANDOFF, SCAN.standoff)
+        self.assertAlmostEqual(measured.BOW_SHOCK_NOSE / measured.STANDOFF, 1.79, places=2)
+
+
 class GeometryTest(unittest.TestCase):
-    def test_refinement_boxes_hold_the_planet_with_its_margin(self):
-        for parameters in RUNS_WITH_BOXES:
+    def test_refined_levels_hold_the_planet_with_its_margin(self):
+        for parameters in ALL_RUNS:
             for level in range(1, parameters.nbr_levels):
                 with self.subTest(parameters.name, level=level):
-                    coarse = parameters.mesh_size_of(level - 1)
-                    lower, upper = np.array(parameters.refinement_box(level))
                     margin = PLANET_MARGIN_CELLS * parameters.mesh_size_of(level)
-                    centre = np.array(parameters.centre)
-                    self.assertTrue(np.all(lower * coarse <= centre - PLANET_RADIUS - margin))
-                    self.assertTrue(np.all((upper + 1) * coarse >= centre + PLANET_RADIUS + margin))
+                    stairs = parameters.stairs(level)
+                    self.assertTrue(any(s.begins <= 0 <= s.ends and s.south < 0 < s.north for s in stairs))
+                    nearest = min(b.distances_to(np.zeros((1, 2)))[0] for b in level_edges.borders(stairs))
+                    self.assertGreaterEqual(nearest, PLANET_RADIUS + margin)
 
-    def test_levels_are_nested_in_the_domain(self):
-        for parameters in RUNS_WITH_BOXES:
-            for level in range(1, parameters.nbr_levels):
-                with self.subTest(parameters.name, level=level):
-                    lower, upper = np.array(parameters.refinement_box(level))
-                    if level == 1:
-                        coarser = np.zeros(2), np.array(parameters.cells) - 1
-                    else:
-                        coarser_lower, coarser_upper = np.array(
-                            parameters.refinement_box(level - 1)
-                        )
-                        coarser = 2 * coarser_lower, 2 * coarser_upper + 1
-                    self.assertTrue(np.all(lower > coarser[0]) and np.all(upper < coarser[1]))
+    def test_stairs_touch_and_end_on_whole_cells(self):
+        for level, stairs in STAIRCASES.items():
+            for stair in stairs:
+                edges = np.array((stair.begins, stair.ends, stair.south, stair.north))
+                cells = edges / SHOWCASE.mesh_size_of(level - 1)
+                np.testing.assert_array_equal(cells, np.round(cells))
+            for stair, following in pairwise(stairs):
+                self.assertEqual(stair.ends, following.begins)
+                self.assertLess(max(stair.south, following.south), min(stair.north, following.north))
 
-    def test_regions_against_the_expected_boundaries(self):
-        farthest = max(references.BowShock2D.NOSE) * SCAN.standoff
-        self.assertGreater(SCAN.domain.upstream, 1.2 * farthest)
-        self.assertGreater(FIXED_SHOWCASE.refined_region(1).upstream, 1.1 * farthest)
+    def test_boxes_are_where_the_stairs_are(self):
+        """The nose of level 2: 24 to 19 d_i ahead of the centre, (77, 261); cells of 0.5, last one included."""
+        self.assertEqual(SHOWCASE.refinement_boxes(2)[0], ((106, 498), (115, 555)))
+        for level in (1, 2):
+            area = sum((s.ends - s.begins) * (s.north - s.south) for s in STAIRCASES[level])
+            self.assertEqual(SHOWCASE.nbr_cells(level), area / SHOWCASE.mesh_size_of(level) ** 2)
 
-    def test_level_1_of_scan_holds_the_magnetopause_and_no_shock(self):
-        nearest = min(references.BowShock2D.NOSE) * SCAN.standoff
-        upstream = SCAN.refined_region(1).upstream
-        self.assertTrue(1.2 * SCAN.standoff < upstream < 0.8 * nearest)
+    def test_unknown_region(self):
+        with self.assertRaisesRegex(ValueError, "unknown region"):
+            replace(SCAN, refined_regions=("bow shock",)).stairs(1)
+
+    def test_level_1_is_inside_the_domain(self):
+        """That a finer level is inside the coarser one is for pharein to say: SimulationTest."""
+        for parameters in ALL_RUNS:
+            if parameters.nbr_levels > 1:
+                with self.subTest(parameters.name):
+                    lower, upper = np.array(parameters.refinement_boxes(1)).transpose(1, 0, 2)
+                    self.assertTrue(np.all(lower > 0) and np.all(upper < np.array(parameters.cells) - 1))
+
+    def test_the_inflow_face_is_far_from_the_shock(self):
+        self.assertGreater(SCAN.domain.upstream, 1.9 * Budget(SCAN).standing_nose)
+        farthest_of_the_gas = max(references.BowShock2D.NOSE) * SCAN.standoff
+        self.assertGreater(SCAN.domain.upstream, 1.2 * farthest_of_the_gas)
 
     def test_the_damping_layer_is_clear_of_the_planet_and_of_level_1(self):
-        for parameters in RUNS_WITH_BOXES:
+        for parameters in ALL_RUNS:
             with self.subTest(parameters.name):
                 layer_begins = (
                     parameters.cells[0] - parameters.outflow_layer_cells
                 ) * parameters.mesh_size
                 if parameters.nbr_levels > 1:
-                    (_, _), (last_refined_cell, _) = parameters.refinement_box(1)
+                    _, (last_refined_cell, _) = parameters.refinement_boxes(1)[-1]
                     level_1_ends = (last_refined_cell + 1) * parameters.mesh_size
                     self.assertGreater(layer_begins, level_1_ends)
                 self.assertGreater(layer_begins, parameters.centre[0] + PLANET_RADIUS)
-
-    def test_tagged_levels(self):
-        """They hold the planet: pi R_M^2 is a small part of what they are expected to refine."""
-        tagging = SHOWCASE.refinement["tagging"]
-        self.assertEqual(set(tagging["quantities"]), {"Bx", "By"})  # not Bz, the field of the wind
-        for level in (1, 2):
-            area = SHOWCASE.nbr_cells(level) * SHOWCASE.mesh_size_of(level) ** 2
-            self.assertGreater(area, 2 * np.pi * PLANET_RADIUS**2)
-        with self.assertRaisesRegex(ValueError, "boxes or follow tags"):
-            replace(SCAN, nbr_tagged_levels=1)
 
     def test_dipole_clamp_is_strictly_in_the_core(self):
         for parameters in ALL_RUNS:
@@ -476,6 +625,17 @@ class SimulationTest(unittest.TestCase):
         sim, _ = self.declare(variant(SCAN, dump_particles=True))
         self.assertEqual(len(sim.diagnostics), 7)
 
+    def test_patch_sizes(self):
+        sim, _ = self.declare(variant(SHOWCASE, largest_patch=12))
+        np.testing.assert_array_equal(sim.smallest_patch_size, 10)
+        np.testing.assert_array_equal(sim.largest_patch_size, 12)
+
+    def test_the_stairs_of_the_showcase_are_the_boxes_of_the_run(self):
+        sim, _ = self.declare(SHOWCASE)
+        for level in (1, 2):
+            cells = sum(box.nCells() for box in sim.refinement_boxes[f"L{level - 1}"])
+            self.assertEqual(4 * cells, SHOWCASE.nbr_cells(level))
+
     def test_damping_layer(self):
         for parameters, cells in ((SCAN, 20), (CASES["smoke"], 10)):
             sim, _ = self.declare(parameters)
@@ -555,7 +715,7 @@ class MadeUpRun:
 
     def _patches(self):
         yield 0, (0, 0), np.array(SCAN.cells) - 1
-        lower, upper = np.array(SCAN.refinement_box(1))
+        ((lower, upper),) = np.array(SCAN.refinement_boxes(1))
         yield 1, 2 * lower, 2 * upper + 1
 
     def _write(self, stem, dataset, components, centerings):
@@ -679,6 +839,11 @@ class CommandLineTest(unittest.TestCase):
     def test_the_finest_level_of_the_showcase_can_be_dropped(self):
         self.assertEqual(self.parameters("--case", "showcase", "--no-fine-level").nbr_levels, 2)
 
+    def test_patches_for_more_ranks(self):
+        parameters = self.parameters("--case", "showcase", "--largest-patch", "12")
+        self.assertEqual((SHOWCASE.largest_patch, parameters.largest_patch), (40, 12))
+        self.assertEqual(parameters.stairs(2), SHOWCASE.stairs(2))
+
     def test_the_case_alone_is_the_case(self):
         for name, case in CASES.items():
             self.assertEqual(self.parameters("--case", name), case)
@@ -700,10 +865,6 @@ class CommandLineTest(unittest.TestCase):
     def test_checkpoints_after_the_restart_only(self):
         options = deck.restart_options(SCAN, Path("x"), restart_time=SCAN.restart_times[1])
         self.assertEqual(options["timestamps"], SCAN.restart_times[2:])
-
-    def test_region(self):
-        self.assertTrue(Region(2, 2, 2).contains(Region(2, 1, 1)))
-        self.assertFalse(Region(2, 2, 2).contains(Region(1, 3, 1)))
 
 
 if __name__ == "__main__":

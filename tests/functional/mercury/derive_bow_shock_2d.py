@@ -244,7 +244,6 @@ def main():
             print(f"  height of the shock at x = {x}: {flow.shock_height(x):.1f}")
         print(f"  mean density: box {flow.mean_density((-3.5, 3.5), 12.0):.2f}")
         print(f"  around the magnetopause {flow.mean_density((-1.5, 0.9), 1.5):.2f}")
-        print(f"  up to the shock {flow.mean_density((-3.15, 1.15), 3.0):.2f}")
 
 
 if __name__ == "__main__":

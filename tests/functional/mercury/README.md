@@ -1,13 +1,15 @@
 # Mercury in hybrid PIC: Python side
 
 Everything the Mercury runs need that is not C++: the 2D deck, units, fields of the initial state and
-of the faces, known answers for the tests, measurements. No `scan` has reached its end yet.
+of the faces, known answers for the tests, measurements. `scan` without its level 1 has reached its end (steady from t = 99
+on); `scan` itself was stopped near t = 59, when its shock was seen to be held (below).
 
 | file | content |
 |---|---|
 | `mercury_2d.py` | the 2D deck and its command line |
 | `mercury_parameters.py` | the parameters of the runs (`smoke`, `scan`, `showcase`), box, refined levels, start; each number with its reason |
 | `mercury_budget.py` | what to read before launching: stability, geometry, cost; refuses a run that breaks a budget |
+| `mercury_level_edges.py` | is the border of a refined level near enough to the shock or the magnetopause to hold it? |
 | `mercury_2d_look.py` | first look at a run: boundaries, limiter, absorbed flux, maps, movie frames |
 | `mercury_units.py` | SI to PHARE units for a solar wind, Mercury's constants with their sources, the scaled planet, Aizawa et al. 2021 case (a) |
 | `mercury_fields.py` | the dipole with the convention of `ph.DipoleExternalField`, the image-dipole start, the face functions |
@@ -35,31 +37,42 @@ Frame: the wind blows along +x; north is y in 2D, z in 3D.
 
 | case | for | levels | core-hours, ranks that wait included |
 |---|---|---|---|
-| `smoke` | every ingredient once; measures nothing | dx 2 / 1 | 0.2 to 0.5 |
-| `scan` | standoff, shock; variants below | dx 1 / 0.5 | 66 to 80 |
-| `showcase` | movie | dx 1 / 0.5 / 0.25, the refined ones follow the magnetopause and the tail | 380 to 450 |
+| `smoke` | every ingredient once; measures nothing | dx 2 / 1 | 0.2 |
+| `scan` | standoff and its variants, **not the shock**; without level 1 (`--no-fine-level`) the shock | dx 1 / 0.5 | 66 to 80; 40 to 50 without level 1 |
+| `showcase` | movie, magnetopause at dx 0.25 | dx 1 / 0.5 / 0.25, fixed steps round the magnetopause and the tail | 319 to 372 |
 
-The cost is measured on 16 ranks: the pushes, and 26 us per cell and step of its level for all the rest.
+The cost is for 16 ranks, as measured on `scan`; with more of them, more wait: the pushes, and 26 us per cell and step of its level for all the rest.
 PHARE does not balance the load between ranks when the levels are given as boxes. `max_core_hours` stops
 a mistake, it is not a reservation.
 
-**The levels of `showcase` follow tags.** A cell is refined where `dx |grad B1_i| / (|B1_i| + 7.07)` passes 0.025, for
-B1_x or B1_y: 7.07 is the field of the subsolar magnetopause. The IMF is out of the plane, so the field in the plane is
-the planet's: the wind, the bow shock and the noise of the sheath, whose field is along z, are not refined. PHARE adds
-the planet itself. The threshold and the cells per level of the budget (28000 and 42000) come from the dumps of a
-`scan` at t = 1 to 37. They are an estimate: 1.5 times more on level 1 while the front of the start sweeps out
-(t = 15). PHARE balances the ions between the ranks at each
-regrid.
+**The border of a refined level holds a slow front that is parallel to it.** Seen in `scan`: the nose of the bow shock
+stopped on the edge of level 1, at 33 d_i, while it stands at 38.9 without that level. The cause is in the scheme: the two
+levels do not agree on the pressure at the edge, the difference is a force that nobody receives back. The budget
+refuses a run with a border parallel (less than 50 degrees) to the magnetopause, to the standing shock, or to the nose of the
+shock where it slows down on its way out (32.3 d_i), nearer than 5 cells of the coarser level. `--budget` prints the
+distances. A border across a front does no harm: every level lets the magnetopause out somewhere. Where the fronts stand
+is measured, in the run without level 1 (`MeasuredFronts2D`), for one dipole strength; for the others they are scaled with
+R0, around the dipole. For the magnetopause the rule comes from the formula, not from a run.
 
-**`showcase` does not run yet without `--no-steady-shock`.** The border of a refined level holds a bow shock that reaches it:
-in `scan` the nose stopped on the edge of level 1, at 33 d_i, and went on without that level. The borders of the tagged
-levels are on its way: at the nose until t = 20 or so, 2 to 3 d_i behind it afterwards, and across its southern flank, where noise of the
-in-plane field as short as the mesh is refined at any threshold that sees the magnetopause. The magnetopause and the
-tail can be looked at, not the shock. A border that moves with a shock is not allowed either, until the cause is known.
+- **`scan` breaks this rule and is accepted**: its published numbers refer to this box. **Its level edge at 33 d_i holds the
+  shock**, 6 d_i short of its place; for another dipole strength the box and the shock move together, so the same is
+  expected. Do not quote its shock, nor its north flank, which the nose drags back by 3 to 6 d_i. North and south,
+  level 1 also ends 1 to 4 cells from the flanks of the magnetopause, 20 d_i behind the planet's centre. Its subsolar magnetopause,
+  12 d_i behind the edge, is at 21.0 d_i; without level 1 it is at 20.5 to 21.2, by two other measures.
+- **`showcase` obeys it, but for the shock on its way out**: `STAIRCASES` in `mercury_parameters.py`, 5.3 cells or more. Its
+  numbers are for the deck's dipole strength; the budget refuses another one. No run has used these steps yet.
+  *What is accepted*: only the nose of the shock is checked on its way. The rows 10 to 20 d_i beside it slow down 27 to 29 d_i ahead
+  of the planet, 1 to 3 cells from the upstream border of level 1 at 27, and are near it until t = 28 or so. No border can
+  be 5 cells from them and from the magnetopause. In the run with an edge at 27 (`edge_27`, two levels, one seed) the shock went
+  through, but was still 0.4 to 1.1 d_i behind the runs without this edge at t = 20 to 45, when it stopped. **So compare the
+  shock of `showcase` with the one without refined level, late in the run, before quoting it.** A level 1 that begins at 45 d_i,
+  beyond the shock, is the other way, and costs more.
+- *Not a front, but slow*: behind the shock the sheath has oscillations that stand, up to the upstream border of level 1. By the
+  formula the force there is half of what holds a front. If something looks wrong in `showcase`, look there first.
 
-380 to 450 core-hours are 2 to 2.3 hours of 192 cores if the ranks wait there as they did on 16. They will wait more:
-there are one to three patches per level and rank. So count two jobs of 3 hours, the second with `--restart`; the
-checkpoints are 10 / Omega_ci apart, 8 to 15 minutes. Without any wait the run costs about 180 to 250 core-hours.
+`showcase` is for jobs of 3 hours on 192 cores: more than one, each goes on with `--restart` from the last checkpoint, 8 / Omega_ci
+apart. The levels are cut in small patches there, `--largest-patch 12`: fixed boxes are shared by numbers of cells, and
+the ions are three times denser behind the shock than ahead of it.
 
 Options for the scans: `--dipole-strength-factor`, `--mantle-resistivity-factor`, `--no-core`,
 `--no-fine-level`, `--time-step-factor`, `--half-width-factor` (1 or more), `--run-length` (in
@@ -76,9 +89,8 @@ that already holds a run is refused: its checkpoints would be mixed with the new
 - **Dipole strength 2.8: add `--hyper-resistivity-factor 0.5`**, for the same reason: the field at the surface is 27.
 - **Time step: `--time-step-factor 0.5 --max-core-hours 200`.** The limiter constant C is halved with the time
   step, the hyper-resistivity is not changed: the run says what the limiter does.
-- **To quote the bow shock: `--run-length 48`.** At 36 R0/V its nose is 1 to 3 % short of its place, and
-  a mean over the last quarter a little more (up to 5 %, 3 d_i). `mercury_2d_look.py` prints both
-  the last quarter and its end. The magnetopause does not need it.
+- **To quote the bow shock: `--no-fine-level`.** `showcase` is made for it too, to be checked against it. The length of the run is enough: without level 1 the nose
+  stands from t = 99 of 157 on, at 38.9 d_i (38.7 to 39.3). `mercury_2d_look.py` prints both the last quarter and its end.
 
 - **`--no-steady-shock`** accepts a run too short, too small or too coarse to measure the bow shock.
 
@@ -113,15 +125,15 @@ shocked plasma and density behind it, M_A = 5.7. The jump conditions without any
 
 With the older code the scheme made energy at the front (22 % of the box's in 18 / Omega_ci at dx = 1), and in the first `scan` the bow shock
 ran away. Now dx = 1 and 0.5 agree to 2 %, both 5 to 7 % slow. The density is a mean over a few cells at one time: two runs with
-the same front differ by 0.2 or more. So level 1 of `scan` holds the planet and the magnetopause only. The shock
-crosses its edge on its way out, near t = 15; then the whole shock is on level 0. Not tried: a curved or oblique shock against the mesh, which the flanks are.
+the same front differ by 0.2 or more. So the shock can stay on level 0, and must: a border on its way holds it (above). Not tried: a curved or oblique shock against the mesh, which the flanks are.
 
 ### The outflow face
 
 An open face copies the field beyond itself. In a model of the face alone (frozen uniform plasma, Hall term, no flow, a
 conductor 40 cells away) oblique whistlers come back amplified: at 0.4 to 0.6 Omega_ci for the B and n of the wake near the face
 (B = 1 to 2, n = 0.01). Never measured in PHARE. A damping layer on the last 20 d_i, with a resistivity that rises to 15, takes this growth to 0;
-to 0.1 with 5. Same resistivity as the mantle, so the same dissipation number. The layer starts 37 d_i behind level 1. pharein
+to 0.1 with 5. Same resistivity as the mantle, so the same dissipation number. The layer starts 37 d_i behind level 1 of `scan`,
+2 behind that of `showcase`. pharein
 warns about it (eta dt / dx^2 = 0.06 for a limit of 0.003 measured on an older code); with the present ion
 push it was stable up to 0.24 (milestone M0). **Leave the last 20 d_i of the wake out of any measurement.**
 
@@ -156,7 +168,8 @@ Then `scan`:
     everything is limited where the magnetosphere falls below n = 0.1.
 11. `--restart`, on a short run.
 
-And `showcase`: three levels have never been run with a planet.
+And `showcase`: does the magnetopause go straight through the side of level 2 at x = 6 d_i, and is the shock where it is
+without refined level?
 
 ### The side faces
 
@@ -167,8 +180,8 @@ deck therefore ends its magnetosphere before the side faces (`MagnetosphereSides
 on them is the IMF, exactly. The field lines are then kept in by mirror dipoles 2H away, which add
 0.2 % to the field at the subsolar magnetopause.
 
-The width is set by the bow shock. It is 8 to 10 R0 away from the axis where the box ends, and the
-faces, which hold the magnetic flux while the ions go through, are no exit for it. Hence a half-width
+The width is set by the bow shock. By the gas estimate it is 8 to 10 R0 away from the axis where the box ends (measured
+since: 7), and the faces, which hold the magnetic flux while the ions go through, are no exit for it. Hence a half-width
 of 12 R0 (17 R_M). The box of the plan (8 R_M) would have had the shock on its side faces from the
 planet's terminator on. The wide wings are cheap: they are on level 0.
 
@@ -224,8 +237,9 @@ which Faraday's law then keeps for the whole run.
 | `conducting_core_equatorial_amplification` | 1 + a^2/r^2, 1 + a^3/(2 r^3) | finite-difference solution |
 | `isothermal_fan` | n0 exp(-(1 + x/(c_s t))), u = c_s + x/t, E = Te/(c_s t); cold ions only | the equations by differences, mass |
 | `standoff_distance`, `strength_for_standoff` | R = (C M / B_ram)^(1/d), B_ram = sqrt(2 n) V | pressure balance with the dipole of `mercury_fields` |
-| `BowShock2D` | shock nose 2.23 to 2.80 R0, settled to 3 % at 36 R0/V (flanks 6 %) | a coarser mesh (2 %); a cylinder at gamma = 1.4, against measurements (3 %); an independent solver for the circle (2.17) |
+| `BowShock2D` | shock nose 2.23 to 2.80 R0 for a gas, a quarter too far: 1.79 R0 in PHARE (`MeasuredFronts2D`), not explained; settled to 3 % at 36 R0/V (flanks 6 %) | a coarser mesh (2 %); a cylinder at gamma = 1.4, against measurements (3 %); an independent solver for the circle (2.17) |
 | `standoff_with_core` | standoff with the induced dipole | fixed point |
+| `MeasuredFronts2D` | shape of the standing bow shock and of the magnetopause, d_i | not an answer to check: the mean of one run, dx = 1 |
 | `perpendicular_shock_compression` | 2.62 for M_A = 5, beta_i = beta_e = 0.65, ions gamma = 2 | integrated viscous profile, no energy equation in it |
 | `hall_limiter_constant` | 4 dt/dx^2, any dimension | eigenvalues of the Hall term on a periodic Yee mesh |
 | `largest_resistivity` | dx^2/(4 d dt) | same, for the resistive terms |
