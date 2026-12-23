@@ -63,6 +63,7 @@ if(HighFive)
   phare_python3_exec(9       planet      test_planet.py       ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       planet_interior test_planet_interior.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       planet_interior_long test_planet_interior_long.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
+  phare_python3_exec(9       planet_tagging test_planet_tagging.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_test_labels(planet_interior_long nightly)
   phare_python3_exec(9       fromsim         test_fromsim.py          ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       hall_null_mode test_hall_null_mode.py ${CMAKE_CURRENT_BINARY_DIR})

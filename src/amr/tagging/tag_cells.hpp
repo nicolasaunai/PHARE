@@ -11,10 +11,12 @@
 
 namespace PHARE::amr
 {
-// 1 is the value SAMRAI's gridding algorithm reads as "refine this cell"
+// the value SAMRAI's gridding algorithm reads as "refine this cell"
+inline constexpr int tagToRefine = 1;
+
 NO_DISCARD inline bool isTagged(int const tagValue)
 {
-    return tagValue == 1;
+    return tagValue == tagToRefine;
 }
 
 // the cells within `width` of `cell`, itself included

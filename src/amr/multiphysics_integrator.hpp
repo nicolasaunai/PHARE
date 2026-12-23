@@ -11,10 +11,12 @@
 #include "amr/physical_models/physical_model.hpp"
 #include "amr/resources_manager/resources_manager.hpp"
 #include "amr/solvers/solver.hpp"
+#include "amr/tagging/planet_tags.hpp"
 #include "amr/tagging/tagger.hpp"
 #include "amr/tagging/tag_filter.hpp"
 
 #include "core/logger.hpp"
+#include "core/models/planet.hpp"
 #include "core/utilities/scratch.hpp"
 #include "core/utilities/algorithm.hpp"
 #include "core/utilities/timestamps.hpp"
@@ -32,6 +34,7 @@
 #include <iomanip>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -122,6 +125,7 @@ namespace solver
                                      ? dict["time_step"]["level0_dt_shrink_max"].template to<int>()
                                      : 0}
             , tagFilter_{nbrOfLevels_, SAMRAI::tbox::Dimension(dimension)}
+            , planet_{core::Planet<dimension>::FROM(dict)}
 
         {
             // auto mhdSolver = std::make_unique<SolverMHD<ResourcesManager>>(resourcesManager_);
@@ -494,6 +498,11 @@ namespace solver
             if (auto const minTaggedAround = getTagger_(levelNumber).minTaggedAround();
                 minTaggedAround > 0)
                 tagFilter_(hierarchy, levelNumber, tag_index, error_data_time, minTaggedAround);
+
+            // after the filter, which would take cells off the rim
+            if (planet_ and planet_->hasInterior())
+                amr::tagPlanetAndMargin(*planet_, *level, tag_index,
+                                        amr::marginAroundPlanet(*hierarchy, levelNumber));
         }
 
 
@@ -875,6 +884,7 @@ namespace solver
         int const fineLevelSubstepsMax_; //!< limit on the number of substeps of a fine level
         int const level0DtShrinkMax_;    //!< limit on the level 0 dt decrease during the run
         amr::TagFilter tagFilter_;       //!< drops isolated tags (tagging "denoise")
+        std::optional<core::Planet<dimension>> const planet_; //!< tagged levels cover its interior
         double firstLevel0Dt_ = std::numeric_limits<double>::quiet_NaN(); //!< first L0 stable dt
 
 

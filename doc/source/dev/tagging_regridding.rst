@@ -27,6 +27,7 @@ The picture
    regridAllFinerLevels
    Tag cells | PHARE applyGradientDetector, Tagger::tag
    Remove isolated tags | PHARE TagFilter, denoise > 0
+   Tag the planet | PHARE tagPlanetAndMargin, a planet with an interior
    buffer, cluster
    SAMRAI boxes | buffer, cluster, load balance | /dev/load_balancing
    initializeLevelData
@@ -38,7 +39,8 @@ Who triggers a regrid
 * ``TimeRefinementIntegrator`` sets the regrid interval from the
   :term:`refinement ratio`: 2 if even (or 1), 3 if a multiple of 3.
 * ``tagCellsForRefinement`` calls PHARE's ``applyGradientDetector``: the level's
-  tagger runs on every patch, then the denoise filter
+  tagger runs on every patch, then the denoise filter, then the cells of a planet that has an
+  interior, and a margin, are tagged (``amr/tagging/planet_tags.hpp``)
   (:src:`src/amr/multiphysics_integrator.hpp#L473-L490`,
   :src:`src/amr/multiphysics_integrator.hpp#L977-L989`).
 * Fixed boxes instead: ``refinement/boxes`` selects ``REFINE_BOXES``,

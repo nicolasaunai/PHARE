@@ -133,17 +133,37 @@ hold a value up to 1.4 times larger: it is refused too.
   it acts in the wind too, and the field in front of the planet, with an interior or not, can pass
   the pressure of the wind: check it with a smaller time step.
 * Make the mantle at least two cells thick, so that the density is 0 where the core starts.
-* Keep the planet in the finest level, with fixed ``refinement_boxes`` that cover it from the
-  start. Where a refined level appears over the core, the field interpolated from the
-  coarser level stays there for ever. Where the border of a refined level crosses the mantle, the
-  electric field beyond the border comes from the coarser mesh, whose planet has another
-  staircase: the ions next to the planet there feel a part of :math:`\eta_m \mathbf{J}`. PHARE does
-  not check it.
+* Give the planet to the finest level, see `Refined levels`_.
 * Keep the planet out of the damping and mask layers of the faces: it is refused otherwise.
 
 In a uniform field, once the currents of the mantle have decayed, a core of radius :math:`a` raises
 the field on its equator to :math:`1 + a^2/r^2` times the field in 2D. The field crosses a mantle
 without core of radius :math:`a` in a time :math:`a^2 / (5.78\, \eta_m)` in 2D.
+
+
+Refined levels
+--------------
+
+The border of a refined level must not cross the mantle of a planet, and no level may appear over its
+core during the run. Beyond the border the electric field comes from the coarser mesh, where the
+staircase of the planet is another one: the ions next to the mantle would feel a part of
+:math:`\eta_m \mathbf{J}`. Where a level appears over the core, the field interpolated from the
+coarser level would stay there for ever.
+
+**With** ``refinement="tagging"``, PHARE sees to it. The cells of a planet that has an interior, and
+those within 2 cells of it, are refined on every level, whatever the criterion says. The margin is
+``nesting_buffer``, the smallest gap in coarse cells between the borders of two levels, if it is larger
+than 2. So all the levels, up to ``max_nbr_levels``, exist from the start and cover the planet.
+
+* These cells hold no ion, which makes them cheap: on one rank, a fifth to a third of the time of a
+  fine cell with 50 ions, with patches of 20 and 10 cells.
+* The ``tags`` diagnostic shows the cells that the criterion asks for, not those added for the planet.
+
+**With** ``refinement_boxes``, a level whose border crosses a planet with a mantle, or is less than 2
+cells of the coarser level away from it, is refused: its boxes must cover the planet and these 2 cells,
+or none of them. A planet that is all core may be crossed: fixed levels never appear over it.
+
+A planet without interior, which only absorbs, may be crossed in both cases.
 
 
 Restarts
@@ -152,6 +172,10 @@ Restarts
 The totals go on from their value in the restart file. The planet is the one of the script that
 restarts. If it is new, or larger, the ions it now covers are absorbed, and counted, at the first
 time step, except those that leave it within that step.
+
+With tagging, a planet that is new or larger may be only partly covered by the refined levels of the
+restart file. They cover it from the first regrid, at most two steps of the coarsest level later. Its
+core then keeps the field interpolated from the coarser level.
 
 The core and the mantle may be changed too. The electric field of the restart file is used for the
 first half of the first step.
