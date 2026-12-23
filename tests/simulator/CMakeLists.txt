@@ -61,6 +61,7 @@ if(HighFive)
   phare_python3_exec(9       hall_limiter test_hall_limiter.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       ohm_at_open_faces test_ohm_at_open_faces.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       planet      test_planet.py       ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
+  phare_python3_exec(9       planet_3d   test_planet_3d.py    ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       planet_interior test_planet_interior.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       planet_interior_3d test_planet_interior_3d.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       small_mercury_3d test_small_mercury_3d.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2

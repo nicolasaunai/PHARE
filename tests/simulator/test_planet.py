@@ -13,7 +13,6 @@ average, from the same rule applied to random ions of the same Maxwellian; the n
 number of coarse macro-particles absorbed (the ions split from the same one are not independent).
 """
 
-import math
 import os
 import unittest
 
@@ -324,29 +323,7 @@ class OneLevelReplayTest(PlanetTest):
             assert_totals(counted, budget, rtol=1e-11)
 
 
-@ddt
-class RefinedPlanetTest(PlanetTest):
-    enclosing = ((5, 5), (25, 25))
-    crossing = ((5, 15), (25, 25))  # the upper half of the planet, up to its y = 14.9
-    cases = {
-        "enclosing": dict(planet=PlanetTest.disc, cells=(40, 30), refined=enclosing, steps=40, ppc=50),
-        "crossing": dict(planet=PlanetTest.disc, cells=(40, 30), refined=crossing, steps=40, ppc=50),
-        "enclosing_3d": dict(
-            planet=PlanetTest.ball,
-            cells=(16, 15, 17),
-            refined=((3, 3, 3), (12, 12, 13)),
-            steps=16,
-            ppc=10,
-        ),
-        "crossing_3d": dict(
-            planet=PlanetTest.ball,
-            cells=(16, 15, 17),
-            refined=((3, 3, 8), (12, 12, 13)),
-            steps=16,
-            ppc=10,
-        ),
-    }
-
+class RefinedPlanetBase(PlanetTest):
     def expected_mass(self, planet, cells, refined, steps, bulk=(2.0, 0.3, 0.0), thermal=1.0):
         """Mass absorbed at each coarse step by the rule on random ions: that of the fine cells,
         checked at the fine steps, in the refined box, that of the coarse ones elsewhere. As in the
@@ -379,9 +356,7 @@ class RefinedPlanetTest(PlanetTest):
         absorbed[0] = 0  # never loaded
         return absorbed.cumsum() / per_cell
 
-    @data(*cases)
-    def test_flux_on_a_refined_planet(self, name):
-        planet, cells, refined, steps, ppc = self.cases[name].values()
+    def check_flux(self, name, planet, cells, refined, steps, ppc):
         end = steps * 0.1
         sim = self.declare_deck(
             f"refined_{name}",
@@ -409,7 +384,8 @@ class RefinedPlanetTest(PlanetTest):
         for time in (0, end):
             checked = self.assert_no_density_deep_inside(run, time, planet, refined)
             self.assertGreater(checked[1], 0)
-            self.assertEqual(checked[0] > 0, name.startswith("crossing"))
+            some_of_it_is_coarse = name.startswith("crossing")
+            self.assertEqual(checked[0] > 0, some_of_it_is_coarse)
 
         # the fine ions were split from coarse ones already out of the planet: a layer of one cell
         # misses some of them at the start, and is renewed by the wind
@@ -423,6 +399,17 @@ class RefinedPlanetTest(PlanetTest):
         noise = np.sqrt(expected / ppc)
         print(f"PLANET {name}: absorbed {mass:.3f} expected {expected:.3f} noise {noise:.3f}")
         self.assertLess(abs(mass - expected), standard_deviations * noise)
+
+
+@ddt
+class RefinedPlanetTest(RefinedPlanetBase):
+    enclosing = ((5, 5), (25, 25))
+    crossing = ((5, 15), (25, 25))  # the upper half of the planet, up to its y = 14.9
+
+    @data("enclosing", "crossing")
+    def test_flux_on_a_refined_planet(self, name):
+        refined = getattr(self, name)
+        self.check_flux(name, self.disc, (40, 30), refined, steps=40, ppc=50)
 
 
 class PlanetInAMovingHierarchyTest(PlanetTest):
@@ -559,8 +546,7 @@ class PlanetInAMovingHierarchyTest(PlanetTest):
         self.assertGreater(len({str(levels[0]) for levels in hierarchies}), 1)
 
 
-@ddt
-class PlanetRestartTest(PlanetTest):
+class PlanetRestartBase(PlanetTest):
     def run_to(self, name, planet, steps, refined=RefinedPlanetTest.crossing, **deck):
         """The live ions of this rank and the counters at the end."""
         sim = self.declare_deck(
@@ -582,27 +568,19 @@ class PlanetRestartTest(PlanetTest):
         simulator.reset()
         return ions, sim
 
-    @data(
-        dict(planet=PlanetTest.disc),
-        dict(
-            planet=PlanetTest.ball,
-            cells=(16, 15, 17),
-            refined=RefinedPlanetTest.cases["crossing_3d"]["refined"],
-        ),
-    )
-    def test_restarted_run_ends_as_the_uninterrupted_one(self, case):
+    def check_restart(self, name, **case):
+        """name: of the output directories. ctest may run two test files at the same moment."""
         steps, restarted_at = 20, 1.25
-        # its own directory: other test files restart at the same times, maybe at the same moment
-        options = {"mode": "overwrite", "dir": "phare_outputs/planet/restart_files"}
+        options = {"mode": "overwrite", "dir": f"phare_outputs/planet/{name}_files"}
         whole, sim = self.run_to(
-            "restart",
+            name,
             steps=steps,
             restart_options={**options, "timestamps": [restarted_at]},
             **case,
         )
         whole_counters = Run(self.output_dir(sim)).GetAbsorbedIons("protons")
         again, sim = self.run_to(
-            "restart",
+            name,
             steps=steps - 10,
             restart_options={**options, "restart_time": restarted_at},
             **case,
@@ -615,8 +593,15 @@ class PlanetRestartTest(PlanetTest):
             np.testing.assert_array_equal(restarted, uninterrupted[-len(restarted) :])
         self.assertEqual(len(whole), len(again))
         for expected, found in zip(whole, again):
-            for name in ("icell", "delta", "v", "weight"):
-                np.testing.assert_array_equal(getattr(found, name), getattr(expected, name))
+            for quantity in ("icell", "delta", "v", "weight"):
+                np.testing.assert_array_equal(
+                    getattr(found, quantity), getattr(expected, quantity)
+                )
+
+
+class PlanetRestartTest(PlanetRestartBase):
+    def test_restarted_run_ends_as_the_uninterrupted_one(self):
+        self.check_restart("restart", planet=self.disc)
 
     def test_planet_added_at_a_restart_absorbs_what_it_covers(self):
         options = {"mode": "overwrite", "dir": "phare_outputs/planet/added_files"}
@@ -636,20 +621,7 @@ class PlanetRestartTest(PlanetTest):
         self.assertLess(counters.mass[-1], 1.2 * covered)
 
 
-def ballistic_flux(radius, density, speed, thermal):
-    """Ions absorbed per unit time by a ball in a drifting Maxwellian without field: density <|v|>
-    pi radius^2, since the ball is convex and shows pi radius^2 to every direction. With
-    s = speed / (sqrt(2) thermal), <|v|> = speed ((1 + 1/(2 s^2)) erf(s) + exp(-s^2) / (sqrt(pi) s)):
-    twice the thermal speed over sqrt(pi / 2) without drift, `speed` for cold ions."""
-    s = speed / (np.sqrt(2) * thermal)
-    thermal_factor = (1 + 0.5 / s**2) * math.erf(s) + np.exp(-(s**2)) / (np.sqrt(np.pi) * s)
-    return density * speed * thermal_factor * np.pi * radius**2
-
-
-@ddt
-class PlanetInAWindTest(PlanetTest):
-    all_around = ("ylower", "yupper", "zlower", "zupper")
-
+class PlanetInAWindBase(PlanetTest):
     def wind_deck(
         self, name, planet, B, speed, thermal, ppc, steps, cells=(60, 30), wind_sides=(), **deck
     ):
@@ -688,29 +660,15 @@ class PlanetInAWindTest(PlanetTest):
             for across in cells[1:]:
                 yield 4 * thermal / np.sqrt(2 * np.pi) * volume / across
 
-    @data(
-        dict(planet=PlanetTest.disc, speed=4.0, ppc=50, steps=70),
-        # in 3D the faces, their edges and their corners all let ions in
-        dict(
-            planet=PlanetTest.ball,
-            speed=4.0,
-            ppc=20,
-            steps=20,
-            cells=(22, 15, 17),
-            wind_sides=all_around,
-            smallest_patch_size=6,
-            largest_patch_size=11,
-        ),
-    )
-    def test_budget_between_an_inflow_and_an_outflow_face(self, case):
+    def check_budget(self, name, **case):
         """The same wind with and without the planet: the faces bring in the same ions, and take out
         the same ones as long as no ion that met the planet had the time to reach a face. What is
         missing at the end was removed at the start or absorbed."""
         deck = dict(case)
         planet = deck.pop("planet")
         contents = {}
-        for name, body in (("planet", planet), ("no_planet", None)):
-            sim = self.wind_deck(f"faces_{name}", body, (0.0, 0.0, 0.0), thermal=0.3, **deck)
+        for content_name, body in (("planet", planet), ("no_planet", None)):
+            sim = self.wind_deck(f"{name}_{content_name}", body, (0.0, 0.0, 0.0), thermal=0.3, **deck)
             simulator = Simulator(sim).initialize()
 
             def content():
@@ -719,7 +677,7 @@ class PlanetInAWindTest(PlanetTest):
 
             before = content()
             simulator.run()
-            contents[name] = (before, content())
+            contents[content_name] = (before, content())
             simulator.reset()
             if body is not None:
                 absorbed = Run(self.output_dir(sim)).GetAbsorbedIons("protons")
@@ -737,38 +695,10 @@ class PlanetInAWindTest(PlanetTest):
         self.assertGreater(expected[0], 5_000)
         assert_totals(absorbed, expected, rtol=1e-11)
 
-    def test_flux_of_a_wind_on_a_ball(self):
-        """All the wind that meets the ball, brought by five faces for the time it takes to cross the
-        box more than once. The staircase of cells of size h absorbs what a ball does whose radius
-        is larger by 0 to h/2: seen across, the corners of the cells stick out of the ball."""
-        speed, thermal, ppc, steps, fine_mesh = 5.0, 2.0, 10, 50, 0.5
-        sim = self.wind_deck(
-            "flux_3d",
-            self.ball,
-            (0.0, 0.0, 0.0),
-            speed,
-            thermal,
-            ppc,
-            steps,
-            cells=(16, 15, 17),
-            wind_sides=self.all_around,
-            time_step=0.08,
-            refinement_boxes={"L0": {"B0": RefinedPlanetTest.cases["enclosing_3d"]["refined"]}},
-            smallest_patch_size=6,
-            largest_patch_size=12,
-        )
-        Simulator(sim).run().reset()
-        mass = Run(self.output_dir(sim)).GetAbsorbedIons("protons").mass
-        renewed = steps // 5
-        measured = (mass[-1] - mass[renewed]) / ((steps - renewed) * 0.08)
-        noise = standard_deviations * np.sqrt(measured / ppc / ((steps - renewed) * 0.08))
-        smallest, largest = (
-            ballistic_flux(self.ball["radius"] + extra, 1.0, speed, thermal)
-            for extra in (0.0, fine_mesh / 2)
-        )
-        print(f"PLANET flux {measured:.1f} between {smallest:.1f} and {largest:.1f}, noise {noise:.1f}")
-        self.assertGreater(measured, smallest - noise)
-        self.assertLess(measured, largest + noise)
+
+class PlanetInAWindTest(PlanetInAWindBase):
+    def test_budget_between_an_inflow_and_an_outflow_face(self):
+        self.check_budget("faces", planet=self.disc, speed=4.0, ppc=50, steps=70)
 
     def test_void_in_the_wake(self):
         """A cold and fast wind, magnetised, with the Hall limiter: nothing behind the planet,
