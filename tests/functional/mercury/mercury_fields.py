@@ -23,6 +23,7 @@ See ImageDipoleStart, and derive_start_field.py for the sympy version.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from math import pi, prod, sqrt
 from typing import Optional
 
@@ -246,8 +247,7 @@ class ImageDipoleStart:
 
     def magnetic_functions(self):
         """(bx, by, bz) of B1, functions of (x, y) or (x, y, z)."""
-        B1 = self._analytic_B1 if self.mesh_size is None else self._discrete_curl_A1
-        return tuple(_user_function(self.ndim, B1, component) for component in range(3))
+        return tuple(_user_function(self.ndim, self._B1, component) for component in range(3))
 
     def velocity_functions(self):
         """(vx, vy, vz) of the ions."""
@@ -272,11 +272,9 @@ class ImageDipoleStart:
         the same, since the total field there is the IMF. On a side face too if the start has
         'sides'. Without them the normal field there is the dipole's and its image's."""
         normal = "xyz".index(location[0])
-        start = self.magnetic_functions()
+        across, along = _remembered(self._B1), _remembered(self._wind_minus_B0)
         return tuple(
-            start[component]
-            if component == normal
-            else _user_function(self.ndim, self._wind_minus_B0, component)
+            _user_function(self.ndim, across if component == normal else along, component)
             for component in range(3)
         )
 
@@ -339,6 +337,10 @@ class ImageDipoleStart:
         return A_at_centre.reshape(points) + np.tensordot(symmetric_gradient, r, axes=1)
 
     # its curl
+
+    @property
+    def _B1(self):
+        return self._analytic_B1 if self.mesh_size is None else self._discrete_curl_A1
 
     def _discrete_curl_A1(self, *coordinates):
         return centred_curl(self.vector_potential_B1, coordinates, self.mesh_size)
@@ -479,3 +481,23 @@ def _user_function(ndim, field: Callable, component=None):
     if ndim == 2:
         return lambda x, y: value(x, y)
     return lambda x, y, z: value(x, y, z)
+
+
+# A few per patch on a face. The least recently used are dropped: those of patches that are gone
+MOST_POINT_SETS = 4096
+
+
+def _remembered(field):
+    """The same steady field, computed once per set of points. PHARE asks for the B of a face each time it fills
+    ghosts, always on the nodes of the same patches: it took three quarters of a step of 'smoke3d'."""
+
+    @lru_cache(maxsize=MOST_POINT_SETS)
+    def at_point_set(shape, *coordinates_as_bytes):
+        coordinates = (np.frombuffer(one).reshape(shape) for one in coordinates_as_bytes)
+        values = field(*coordinates)
+        values.flags.writeable = False  # they are given again
+        return values
+
+    return lambda *coordinates: at_point_set(
+        coordinates[0].shape, *(one.tobytes() for one in coordinates)
+    )

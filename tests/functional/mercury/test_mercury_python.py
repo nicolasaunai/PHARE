@@ -18,6 +18,7 @@ for threads in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import inspect
 import unittest
+import unittest.mock
 from math import cos, pi, sin, sqrt
 
 import derive_start_field as derivation
@@ -334,6 +335,31 @@ class ImageDipoleStartTest(unittest.TestCase):
             self.assertFalse(np.any(Vy) or np.any(Vz))
             n = start.density_function()(*coordinates)
             np.testing.assert_allclose(n, [2.0, 1.05, 0.1], atol=1e-12)
+
+    def test_the_field_of_a_face_is_computed_once_per_set_of_points(self):
+        points_asked = []
+
+        def field(x, y):
+            points_asked.append(x.shape)
+            return np.stack([x, y, x + y])
+
+        remembered = fields._remembered(field)
+        here, there = np.array([1.0, 2.0]), np.array([3.0, 5.0])
+        for x, y in ((here, there), (there, here), (here, there), (here[:, None], there[:, None])):
+            np.testing.assert_array_equal(remembered(x, y), np.stack([x, y, x + y]))
+        self.assertEqual(points_asked, [(2,), (2,), (2, 1)])
+        with self.assertRaises(ValueError):
+            remembered(here, there)[0] = 0.0
+
+    def test_the_faces_remember(self):
+        """The B of a deck is asked for many times at the same nodes."""
+        for ndim in (2, 3):
+            face = make_start(ndim, mesh_size=(0.5,) * ndim).inflow_face_functions("ylower")
+            points = absolute(ndim, points_around(ndim, 50, (-28.0, 40.0), np.random.default_rng(0)))
+            first = [np.array(B(*points)) for B in face]
+            with unittest.mock.patch.object(fields, "centred_curl", side_effect=AssertionError):
+                for B, expected in zip(face, first, strict=True):
+                    np.testing.assert_array_equal(B(*points), expected)
 
     def test_faces_agree_with_the_start(self):
         rng = np.random.default_rng(6)
