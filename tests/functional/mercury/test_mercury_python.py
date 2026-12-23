@@ -38,7 +38,7 @@ CENTRE = {2: (50.0, 40.0), 3: (50.0, 40.0, 45.0)}
 STRENGTH = {2: 1480.0, 3: 10.0 * RADIUS**3}
 
 
-def make_start(ndim, mesh_size=None, IMF=IMF, wind_density=1.0):
+def make_start(ndim, mesh_size=None, IMF=IMF, wind_density=1.0, sides=None):
     planet = fields.Planet(CENTRE[ndim], RADIUS, CORE_RADIUS, NORTH_OFFSET)
     return fields.ImageDipoleStart(
         planet=planet,
@@ -48,6 +48,7 @@ def make_start(ndim, mesh_size=None, IMF=IMF, wind_density=1.0):
         transition_width=TRANSITION,
         density_at_rest=0.1,
         mesh_size=mesh_size,
+        sides=sides,
     )
 
 
@@ -201,10 +202,13 @@ class ImageDipoleStartTest(unittest.TestCase):
 
     def test_field_matches_sympy_in_every_region(self):
         rng = np.random.default_rng(3)
+        across_the_wind = (0.0, *IMF[1:])  # all that a start with sides accepts
+        sides = fields.MagnetosphereSides(inner=35.0, outer=50.0)
         for ndim in (2, 3):
             start = make_start(ndim)
-            parameters = (
-                STRENGTH[ndim], STANDOFF, TRANSITION, NORTH_OFFSET, CORE_RADIUS, RADIUS, *IMF
+            start_with_sides = make_start(ndim, IMF=across_the_wind, sides=sides)
+            dipole_and_planet = (
+                STRENGTH[ndim], STANDOFF, TRANSITION, NORTH_OFFSET, CORE_RADIUS, RADIUS, sides.inner, sides.outer
             )  # fmt: skip
             directions = rng.normal(size=(ndim, 200))
             directions /= np.linalg.norm(directions, axis=0)
@@ -215,13 +219,17 @@ class ImageDipoleStartTest(unittest.TestCase):
                 "transition": points_around(ndim, 200, (-STANDOFF - half, -STANDOFF + half), rng),
                 "downstream": points_around(ndim, 200, (RADIUS, 60.0), rng),
                 "mantle": in_mantle,
+                "sides": points_around(ndim, 200, (RADIUS, 60.0), rng, (sides.inner, sides.outer)),
             }
             for region, points in region_points.items():
                 with self.subTest(ndim=ndim, region=region):
                     xyz = (*points, np.zeros(200))[:3]
-                    components = derivation.start_field(ndim, region)(*xyz, *parameters)
+                    here, IMF_here = (
+                        (start_with_sides, across_the_wind) if region == "sides" else (start, IMF)
+                    )
+                    components = derivation.start_field(ndim, region)(*xyz, *dipole_and_planet, *IMF_here)
                     expected = [np.broadcast_to(component, 200) for component in components]
-                    B1 = evaluate(start.magnetic_functions(), absolute(ndim, points))
+                    B1 = evaluate(here.magnetic_functions(), absolute(ndim, points))
                     scale = np.max(np.abs(expected))
                     np.testing.assert_allclose(B1, expected, atol=1e-10 * scale)
 
@@ -239,15 +247,16 @@ class ImageDipoleStartTest(unittest.TestCase):
                 total = evaluate(start.magnetic_functions(), points) + B0
                 np.testing.assert_allclose(total, np.tile(IMF, (500, 1)).T, atol=1e-11)
 
-    def test_the_field_in_the_plane_goes_through_the_front_in_2D(self):
-        """Only its part out of the plane stops there."""
-        behind = absolute(2, points_around(2, 500, (RADIUS + 1.0, 40.0), np.random.default_rng(8)))
-        with_IMF, without = (
-            evaluate(make_start(2, IMF=IMF).magnetic_functions(), behind)
-            for IMF in ((0.0, -0.5, 0.8), (0.0, 0.0, 0.0))
-        )
-        added = np.tile((0.0, -0.5, 0.0), (500, 1)).T
-        np.testing.assert_allclose(with_IMF - without, added, atol=1e-11)
+    def test_the_field_of_the_wind_goes_through_the_front(self):
+        """Except, in 2D, its part out of the plane."""
+        for ndim, added in ((2, (0.3, -0.5, 0.0)), (3, (0.3, -0.5, 0.8))):
+            rng = np.random.default_rng(8)
+            behind = absolute(ndim, points_around(ndim, 500, (RADIUS + 1.0, 40.0), rng))
+            with_IMF, without = (
+                evaluate(make_start(ndim, IMF=field).magnetic_functions(), behind)
+                for field in (IMF, (0.0, 0.0, 0.0))
+            )
+            np.testing.assert_allclose(with_IMF - without, np.tile(added, (500, 1)).T, atol=1e-11)
 
     def test_no_field_crosses_the_plane_and_the_dipole_is_doubled_behind_it(self):
         for ndim in (2, 3):
@@ -275,9 +284,10 @@ class ImageDipoleStartTest(unittest.TestCase):
                 self.assertEqual(np.max(np.abs(B1)), 0.0)
 
     def test_discrete_curl_start_has_no_divergence(self):
+        sides = fields.MagnetosphereSides(inner=16.0, outer=22.0)
         for mesh_size in ((0.25, 0.25), (0.25, 0.5), (1.0, 0.5, 1.25)):
             ndim = len(mesh_size)
-            functions = make_start(ndim, mesh_size).magnetic_functions()
+            functions = make_start(ndim, mesh_size, (0.0, *IMF[1:]), sides=sides).magnetic_functions()
             lower = [c - 25.0 for c in CENTRE[ndim]]
             cells = [int(50 / dx) for dx in mesh_size]
             div_B1 = yee_divergence(functions, lower, cells, mesh_size)
