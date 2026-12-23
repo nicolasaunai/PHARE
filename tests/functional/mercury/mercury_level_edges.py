@@ -2,9 +2,12 @@
 The border of a refined level holds a front that is slow and parallel to it (milestone M6f of the campaign). Which
 borders of a run are that near to a slow front?
 
-    slow_fronts(parameters)                        the magnetopause, the standing bow shock, its nose on its way out
-    borders(stairs)                                the outline of a refined level
-    cells_to_front(front, stairs, coarse_mesh)     the number to read: NEAREST_BORDER_CELLS or more is clear
+    slow_fronts(parameters)                        2D: the magnetopause, the standing bow shock, its nose on its way out
+    slow_fronts_3d(parameters)                     3D: the magnetopause, the nose of the bow shock in three places
+    borders(boxes)                                 the outline of a refined level, 2D or 3D
+    cells_to_front(front, boxes, coarse_mesh)      the number to read: NEAREST_BORDER_CELLS or more is clear
+    angle_where_it_crosses(front, boxes)           between a front and the border it leaves the level through; 50 or
+                                                   more is no obstacle
 
 Why. Each level closes the pressure of its ions with its own value on the edge node. The two differ, and the
 difference is a force that nobody receives back. On planar shocks it was felt from 1.5 coarse cells before the edge to
@@ -20,6 +23,7 @@ Of the shock on its way out only the nose is looked at. The rows 10 to 20 d_i be
 see 'showcase' in README.md.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 from math import inf
@@ -28,17 +32,20 @@ import mercury_references as references
 import numpy as np
 
 NEAREST_BORDER_CELLS = 5.0  # of the coarser level, on either side
-SMALLEST_COSINE_WHEN_PARALLEL = np.cos(np.radians(50.0))
+PARALLEL_BELOW = 50.0  # degrees between the normals
+SMALLEST_COSINE_WHEN_PARALLEL = np.cos(np.radians(PARALLEL_BELOW))
 NOSE_ON_ITS_WAY_OUT = "nose of the bow shock on its way out"
 # When the wind's field reconnects the magnetopause moves in, by a tenth or two: expected, not measured
 ERODED_MAGNETOPAUSE, SMALLEST_ERODED_SIZE = "eroded magnetopause", 0.8
 FRONT_SAMPLING = 0.1  # d_i, less than half a cell of the finest level
+CROSSING = 0.5  # d_i: a point of a front this near to a border is on it
+ANGLES_AROUND_THE_AXIS = 360  # a multiple of 4: a surface of revolution is nearest to the sides of a box at 0, 90...
 
 
 @dataclass(frozen=True)
 class Front:
     """A front that is slow or stands: points, d_i from the planet's centre, and its normal at each. Arrays
-    [point, (x, y)]."""
+    [point, (x, y)] or [point, (x, y, z)]."""
 
     name: str
     points: np.ndarray
@@ -54,6 +61,32 @@ class Front:
             points.append(begin + fractions[:, None] * side)
             normals.append(np.tile((-side[1] / length, side[0] / length), (fractions.size, 1)))
         return cls(name, np.concatenate(points), np.concatenate(normals))
+
+    @classmethod
+    def of_revolution(cls, name, profile, axis):
+        """'profile': its corners (x, distance to the axis). 'axis': (y, z) of this axis, along x."""
+        meridian = cls.along(name, profile)
+        around = np.linspace(0.0, 2.0 * np.pi, ANGLES_AROUND_THE_AXIS, endpoint=False)
+
+        def turned(along_meridian):
+            x, outwards = along_meridian.T
+            components = (
+                np.outer(x, np.ones_like(around)),
+                np.outer(outwards, np.cos(around)),
+                np.outer(outwards, np.sin(around)),
+            )
+            return np.stack([component.ravel() for component in components], axis=1)
+
+        return cls(name, turned(meridian.points) + (0.0, *axis), turned(meridian.normals))
+
+    def facing_the_wind(self):
+        """The part whose normal is parallel to the wind and to no other direction."""
+        towards_the_wind = np.abs(self.normals[:, 0])
+        across_the_wind = np.linalg.norm(self.normals[:, 1:], axis=1)
+        faces_it = (towards_the_wind > SMALLEST_COSINE_WHEN_PARALLEL) & (
+            across_the_wind < SMALLEST_COSINE_WHEN_PARALLEL
+        )
+        return Front(f"nose of the {self.name}", self.points[faces_it], self.normals[faces_it])
 
 
 def slow_fronts(parameters):
@@ -78,44 +111,93 @@ def slow_fronts(parameters):
     return (*fronts, Front.along(ERODED_MAGNETOPAUSE, eroded))
 
 
+def slow_fronts_3d(parameters):
+    """Published shapes, not measured by these runs. Of the bow shock, its nose alone, where no side of a level is parallel
+    to it: how its flanks leave the level is for angle_where_it_crosses."""
+    shape = references.PublishedFronts3D.magnetopause(parameters.standoff)
+    magnetopause = Front.of_revolution("magnetopause", shape, axis_of_the_fronts(parameters))
+    return (magnetopause, *(shock.facing_the_wind() for shock in bow_shocks_3d(parameters)))
+
+
+def bow_shocks_3d(parameters):
+    """For the nearest, the expected and the farthest nose."""
+    shapes = references.PublishedFronts3D
+    noses = [nose * parameters.PLANET_RADIUS for nose in shapes.BOW_SHOCK_NOSES]
+    axis = axis_of_the_fronts(parameters)
+    return [
+        Front.of_revolution(f"bow shock at {nose:.1f}", shapes.bow_shock(nose), axis) for nose in noses
+    ]
+
+
+def axis_of_the_fronts(parameters):
+    """(y, z) of the line along the wind through the dipole."""
+    return (0.0, parameters.planet.dipole_north_offset)
+
+
 @dataclass(frozen=True)
 class Border:
-    """A side of a refined level, along x or along y."""
+    """A side of a refined level, or a piece of it: flat along one direction, where 'lower' and 'upper' are the same."""
 
     lower: tuple
     upper: tuple
 
     @property
     def normal(self):
-        along_y = self.lower[0] == self.upper[0]
-        return np.array((1.0, 0.0) if along_y else (0.0, 1.0))
+        return np.equal(self.lower, self.upper).astype(float)
 
     def distances_to(self, points):
         nearest = np.clip(points, self.lower, self.upper)
-        return np.hypot(*(points - nearest).T)
+        return np.hypot.reduce(points - nearest, axis=1)
 
     def faces(self, front):
         """At each point of the front: is it parallel to this border?"""
         return np.abs(front.normals @ self.normal) > SMALLEST_COSINE_WHEN_PARALLEL
 
 
-def borders(stairs):
-    """Of the union of stairs that follow each other along x: what two of them share is not a border."""
-    yield Border((stairs[0].begins, stairs[0].south), (stairs[0].begins, stairs[0].north))
-    yield Border((stairs[-1].ends, stairs[-1].south), (stairs[-1].ends, stairs[-1].north))
-    for stair in stairs:
-        for y in (stair.south, stair.north):
-            yield Border((stair.begins, y), (stair.ends, y))
-    for stair, following in pairwise(stairs):
-        for ends in ((stair.south, following.south), (stair.north, following.north)):
-            if ends[0] != ends[1]:
-                yield Border((stair.ends, min(ends)), (stair.ends, max(ends)))
+def borders(boxes) -> Iterator[Border]:
+    """Of the union of boxes: what two of them share is not a border."""
+    corners = np.array([(box.lower, box.upper) for box in boxes], dtype=float)
+    # the mesh made by all the sides of the boxes: each of its cells is in the level or out of it
+    edges = [np.unique(along_direction) for along_direction in np.moveaxis(corners, -1, 0)]
+    in_level = np.pad(_cells_in_a_box(edges, corners), 1)
+    for direction in range(len(edges)):
+        for place in np.argwhere(np.diff(in_level, axis=direction)):
+            yield _face_of_mesh(edges, direction, place)
 
 
-def cells_to_front(front, stairs, coarse_mesh):
+def _cells_in_a_box(edges, corners):
+    centres = np.meshgrid(*(0.5 * (e[1:] + e[:-1]) for e in edges), indexing="ij")
+    centres = np.stack(centres, axis=-1)
+    return np.any(
+        [np.all((centres > lower) & (centres < upper), axis=-1) for lower, upper in corners], axis=0
+    )
+
+
+def _face_of_mesh(edges, normal_direction, place):
+    """Between two cells of the mesh along 'normal_direction'. 'place' counts one cell more, before the first, in the
+    other directions."""
+    lower, upper = [], []
+    for direction, (edge, index) in enumerate(zip(edges, place, strict=True)):
+        lower.append(edge[index if direction == normal_direction else index - 1])
+        upper.append(edge[index])
+    return Border(tuple(lower), tuple(upper))
+
+
+def cells_to_front(front, boxes, coarse_mesh):
     """From the front to the nearest border parallel to it, in cells of the coarser level."""
     distances = (
         np.min(border.distances_to(front.points)[border.faces(front)], initial=inf)
-        for border in borders(stairs)
+        for border in borders(boxes)
     )
     return min(distances) / coarse_mesh
+
+
+def angle_where_it_crosses(front, boxes):
+    """Degrees between the normals of the front and of the border it goes through, the smallest one. A border with 90
+    is no obstacle, with 0 it lies along the front. NaN if the front stays in the level or out of it."""
+    cosines = [
+        np.max(np.abs(front.normals @ border.normal)[border.distances_to(front.points) < CROSSING], initial=0.0)
+        for border in borders(boxes)
+    ]
+    largest_cosine = max(cosines)
+    return np.degrees(np.arccos(largest_cosine)) if largest_cosine > 0.0 else np.nan

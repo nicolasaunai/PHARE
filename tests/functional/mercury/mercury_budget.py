@@ -1,7 +1,7 @@
 """
 What to look at before launching a Mercury run: stability numbers, geometry, cost.
 
-    budget = Budget(parameters)     the numbers
+    budget = Budget(parameters)     the numbers, 2D. Budget3D is in mercury_budget_3d.py
     budget.table()                  as text
     budget.check()                  raises BudgetError, listing every budget that is broken
 
@@ -9,22 +9,14 @@ What to look at before launching a Mercury run: stability numbers, geometry, cos
 """
 
 from functools import cached_property
-from math import inf, pi, sqrt
+from math import inf, pi
+from typing import ClassVar
 
 import mercury_level_edges as level_edges
 import mercury_references as references
 import numpy as np
-from mercury_parameters import (
-    CAVITY_FIELD,
-    DENSITY_AT_REST,
-    DENSITY_FLOOR,
-    LARGEST_MESH_AT_SHOCK,
-    OUTFLOW_LAYER_RESISTIVITY,
-    OUTFLOW_LAYER_THICKNESS,
-    PLANET_RADIUS,
-    STAIRCASES,
-    WIND,
-)
+from mercury_parameters import LARGEST_MESH_AT_SHOCK, STAIRCASES
+from mercury_run import DENSITY_AT_REST, DENSITY_FLOOR, WIND
 
 # Seconds per push of one macro-particle on one core: measured on level 0 (LOG, M0), 2D order 1.
 # With a refined level the log gives 1.9 us per particle of level 0 and coarse step, in a run where
@@ -52,20 +44,26 @@ class BudgetError(ValueError):
     pass
 
 
-class Budget:
+class RunBudget:
+    """What does not depend on the dimension. Budget and Budget3D give the density of each level, the fronts, and what
+    else can be broken."""
+
+    SECONDS_PER_PUSH: ClassVar[tuple] = SECONDS_PER_PUSH
+    SECONDS_PER_CELL_STEP: ClassVar[float] = SECONDS_PER_CELL_STEP
+    BYTES_PER_PARTICLE: ClassVar[float] = BYTES_PER_PARTICLE
+
     def __init__(self, parameters):
         self.parameters = parameters
         self._check_room_for_the_start()
 
     def _check_room_for_the_start(self):
-        """The front of the start, 'standoff' ahead of the planet, must end before the surface. No
-        other number exists without a start."""
+        """The front of the start must end before the surface. No other number exists without a start."""
         p = self.parameters
-        smallest_standoff = PLANET_RADIUS + 0.5 * p.front_width
-        if p.standoff <= smallest_standoff:
+        nearest_front = p.PLANET_RADIUS + 0.5 * p.front_width
+        if p.start_front <= nearest_front:
             raise BudgetError(
-                f"{p.name}: the dipole holds the wind at {p.standoff:.1f} d_i, the start needs more "
-                f"than {smallest_standoff:.1f} (planet and half of the front)"
+                f"{p.name}: the dipole holds the wind at {p.start_front:.1f} d_i, the start needs more "
+                f"than {nearest_front:.1f} (planet and half of the front)"
             )
 
     # ------------------------------------------------------------------------------- stability
@@ -76,24 +74,26 @@ class Budget:
             n = max(n, DENSITY_FLOOR, p.limiter_constant * B)
         return references.whistler_number(B, n, p.time_step, p.mesh_size)
 
-    @property
-    def largest_resistivity(self):
-        """Mantle or damping layer."""
-        return max(self.parameters.mantle_resistivity, OUTFLOW_LAYER_RESISTIVITY)
-
-    def dissipation_number(self, B, level=0):
-        """The largest resistivity and the hyper-resistivity of an empty cell with the field B, together.
-        An upper bound: the solver turns the hyper-resistivity off in the body, the two only meet at its
-        surface and in the damping layer. The same on every level."""
+    def diffusion_number(self, resistivity, B, level=0):
+        """Of this resistivity and of the hyper-resistivity of an empty cell with the field B, together. The same on
+        every level."""
         p = self.parameters
-        mesh = p.mesh_size_of(level)
         in_an_empty_cell = references.spatial_hyper_resistivity_factor(B, n=0.0) / 4**level
         return references.diffusion_number(
-            self.largest_resistivity,
+            resistivity,
             p.hyper_resistivity * in_an_empty_cell,
             p.time_step_of(level),
-            (mesh, mesh),
+            (p.mesh_size_of(level),) * p.ndim,
         )
+
+    @property
+    def largest_resistivity(self):
+        """Next to the strong field of the surface."""
+        return self.parameters.mantle_resistivity
+
+    def dissipation_number(self, B, level=0):
+        """An upper bound: the solver turns the hyper-resistivity off in the body, the two only meet at its surface."""
+        return self.diffusion_number(self.largest_resistivity, B, level)
 
     @property
     def largest_field_in_budget(self):
@@ -113,24 +113,21 @@ class Budget:
     def largest_surface_field(self):
         """|B| of the start on the planet's surface."""
         p = self.parameters
-        angle = np.linspace(0.0, 2.0 * pi, 721)
-        surface = (
-            p.centre[0] + PLANET_RADIUS * np.cos(angle),
-            p.centre[1] + PLANET_RADIUS * np.sin(angle),
-        )
+        surface = [c + p.PLANET_RADIUS * u for c, u in zip(p.centre, directions(p.ndim), strict=True)]
         B1 = np.array([component(*surface) for component in p.start.magnetic_functions()])
         return np.max(np.linalg.norm(B1 + p.dipole.field(*surface), axis=0))
 
     def limiter_radius(self, n):
         """Distance to the dipole within which C |B| > n on the dayside equator. The field there is
-        the dipole's and the magnetopause currents', M / r^2 + CAVITY_FIELD M / R0^2 (without the
+        the dipole's and the magnetopause currents', M / r^d + CAVITY_FIELD M / R0^d (without the
         core's answer). Not beyond R0, where the dipole's field stops."""
         p = self.parameters
         weakest_limited_field = n / p.limiter_constant
-        dipole_part = weakest_limited_field - CAVITY_FIELD * p.dipole_strength / p.standoff**2
-        if dipole_part <= p.dipole_strength / p.standoff**2:
+        dipole_at_standoff = p.dipole_strength / p.standoff**p.ndim
+        dipole_part = weakest_limited_field - p.CAVITY_FIELD * dipole_at_standoff
+        if dipole_part <= dipole_at_standoff:
             return p.standoff
-        return sqrt(p.dipole_strength / dipole_part)
+        return (p.dipole_strength / dipole_part) ** (1.0 / p.ndim)
 
     @property
     def cells_per_step_of_a_fast_ion(self):
@@ -144,18 +141,212 @@ class Budget:
     def mantle_diffusion_time(self):
         p = self.parameters
         core_radius = p.planet.core_radius if p.has_core else 0.0
-        return references.diffusion_decay_time(PLANET_RADIUS, p.mantle_resistivity, 2, core_radius)
+        return references.diffusion_decay_time(
+            p.PLANET_RADIUS, p.mantle_resistivity, p.ndim, core_radius
+        )
 
     @property
     def mantle_cells(self):
         p = self.parameters
-        thickness = PLANET_RADIUS - p.planet.core_radius
+        thickness = p.PLANET_RADIUS - p.planet.core_radius
         return thickness / p.mesh_size_of(p.nbr_levels - 1)
 
     @property
     def box_crossing_time(self):
         domain = self.parameters.domain
         return (domain.upstream + domain.downstream) / WIND.V
+
+    def cells_to_fronts(self, level):
+        """{front: cells of the coarser level between it and the nearest border of 'level' parallel to it}."""
+        p = self.parameters
+        boxes, coarse_mesh = p.refined_boxes(level), p.mesh_size_of(level - 1)
+        return {
+            front.name: level_edges.cells_to_front(front, boxes, coarse_mesh)
+            for front in self.slow_fronts
+        }
+
+    @property
+    def gap_before_outflow_layer(self):
+        """From the edge of level 1, or from the planet without it, to the damping layer."""
+        p = self.parameters
+        reach = p.PLANET_RADIUS
+        if p.refined_regions:
+            reach = max(box.upper[0] for box in p.refined_boxes(1))
+        return p.domain.downstream - p.OUTFLOW_LAYER_THICKNESS - reach
+
+    # ------------------------------------------------------------------------------------- cost
+
+    def nbr_particles(self, level):
+        p = self.parameters
+        return self.mean_density(level) * p.particles_per_cell * p.nbr_cells(level)
+
+    def nbr_steps(self, level):
+        return self.parameters.nbr_steps * 4**level
+
+    @property
+    def nbr_pushes(self):
+        return sum(self.nbr_particles(level) * self.nbr_steps(level) for level in self._levels)
+
+    @property
+    def nbr_cell_steps(self):
+        return sum(self.parameters.nbr_cells(level) * self.nbr_steps(level) for level in self._levels)
+
+    @property
+    def core_hours(self):
+        """(lowest, highest): the pushes, and what goes with the cells. Output not counted."""
+        cells = self.nbr_cell_steps * self.SECONDS_PER_CELL_STEP
+        return tuple((self.nbr_pushes * push + cells) / 3600.0 for push in self.SECONDS_PER_PUSH)
+
+    @property
+    def memory_GB(self):
+        return sum(self.nbr_particles(level) for level in self._levels) * self.BYTES_PER_PARTICLE / 1e9
+
+    @property
+    def _levels(self):
+        return range(self.parameters.nbr_levels)
+
+    @property
+    def _refined_levels(self):
+        return range(1, self.parameters.nbr_levels)
+
+    # ----------------------------------------------------------------------------- the verdict
+
+    def _broken_stability(self):
+        dissipation = self.dissipation_number(self.largest_surface_field)
+        if dissipation > references.STABILITY_BUDGET:
+            yield f"dissipation number {dissipation:.3f}, above {references.STABILITY_BUDGET:g}"
+        if self.hyper_resistivity_margin < 1.0:
+            yield f"hyper-resistivity {self.hyper_resistivity_margin:.2f} times the smallest one"
+        if self.cells_per_step_of_a_fast_ion > 1.0:
+            yield f"a fast ion crosses {self.cells_per_step_of_a_fast_ion:.2f} cells in a step"
+
+    def _broken_layer(self):
+        if self.gap_before_outflow_layer <= 0.0:
+            yield "the damping layer of the outflow face reaches level 1 or the planet"
+
+    def _held_fronts(self):
+        for level in self._refined_levels:
+            for front, cells in self.cells_to_fronts(level).items():
+                if cells < level_edges.NEAREST_BORDER_CELLS:
+                    yield (
+                        f"a border of level {level} may hold the {front}: parallel to it, {cells:.1f} cells of level "
+                        f"{level - 1} away, less than {level_edges.NEAREST_BORDER_CELLS:g}"
+                    )
+
+    def _broken_mantle_memory(self):
+        if self.parameters.final_time < SHORTEST_RUN_IN_MANTLE_TIMES * self.mantle_diffusion_time:
+            yield f"the mantle needs {self.mantle_diffusion_time:.2f} to forget the start"
+
+    def _broken_cost(self):
+        lowest_cost, _ = self.core_hours
+        if lowest_cost > self.parameters.max_core_hours:
+            yield (
+                f"the run costs {lowest_cost:.0f} core-hours or more, above max_core_hours = "
+                f"{self.parameters.max_core_hours:g}"
+            )
+
+    def check(self):
+        broken = self.broken()
+        if broken:
+            raise BudgetError(f"{self.parameters.name}: " + "; ".join(broken))
+
+    # -------------------------------------------------------------------------------- the table
+
+    def table(self):
+        width = max(len(label) for label, _ in self._rows())
+        rows = [f"  {label:<{width}}  {value}" for label, value in self._rows()]
+        return "\n".join([f"{self.parameters.name}", *rows])
+
+    def _per_level(self, quantity, form):
+        return " / ".join(format(quantity(level), form) for level in self._levels)
+
+    def _rows_of_the_mesh(self):
+        p = self.parameters
+        cells = " x ".join(str(cells) for cells in p.cells)
+        return [
+            ("dipole strength M, standoff R0", f"{p.dipole_strength:.0f}, {p.standoff:.2f} d_i"),
+            ("box, cells of level 0", f"{cells}, planet at {p.centre}"),
+            ("box around the planet", f"-{p.domain.upstream:g} .. {p.domain.downstream:g}, "
+                                      f"+-{p.domain.half_width:g} d_i"),
+            ("dx per level", self._per_level(p.mesh_size_of, "g")),
+            ("dt per level", self._per_level(p.time_step_of, ".3g")),
+        ]  # fmt: skip
+
+    def _rows_of_stability(self):
+        p = self.parameters
+        surface = (self.largest_surface_field, DENSITY_FLOOR)
+        wind = (1.0, 1.0)
+        densities = (DENSITY_FLOOR, DENSITY_AT_REST, 1.0)
+        radii = ", ".join(f"{self.limiter_radius(n):.1f} (n = {n:g})" for n in densities)
+        return [
+            ("whistler number at the surface", f"{self.whistler_number(*surface, False):.2f}, "
+                                               f"limited {self.whistler_number(*surface, True):.2f}"),
+            ("whistler number in the wind", f"{self.whistler_number(*wind, False):.3f}, "
+                                            f"limited {self.whistler_number(*wind, True):.3f}"),
+            ("limiter constant C", f"{p.limiter_constant:g}"),
+            ("limiter on within, from the dipole", radii),
+            ("mantle resistivity", f"{p.mantle_resistivity:g}, "
+                                   f"{self.mantle_cells:g} cells in the mantle"),
+            ("hyper-resistivity, 'spatial' mode", f"{p.hyper_resistivity:g}, "
+                                                  f"{self.hyper_resistivity_margin:.1f} times its bound"),
+            ("dissipation number, all levels", f"{self.dissipation_number(surface[0]):.3f} in an empty "
+                                               f"cell at the surface, |B| = {surface[0]:.1f}; 1 at "
+                                               f"|B| = {self.largest_field_in_budget:.0f}"),
+            ("damping layer at the outflow face", f"{p.OUTFLOW_LAYER_THICKNESS:g} d_i, resistivity up to "
+                                                  f"{p.OUTFLOW_LAYER_RESISTIVITY:g}, "
+                                                  f"{self.gap_before_outflow_layer:.0f} d_i behind "
+                                                  f"{'level 1' if p.refined_regions else 'the planet'}"),
+            ("mantle diffusion time", f"{self.mantle_diffusion_time:.3f}"),
+        ]  # fmt: skip
+
+    def _rows_of_fronts(self):
+        """Borders that lie across a front are not counted: 'none' if there is no other."""
+
+        def distance_to(front, cells):
+            return f"{cells:.1f} ({front})" if np.isfinite(cells) else f"none ({front})"
+
+        for level in self._refined_levels:
+            distances = ", ".join(distance_to(*item) for item in self.cells_to_fronts(level).items())
+            yield (
+                f"cells to a front, level {level}",
+                f"{distances}; {level_edges.NEAREST_BORDER_CELLS:g} wanted",
+            )
+
+    def _rows_of_cost(self):
+        low_cost, high_cost = self.core_hours
+        return [
+            ("cells per level", self._per_level(self.parameters.nbr_cells, "d")),
+            ("macro-particles per level", self._per_level(self.nbr_particles, ".2e")),
+            ("memory", f"{self.memory_GB:.1f} GB"),
+            ("cost, ranks that wait included", f"{low_cost:.3g} to {high_cost:.3g} core-hours"),
+        ]
+
+
+def directions(ndim):
+    """Unit vectors all around, a degree or less apart: one array per coordinate."""
+    if ndim == 2:
+        angle = np.linspace(0.0, 2.0 * pi, 721)
+        return np.cos(angle), np.sin(angle)
+    from_north, around = np.meshgrid(np.linspace(0.0, pi, 181), np.linspace(0.0, 2.0 * pi, 361))
+    return (
+        np.sin(from_north).ravel() * np.cos(around).ravel(),
+        np.sin(from_north).ravel() * np.sin(around).ravel(),
+        np.cos(from_north).ravel(),
+    )
+
+
+class Budget(RunBudget):
+    """2D."""
+
+    @property
+    def largest_resistivity(self):
+        """Mantle or damping layer, the latter as if it met the field of the surface."""
+        p = self.parameters
+        return max(p.mantle_resistivity, p.OUTFLOW_LAYER_RESISTIVITY)
+
+    @property
+    def slow_fronts(self):
+        return level_edges.slow_fronts(self.parameters)
 
     @property
     def time_to_open_the_day_side(self):
@@ -195,22 +386,6 @@ class Budget:
         ]
         return p.mesh_size_of(max(holds_the_nose, default=0))
 
-    def cells_to_fronts(self, level):
-        """{front: cells of the coarser level between it and the nearest border of 'level' parallel to it}."""
-        p = self.parameters
-        stairs, coarse_mesh = p.stairs(level), p.mesh_size_of(level - 1)
-        return {
-            front.name: level_edges.cells_to_front(front, stairs, coarse_mesh)
-            for front in level_edges.slow_fronts(p)
-        }
-
-    @property
-    def gap_before_outflow_layer(self):
-        """From the edge of level 1, or from the planet without it, to the damping layer."""
-        p = self.parameters
-        reach = p.stairs(1)[-1].ends if p.refined_regions else PLANET_RADIUS
-        return p.domain.downstream - OUTFLOW_LAYER_THICKNESS - reach
-
     @property
     def shock_height_at_outflow(self):
         """For a box that ends at BowShock2D.DOWNSTREAM. The gas estimate, too large: 148 to 159 d_i in the run of
@@ -235,8 +410,6 @@ class Budget:
         added = pi**2 * p.dipole_strength / (12.0 * p.domain.half_width**2)
         return added / references.ram_pressure_field(WIND.V)
 
-    # ------------------------------------------------------------------------------------- cost
-
     def mean_density(self, level):
         """Particles per cell over the nominal number: the shocked wind is denser."""
         if level == 0:
@@ -245,46 +418,9 @@ class Budget:
             return STAIRCASE_DENSITY
         return max(references.BowShock2D.MEAN_DENSITY_AT_MAGNETOPAUSE)
 
-    def nbr_particles(self, level):
-        p = self.parameters
-        return self.mean_density(level) * p.particles_per_cell * p.nbr_cells(level)
-
-    def nbr_steps(self, level):
-        return self.parameters.nbr_steps * 4**level
-
-    @property
-    def nbr_pushes(self):
-        return sum(self.nbr_particles(level) * self.nbr_steps(level) for level in self._levels)
-
-    @property
-    def nbr_cell_steps(self):
-        return sum(self.parameters.nbr_cells(level) * self.nbr_steps(level) for level in self._levels)
-
-    @property
-    def core_hours(self):
-        """(lowest, highest): the pushes, and what goes with the cells. Output not counted."""
-        cells = self.nbr_cell_steps * SECONDS_PER_CELL_STEP
-        return tuple((self.nbr_pushes * push + cells) / 3600.0 for push in SECONDS_PER_PUSH)
-
-    @property
-    def memory_GB(self):
-        return sum(self.nbr_particles(level) for level in self._levels) * BYTES_PER_PARTICLE / 1e9
-
-    @property
-    def _levels(self):
-        return range(self.parameters.nbr_levels)
-
-    @property
-    def _refined_levels(self):
-        return range(1, self.parameters.nbr_levels)
-
-    # ----------------------------------------------------------------------------- the verdict
-
     def broken(self):
         """One sentence per broken budget."""
-        broken = [*self._broken_stability()]
-        if self.gap_before_outflow_layer <= 0.0:
-            broken.append("the damping layer of the outflow face reaches level 1 or the planet")
+        broken = [*self._broken_stability(), *self._broken_layer()]
         if self.parameters.has_core and self.parameters.final_time > self.time_to_open_the_day_side:
             broken.append(
                 "the conducting core holds Ez = 0 and the wind Ez = V b: no steady state in 2D, the closed flux ahead of "
@@ -294,31 +430,7 @@ class Budget:
             broken += self._held_fronts()
         if self.parameters.measures_bow_shock:
             broken += self._broken_geometry()
-        lowest_cost, _ = self.core_hours
-        if lowest_cost > self.parameters.max_core_hours:
-            broken.append(
-                f"the run costs {lowest_cost:.0f} core-hours or more, above max_core_hours = "
-                f"{self.parameters.max_core_hours:g}"
-            )
-        return broken
-
-    def _broken_stability(self):
-        dissipation = self.dissipation_number(self.largest_surface_field)
-        if dissipation > references.STABILITY_BUDGET:
-            yield f"dissipation number {dissipation:.3f}, above {references.STABILITY_BUDGET:g}"
-        if self.hyper_resistivity_margin < 1.0:
-            yield f"hyper-resistivity {self.hyper_resistivity_margin:.2f} times the smallest one"
-        if self.cells_per_step_of_a_fast_ion > 1.0:
-            yield f"a fast ion crosses {self.cells_per_step_of_a_fast_ion:.2f} cells in a step"
-
-    def _held_fronts(self):
-        for level in self._refined_levels:
-            for front, cells in self.cells_to_fronts(level).items():
-                if cells < level_edges.NEAREST_BORDER_CELLS:
-                    yield (
-                        f"a border of level {level} may hold the {front}: parallel to it, {cells:.1f} cells of level "
-                        f"{level - 1} away, less than {level_edges.NEAREST_BORDER_CELLS:g}"
-                    )
+        return [*broken, *self._broken_cost()]
 
     def _broken_geometry(self):
         p = self.parameters
@@ -333,82 +445,21 @@ class Budget:
             yield f"the bow shock ({self.shock_height_at_outflow:.0f}) reaches the side faces"
         if self.run_in_settling_times < SHORTEST_RUN_IN_SETTLING_TIMES:
             yield f"the run lasts {self.run_in_settling_times:.2f} settling times of the bow shock"
-        if p.final_time < SHORTEST_RUN_IN_MANTLE_TIMES * self.mantle_diffusion_time:
-            yield f"the mantle needs {self.mantle_diffusion_time:.2f} to forget the start"
-
-    def check(self):
-        broken = self.broken()
-        if broken:
-            raise BudgetError(f"{self.parameters.name}: " + "; ".join(broken))
-
-    # -------------------------------------------------------------------------------- the table
-
-    def table(self):
-        width = max(len(label) for label, _ in self._rows())
-        rows = [f"  {label:<{width}}  {value}" for label, value in self._rows()]
-        return "\n".join([f"{self.parameters.name}", *rows])
+        yield from self._broken_mantle_memory()
 
     def _rows(self):
         p = self.parameters
-        levels = self._levels
-
-        def per_level(quantity, form):
-            return " / ".join(format(quantity(level), form) for level in levels)
-
-        surface = (self.largest_surface_field, DENSITY_FLOOR)
-        wind = (1.0, 1.0)
-        densities = (DENSITY_FLOOR, DENSITY_AT_REST, 1.0)
-        radii = ", ".join(f"{self.limiter_radius(n):.1f} (n = {n:g})" for n in densities)
-        low_cost, high_cost = self.core_hours
         return [
-            ("dipole strength M, standoff R0", f"{p.dipole_strength:.0f}, {p.standoff:.2f} d_i"),
-            ("box, cells of level 0", f"{p.cells[0]} x {p.cells[1]}, planet at {p.centre}"),
-            ("box around the planet", f"-{p.domain.upstream:g} .. {p.domain.downstream:g}, "
-                                      f"+-{p.domain.half_width:g} d_i"),
-            ("dx per level", per_level(p.mesh_size_of, "g")),
-            ("dt per level", per_level(p.time_step_of, ".3g")),
+            *self._rows_of_the_mesh(),
             ("run length", f"{p.final_time:g} / Omega_ci, {p.nbr_steps} steps, "
                            f"{p.final_time / self.box_crossing_time:.1f} box crossings, "
                            f"{self.run_in_settling_times:.2f} settling times"),
-            ("whistler number at the surface", f"{self.whistler_number(*surface, False):.2f}, "
-                                               f"limited {self.whistler_number(*surface, True):.2f}"),
-            ("whistler number in the wind", f"{self.whistler_number(*wind, False):.3f}, "
-                                            f"limited {self.whistler_number(*wind, True):.3f}"),
-            ("limiter constant C", f"{p.limiter_constant:g}"),
-            ("limiter on within, from the dipole", radii),
-            ("mantle resistivity", f"{p.mantle_resistivity:g}, "
-                                   f"{self.mantle_cells:g} cells in the mantle"),
-            ("hyper-resistivity, 'spatial' mode", f"{p.hyper_resistivity:g}, "
-                                                  f"{self.hyper_resistivity_margin:.1f} times its bound"),
-            ("dissipation number, all levels", f"{self.dissipation_number(surface[0]):.3f} in an empty "
-                                               f"cell at the surface, |B| = {surface[0]:.1f}; 1 at "
-                                               f"|B| = {self.largest_field_in_budget:.0f}"),
-            ("damping layer at the outflow face", f"{OUTFLOW_LAYER_THICKNESS:g} d_i, resistivity up to "
-                                                  f"{OUTFLOW_LAYER_RESISTIVITY:g}, "
-                                                  f"{self.gap_before_outflow_layer:.0f} d_i behind "
-                                                  f"{'level 1' if p.refined_regions else 'the planet'}"),
-            ("mantle diffusion time", f"{self.mantle_diffusion_time:.3f}"),
+            *self._rows_of_stability(),
             ("bow shock expected at", f"{self.standing_nose:.1f} d_i, as measured without refined level"),
             *self._rows_of_fronts(),
             ("shock height at the outflow face", f"{self.shock_height_at_outflow:.0f} d_i for a gas and "
                                                  f"3.5 R0, {self.measured_shock_height_at_outflow:.0f} as measured"),
             ("field added by the side faces", f"{100 * self.side_face_field:.2f} % at the "
                                               "magnetopause"),
-            ("cells per level", per_level(p.nbr_cells, "d")),
-            ("macro-particles per level", per_level(self.nbr_particles, ".2e")),
-            ("memory", f"{self.memory_GB:.1f} GB"),
-            ("cost, ranks that wait included", f"{low_cost:.3g} to {high_cost:.3g} core-hours"),
+            *self._rows_of_cost(),
         ]  # fmt: skip
-
-    def _rows_of_fronts(self):
-        """Borders that lie across a front are not counted: 'none' if there is no other."""
-
-        def distance_to(front, cells):
-            return f"{cells:.1f} ({front})" if np.isfinite(cells) else f"none ({front})"
-
-        for level in self._refined_levels:
-            distances = ", ".join(distance_to(*item) for item in self.cells_to_fronts(level).items())
-            yield (
-                f"cells to a front, level {level}",
-                f"{distances}; {level_edges.NEAREST_BORDER_CELLS:g} wanted",
-            )

@@ -22,11 +22,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import derive_bow_shock_2d as gas
 import h5py
-import mercury_2d as deck
 import mercury_2d_look as look
+import mercury_deck as deck
 import mercury_level_edges as level_edges
 import mercury_references as references
 import numpy as np
+from mercury_2d import DECK
 from mercury_budget import Budget, BudgetError
 from mercury_fields import MagnetosphereSides
 from mercury_parameters import (
@@ -909,7 +910,7 @@ class LookTest(unittest.TestCase):
 
 class CommandLineTest(unittest.TestCase):
     def parameters(self, *arguments):
-        return deck.parameters_from(deck.parse_arguments(arguments))
+        return deck.parameters_from(DECK, deck.parse_arguments(DECK, arguments))
 
     def test_options(self):
         parameters = self.parameters(
@@ -943,7 +944,7 @@ class CommandLineTest(unittest.TestCase):
         for parameters in ALL_RUNS:
             with tempfile.TemporaryDirectory() as directory:
                 deck.save_parameters(parameters, Path(directory))
-                self.assertEqual(deck.load_parameters(directory), parameters)
+                self.assertEqual(DECK.load_parameters(directory), parameters)
 
     def test_a_directory_holds_one_run(self):
         with tempfile.TemporaryDirectory() as directory:
