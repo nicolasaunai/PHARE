@@ -57,6 +57,7 @@ def populate_amr(dp, sim):
         dp.add_vector_int("simulation/AMR/nesting_buffer", sim.nesting_buffer)
     dp.add_int("simulation/AMR/tag_buffer", sim.tag_buffer)
     dp.add_string("simulation/AMR/regrid", sim.regrid)
+    dp.add_int("simulation/AMR/regrid_margin", sim.regrid_margin)
 
     dp.add_int("simulation/AMR/max_nbr_levels", sim.max_nbr_levels)
 

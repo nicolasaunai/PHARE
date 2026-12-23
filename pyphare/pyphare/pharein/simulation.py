@@ -1,3 +1,4 @@
+import numbers
 import os
 from copy import deepcopy
 
@@ -634,6 +635,24 @@ def check_regrid(**kwargs):
     return regrid
 
 
+def check_regrid_margin(**kwargs):
+    margin, tag_buffer = kwargs.get("regrid_margin", 0), kwargs["tag_buffer"]
+    if not isinstance(margin, numbers.Integral) or not 0 <= margin <= max(tag_buffer, 0):
+        raise ValueError(
+            f"Error: regrid_margin must be an integer between 0 and tag_buffer ({tag_buffer}),"
+            f" the margin a regrid gives, got {margin!r}"
+        )
+    regrids_when_needed = (
+        kwargs.get("refinement") == "tagging" and kwargs["regrid"] == "auto"
+    )
+    if margin > 0 and not regrids_when_needed:
+        raise ValueError(
+            "Error: regrid_margin is for refinement='tagging' with regrid='auto'."
+            " With regrid='always' the tag_buffer is the margin"
+        )
+    return margin
+
+
 def check_clustering(**kwargs):
     valid_keys = ["berger", "tile"]
     clustering = kwargs.get("clustering", "tile")
@@ -749,6 +768,7 @@ def checker(func):
             "restart_options",
             "tag_buffer",
             "regrid",
+            "regrid_margin",
             "description",
             "dry_run",
             "write_reports",
@@ -829,10 +849,12 @@ def checker(func):
 
         kwargs["tag_buffer"] = kwargs.get("tag_buffer", 1)
         kwargs["regrid"] = check_regrid(**kwargs)
+        kwargs["regrid_margin"] = check_regrid_margin(**kwargs)
 
         kwargs["tagging"] = resolve_tagging(**kwargs)
         if kwargs["tagging"] is not None:
             kwargs["tagging"].check_denoise(ndim)
+            kwargs["tagging"].check_regions(ndim)
         kwargs["refinement"] = check_refinement(**kwargs)
         if kwargs["refinement"] == "boxes":
             (
@@ -854,7 +876,6 @@ def checker(func):
         kwargs["hyper_mode"] = hyper_mode
         boundary.warn_if_damping_layer_unstable(
             kwargs["domain_boundaries"],
-            kwargs["tagging"].check_regions(ndim)
             getattr(time_stepper, "time_step", None),
             dl,
             kwargs["resistivity"],
@@ -1107,6 +1128,7 @@ class Simulation:
         * **max_nbr_levels** (``int``), default=1, max number of levels in the hierarchy. With `refinement="boxes"` this is derived automatically from the number of levels given in `refinement_boxes`; with `refinement="tagging"` it must be given explicitly (it otherwise silently defaults to 1, i.e. no refinement).
         * **tag_buffer** (``int``), default=1, number of cells by which each tagged cell is grown, in every direction, before clustering into boxes. E.g. with `tag_buffer=1`, a single tagged cell becomes surrounded by a 1-cell-wide layer of also-tagged cells: 3 tagged cells in 1D, 9 in 2D. The larger `tag_buffer`, the wider refined regions will be around tagged cells.
         * **regrid** (``str``), {"auto" (default), "always"}, used only when `refinement="tagging"`. SAMRAI offers each level a regrid every 2 of its own steps. "always" accepts every offer. "auto" regrids only when needed: a tag outside the finer level, a tag the finer level can't reach until its parent grows, or a finer level whose excess cells cost more time than a regrid.
+        * **regrid_margin** (``int``), default=0, used only when `refinement="tagging"` and `regrid="auto"`. The fewest cells to keep between a tagged cell and the border of the finer level: a regrid is also made when there are fewer. A regrid gives `tag_buffer` cells, and without this margin "auto" waits until a tag has left the finer level. At most `tag_buffer`; the difference is what the tags may move between two regrids.
         * **clustering** (``str``), {"berger", "tile" (default)}, type of :ref:`clustering` to use for AMR. :ref:`tile <tiling>` results in wider patches, less artifacts and better scalability than :ref:`berger <berger-rigoutsos>`.
 
         **Expert parameters:**

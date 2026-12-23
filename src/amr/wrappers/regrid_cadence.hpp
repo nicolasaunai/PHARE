@@ -5,7 +5,8 @@
 // TimeRefinementIntegrator, whether to regrid and from which level, or to skip (issue #1439).
 // SAMRAI offers each level a regrid every 2 of its own steps; a skipped offer leaves the
 // hierarchy as after a normal step. Level ilvl+1 is rebuilt (regrid rooted at ilvl) when:
-//   - edge: a tag of level ilvl lies outside level ilvl+1,
+//   - edge: a tag of level ilvl lies outside level ilvl+1, or within regrid_margin cells of a
+//     cell that level ilvl+1 could cover and does not,
 //   - ratchet: a tag of level ilvl+1 is too close to level ilvl+1's own edge for
 //     level ilvl+2 to cover it, so level ilvl+1 must grow first,
 //   - level ilvl has no tag left (level ilvl+1 is removed), or the finest level has tags
@@ -40,6 +41,13 @@
 
 namespace PHARE::amr
 {
+// in cells of level ilvl, around its tags
+struct TagMargins
+{
+    int tagBuffer;    // what a regrid gives, up to the border of level ilvl+1
+    int regridMargin; // the fewest to keep there until the next regrid
+};
+
 // SAMRAI's TimeRefinementIntegrator never builds levels itself: it calls a
 // mesh::GriddingAlgorithmStrategy, and SAMRAI's own GriddingAlgorithm takes every regrid offer.
 // This class implements that interface around a GriddingAlgorithm (a decorator):
@@ -56,7 +64,7 @@ class RegridCadenceGridding : public SAMRAI::mesh::GriddingAlgorithmStrategy
     struct LevelProbe
     {
         long taggedCells         = 0; // tagged cells of level ilvl that can be refined
-        long taggedOutsideFiner  = 0; // those outside level ilvl+1
+        long taggedWithoutMargin = 0; // those outside level ilvl+1, or too close to its border
         long cellsInTagBuffer    = 0; // within tag_buffer of a tag: what a fresh regrid covers
         long taggedNearLevelEdge = 0; // too close to level ilvl's edge to be refined
         long finerSize           = 0; // level ilvl+1's size in level-ilvl cells
@@ -65,7 +73,7 @@ class RegridCadenceGridding : public SAMRAI::mesh::GriddingAlgorithmStrategy
 
     // the LevelProbe fields each rank counts on its patches, then summed over the ranks
     static constexpr std::array summedOverRanks{
-        &LevelProbe::taggedCells, &LevelProbe::taggedOutsideFiner, &LevelProbe::cellsInTagBuffer,
+        &LevelProbe::taggedCells, &LevelProbe::taggedWithoutMargin, &LevelProbe::cellsInTagBuffer,
         &LevelProbe::taggedNearLevelEdge};
 
     // what a probe of level ilvl compares its tags with, in level ilvl's index space
@@ -86,7 +94,7 @@ class RegridCadenceGridding : public SAMRAI::mesh::GriddingAlgorithmStrategy
     };
 
     // where a cell of level ilvl stands for the probe
-    enum class Where : char { insideFiner, outsideFiner, nearLevelEdge };
+    enum class Where : char { insideFiner, withoutMargin, nearLevelEdge };
 
     // a regrid also costs outside SAMRAI's call (the new level's first substeps, its
     // schedules): 17-30 % on Harris runs
@@ -99,12 +107,14 @@ public:
     RegridCadenceGridding(std::shared_ptr<SAMRAI::mesh::GriddingAlgorithm> gridding,
                           std::shared_ptr<SAMRAI::hier::PatchHierarchy> hierarchy,
                           SAMRAI::mesh::StandardTagAndInitStrategy* tagger,
-                          SAMRAI::algs::TimeRefinementLevelStrategy* levelStrategy, int tagBuffer)
+                          SAMRAI::algs::TimeRefinementLevelStrategy* levelStrategy,
+                          TagMargins margins)
         : gridding_{gridding}
         , hierarchy_{hierarchy}
         , tagger_{tagger}
         , levelStrategy_{levelStrategy}
-        , tagBuffer_{tagBuffer}
+        , tagBuffer_{margins.tagBuffer}
+        , regridMargin_{hierarchy->getDim(), margins.regridMargin}
         , freshRatio_(hierarchy->getMaxNumberOfLevels())
         , finerRebuiltSinceProbe_(hierarchy->getMaxNumberOfLevels(), 1)
         , secondsLostToExcessCells_(hierarchy->getMaxNumberOfLevels(), 0.)
@@ -247,7 +257,7 @@ private:
         auto const& probe = probes[ilvl];
         if (ilvl == hierarchy_->getFinestLevelNumber())
             return probe.taggedCells > 0;               // new level
-        return probe.taggedOutsideFiner > 0             // edge
+        return probe.taggedWithoutMargin > 0            // edge
                or finerTagsNearTheirEdge_(ilvl, probes) // ratchet
                or probe.taggedCells == 0                // level ilvl+1 removed
                or lostMoreThanARegrid_(ilvl);           // cost
@@ -478,8 +488,8 @@ private:
                 continue;
             }
             ++probe.taggedCells;
-            if (where[offset] == Where::outsideFiner)
-                ++probe.taggedOutsideFiner;
+            if (where[offset] == Where::withoutMargin)
+                ++probe.taggedWithoutMargin;
             markTagBuffer_(cell, box, inTagBuffer);
         }
         probe.cellsInTagBuffer += std::count(inTagBuffer.begin(), inTagBuffer.end(), 1);
@@ -490,19 +500,35 @@ private:
     {
         std::vector<Where> where(box.size(), Where::insideFiner);
         if (regions.hasFiner)
-            markCells_(outsideFiner_(box, regions), box, where, Where::outsideFiner);
+            markCells_(withoutMargin_(box, regions), box, where, Where::withoutMargin);
         // marked last: a cell near level ilvl's edge is unrefinable, inside level ilvl+1 or not
         if (regions.hasCoarser)
             markCells_(nearLevelEdge_(box, regions), box, where, Where::nearLevelEdge);
         return where;
     }
 
-    static SAMRAI::hier::BoxContainer outsideFiner_(SAMRAI::hier::Box const& box,
-                                                    LevelRegions const& regions)
+    // cells with an uncovered cell within regrid_margin of them; with a margin of 0, the uncovered
+    // cells themselves
+    SAMRAI::hier::BoxContainer withoutMargin_(SAMRAI::hier::Box const& box,
+                                              LevelRegions const& regions) const
     {
-        SAMRAI::hier::BoxContainer outside{box};
-        outside.removeIntersections(regions.finer);
-        return outside;
+        auto cells = refinableNotCovered_(SAMRAI::hier::Box::grow(box, regridMargin_), regions);
+        cells.grow(regridMargin_);
+        return cells;
+    }
+
+    // cells of level ilvl that level ilvl+1 could cover and does not. Where level ilvl+1 already
+    // goes as far as it can there are none: a regrid would not move that border. Cells across a
+    // periodic edge are not looked at
+    static SAMRAI::hier::BoxContainer refinableNotCovered_(SAMRAI::hier::Box const& box,
+                                                           LevelRegions const& regions)
+    {
+        SAMRAI::hier::BoxContainer cells{box};
+        cells.intersectBoxes(regions.levelBoxes);
+        cells.removeIntersections(regions.finer);
+        if (regions.hasCoarser)
+            cells.removeIntersections(nearLevelEdge_(box, regions));
+        return cells;
     }
 
     // cells of box within the nesting buffer of level ilvl's edge (not the domain's): SAMRAI does
@@ -589,6 +615,7 @@ private:
     SAMRAI::mesh::StandardTagAndInitStrategy* tagger_;
     SAMRAI::algs::TimeRefinementLevelStrategy* levelStrategy_; // gives the dt ratio between levels
     int const tagBuffer_;
+    SAMRAI::hier::IntVector const regridMargin_;    // see TagMargins
     std::vector<std::optional<double>> freshRatio_; // see setFreshRatio_
     std::vector<char> finerRebuiltSinceProbe_;      // level ilvl+1 rebuilt since ilvl's last probe
     std::vector<double>
