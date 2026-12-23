@@ -48,15 +48,15 @@ class Block:
         return (self.ends, self.half_width, self.north)
 
 
-# One refined level, in one box from t = 0. The magnetopause (11.4 d_i) and the bow shock (17) are 6 coarse cells apart:
-# no border can be 5 from both, so the nose of the shock is inside, with room up to 2.6 R_M. North and south are around
-# the dipole, 1.6 d_i north of the centre, as the fronts are. The sides are 6 cells from the magnetopause, which leaves
-# through the downstream border, across it.
-# The shock leaves through the sides, and the rule of mercury_level_edges.py cannot be obeyed there: the normals are 45
+# One refined level, fixed from t = 0. The magnetopause (11.4 d_i, 12.4 by another formula) and the bow shock (17) are 5 or 6
+# coarse cells apart: no border can be 5 from both, so the nose of the shock is inside, with room up to 2.6 R_M. North and
+# south are around the dipole, 1.6 d_i north of the centre, as the fronts are. The sides are 5 cells from the farther
+# magnetopause, which leaves through the downstream border, across it; they are wider where it is.
+# The shock leaves through the sides, and the rule of mercury_level_edges.py cannot be obeyed there: the normals are 46
 # degrees apart if the nose is at 17, not 50, in a strip along the middle of each side, and not where |y| = |z|. Sides
 # near enough to the axis (22) would hold the magnetopause; a box wide enough to let the shock out downstream (+-45)
 # costs 3 times more
-AROUND_THE_NOSES = {1: (Block(-26, 13, 26, -25, 28),)}
+AROUND_THE_NOSES = {1: (Block(-26, 3, 25, -23, 27), Block(3, 13, 28, -26, 30))}
 
 AROUND_THE_PLANET = {1: (Block(-14, 14, 14, -14, 14),)}
 
@@ -79,8 +79,9 @@ class Mercury3D(MercuryRun):
     OUTFLOW_LAYER_RESISTIVITY: ClassVar[float] = 15.0
     # 4 d_i in every case: the front of the start stands 3.4 d_i ahead of the surface, there is no room for more
     FRONT_WIDTH_CELLS: ClassVar[int] = 2
-    # The total field is B1 and the dipole's, which is known. E is left out: 40 % of the files
-    DUMPED_FIELDS: ClassVar[tuple] = ("B1",)
+    # The total field is B1 and the dipole's, which is known. No script reads E yet: along y at the magnetopause, it is
+    # the rate of reconnection of a southward run
+    DUMPED_FIELDS: ClassVar[tuple] = ("E", "B1")
 
     # Of the wind's field, all of it along z: 1 northward, as Aizawa et al., -1 southward
     IMF_north: float = 1.0
@@ -133,13 +134,14 @@ REFINED_REGIONS = {"noses": AROUND_THE_NOSES, "planet": AROUND_THE_PLANET}
 
 
 # 60 / Omega_ci: 26 R0 / V, 3.8 crossings of the box. In 2D the nose had made 95 % of its way at 10 R0 / V and stood
-# from 23 on; the sheath is thinner in 3D. A checkpoint every 7.5 / Omega_ci, 1900 steps
+# from 23 on; the sheath is thinner in 3D. A checkpoint every 6 / Omega_ci, 1500 steps: a whole number of dumps, so that
+# they are evenly spaced, as the job counts on
 SMALL3D = Mercury3D(
     "small3d",
     largest_patch=12,
     run_length=26.0,
     dump_period=2.0,
-    nbr_restart_files=8,
+    nbr_restart_files=10,
     smallest_shock_crossing=42.0,
     max_core_hours=1152.0,
 )

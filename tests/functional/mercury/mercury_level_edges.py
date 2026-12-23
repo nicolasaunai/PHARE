@@ -39,7 +39,7 @@ NOSE_ON_ITS_WAY_OUT = "nose of the bow shock on its way out"
 ERODED_MAGNETOPAUSE, SMALLEST_ERODED_SIZE = "eroded magnetopause", 0.8
 FRONT_SAMPLING = 0.1  # d_i, less than half a cell of the finest level
 CROSSING = 0.5  # d_i: a point of a front this near to a border is on it
-ANGLES_AROUND_THE_AXIS = 360  # a multiple of 4: a surface of revolution is nearest to the sides of a box at 0, 90...
+ANGLES_AROUND_THE_AXIS = 180  # a multiple of 4: a surface of revolution is nearest to the sides of a box at 0, 90...
 
 
 @dataclass(frozen=True)
@@ -112,11 +112,16 @@ def slow_fronts(parameters):
 
 
 def slow_fronts_3d(parameters):
-    """Published shapes, not measured by these runs. Of the bow shock, its nose alone, where no side of a level is parallel
-    to it: how its flanks leave the level is for angle_where_it_crosses."""
-    shape = references.PublishedFronts3D.magnetopause(parameters.standoff)
-    magnetopause = Front.of_revolution("magnetopause", shape, axis_of_the_fronts(parameters))
-    return (magnetopause, *(shock.facing_the_wind() for shock in bow_shocks_3d(parameters)))
+    """Published shapes, not measured by these runs. The magnetopause where the start puts it, and where a blunt one would
+    be. Of the bow shock, its nose alone, where no side of a level is parallel to it: how its flanks leave the level is for
+    angle_where_it_crosses."""
+    shapes, axis = references.PublishedFronts3D, axis_of_the_fronts(parameters)
+    standoffs = (parameters.standoff, shapes.BLUNT_OVER_PLANE_STANDOFF * parameters.standoff)
+    magnetopauses = [
+        Front.of_revolution(f"magnetopause at {standoff:.1f}", shapes.magnetopause(standoff), axis)
+        for standoff in standoffs
+    ]
+    return (*magnetopauses, *(shock.facing_the_wind() for shock in bow_shocks_3d(parameters)))
 
 
 def bow_shocks_3d(parameters):

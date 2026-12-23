@@ -88,20 +88,23 @@ class ParametersTest(unittest.TestCase):
             replace(SMALL3D, IMF_north=0.5)
 
     def test_box_and_level(self):
-        """The upstream corner of level 1: 26 d_i ahead of the centre (36, 64, 64), 26 to the side, 25 south."""
+        """The upstream corner of level 1: 26 d_i ahead of the centre (36, 64, 64), 25 to the side, 23 south."""
         self.assertEqual(SMALL3D.cells, (80, 128, 128))
-        self.assertEqual(SMALL3D.refinement_boxes(1), [((10, 38, 39), (48, 89, 91))])
-        self.assertEqual(SMALL3D.nbr_cells(1), 8 * 39 * 52 * 53)
+        first, second = SMALL3D.refinement_boxes(1)
+        self.assertEqual((first, second), (((10, 39, 41), (38, 88, 90)), ((39, 36, 38), (48, 91, 93))))
+        self.assertEqual(SMALL3D.nbr_cells(1), 8 * (29 * 50 * 50 + 10 * 56 * 56))
 
     def test_level_1_holds_the_planet_with_its_margin(self):
-        for box in SMALL3D.refined_boxes(1):
-            self.assertLessEqual(max(box.lower), -13.0)
-            self.assertGreaterEqual(min(box.upper), 13.0)
+        first, *_, last = SMALL3D.refined_boxes(1)
+        self.assertLessEqual(max(first.lower), -13.0)
+        self.assertGreaterEqual(min(*first.upper[1:], *last.upper), 13.0)
 
     def test_every_side_is_cut_in_patches(self):
         """Pieces between the smallest patch, 10, and the largest one."""
         for case in CASES.values():
-            level_1 = [2 * (last - first + 1) for first, last in zip(*case.refinement_boxes(1)[0])]
+            level_1 = [
+                2 * (last - first + 1) for box in case.refinement_boxes(1) for first, last in zip(*box)
+            ]
             for cells in (*case.cells, *level_1):
                 with self.subTest(case.name, cells=cells):
                     pieces = -(-cells // case.largest_patch)
@@ -249,13 +252,17 @@ class Budget3DTest(unittest.TestCase):
             Budget3D(ResistiveLayer("resistive layer")).check()
 
     def test_distances_to_the_fronts(self):
-        """By hand. Magnetopause: r = R0 / cos(angle / 2), to the downstream edge of the sides, 13 behind and 26 from the
-        axis. Noses: from the upstream border at 26."""
+        """By hand. Magnetopauses: r = R / cos(angle / 2), to the downstream edges of the sides, 28 from the axis 13 behind,
+        and 24.6 (south) 3 behind. Noses: from the upstream border at 26."""
         cells = Budget3D(SMALL3D).cells_to_fronts(1)
         angle = np.radians(np.linspace(0, 170, 100000))
-        r = SMALL3D.standoff / np.cos(0.5 * angle)
-        to_the_edge = np.hypot(-r * np.cos(angle) - 13.0, r * np.sin(angle) - 26.0)
-        self.assertAlmostEqual(cells.pop("magnetopause"), np.min(to_the_edge), delta=0.02)
+        for R in (11.36, 11.36 * 1.0915):
+            r = R / np.cos(0.5 * angle)
+            to_edges = [
+                np.hypot(-r * np.cos(angle) - behind, r * np.sin(angle) - from_axis)
+                for behind, from_axis in ((13.0, 26.0 + OFFSET), (3.0, 23.0 + OFFSET))
+            ]
+            self.assertAlmostEqual(cells.pop(f"magnetopause at {R:.1f}"), np.min(to_edges), delta=0.05)
         self.assertEqual(len(cells), 3)
         for (front, distance), nose in zip(cells.items(), (1.99, 2.12, 2.6), strict=True):
             with self.subTest(front):
@@ -263,9 +270,9 @@ class Budget3DTest(unittest.TestCase):
 
     def test_angle_of_the_shock_at_the_sides(self):
         """Slope of the conic x^2 + r^2 = e^2 (x + p)^2, x being the distance behind its focus. The farther from the axis,
-        the flatter: the side that counts is the south one, 25 + 1.6 from the axis of the dipole."""
+        the flatter: the side that counts is the north one, 27 - 1.6 from the axis of the dipole."""
         p = 2.75 * (2.12 * RADIUS) / (0.5 + 2.75 * 1.04 / 2.04)
-        r = 25.0 + OFFSET + level_edges.CROSSING
+        r = 27.0 - OFFSET + level_edges.CROSSING
         a, b, c = 1.04**2 - 1.0, 2.0 * 1.04**2 * p, 1.04**2 * p**2 - r**2
         behind_focus = (-b + np.sqrt(b**2 - 4 * a * c)) / (2 * a)
         dr_dx = (1.04**2 * (behind_focus + p) - behind_focus) / r
@@ -273,8 +280,8 @@ class Budget3DTest(unittest.TestCase):
         crossings = Budget3D(SMALL3D).shock_crossings(1)
         self.assertAlmostEqual(crossings["bow shock at 17.0"], expected, delta=0.1)
 
-    def test_what_the_refused_boxes_would_do(self):
-        """Why the rule of the borders cannot be obeyed: sides that the shock crosses well hold the magnetopause."""
+    def test_two_boxes_that_would_not_do(self):
+        """Sides that the shock crosses well hold the magnetopause. The other box is three times larger."""
         shock = level_edges.bow_shocks_3d(SMALL3D)[1]
         magnetopause, *_ = level_edges.slow_fronts_3d(SMALL3D)
         near_the_nose = (Block(-26, 13, 20, -19, 22),)
@@ -298,12 +305,12 @@ class Budget3DTest(unittest.TestCase):
     def test_cost(self):
         """Counted by hand for one step of level 0, with the measured 0.38 and 10.7 us, 180 and 5000 bytes."""
         budget = Budget3D(SMALL3D)
-        coarse, fine = 80 * 128 * 128, 8 * 39 * 52 * 53
+        coarse, fine = 80 * 128 * 128, 8 * (29 * 50 * 50 + 10 * 56 * 56)
         coarse_ions, fine_ions = 50 * budget.mean_density(0) * coarse, 50 * budget.mean_density(1) * fine
         seconds = 0.38e-6 * (coarse_ions + 4 * fine_ions) + 10.7e-6 * (coarse + 4 * fine)
         no_wait, waiting = budget.core_hours
         self.assertAlmostEqual(no_wait, seconds * 15000 / 3600)
-        self.assertAlmostEqual(waiting, 1.5 * no_wait)
+        self.assertAlmostEqual(waiting / no_wait, 1.85 / 1.3)
         self.assertAlmostEqual(budget.memory_GB, 180e-9 * (coarse_ions + fine_ions) + 5e-6 * (coarse + fine))
 
 
@@ -432,7 +439,7 @@ class SimulationTest(unittest.TestCase):
         sim, _ = self.declare(SMALL3D)
         quantities = {diagnostic.quantity for diagnostic in sim.diagnostics.values()}
         self.assertEqual(
-            quantities, {"/EM_B1", "/ions/charge_density", "/ions/bulkVelocity", "/absorbed_ions"}
+            quantities, {"/EM_E", "/EM_B1", "/ions/charge_density", "/ions/bulkVelocity", "/absorbed_ions"}
         )
 
 
@@ -493,7 +500,8 @@ class LookTest(unittest.TestCase):
         """At distance / cos(angle) in a sector: the shock, and the sheet of the start to a cell of level 1."""
         for sector, angle in enumerate(look.SECTORS):
             with self.subTest(degrees=np.degrees(angle)):
-                shock, magnetopause = look.boundaries(self.history, self.run_parameters, sector, (0.0, 3.0))
+                shock = look.bow_shock(self.history, sector, (0.0, 3.0))
+                magnetopause = look.magnetopause(self.history, self.run_parameters, sector, (0.0, 3.0))
                 self.assertAlmostEqual(shock.distance * np.cos(angle), self.shock_distance, delta=0.25)
                 self.assertAlmostEqual(magnetopause.distance * np.cos(angle), SMALL3D.standoff, delta=0.5)
                 self.assertAlmostEqual(magnetopause.drift, 0.0)
@@ -507,7 +515,7 @@ class LookTest(unittest.TestCase):
         for angle in angles:
             r = np.linspace(0.0, (R0 - 0.3125) / np.cos(angle), 1000)
             to_image = np.hypot(2.0 * R0 - r * np.cos(angle), r * np.sin(angle))
-            of_dipole = M * (1.0 / CORE - 1.0 / r[-1])
+            of_dipole = M * (1.0 / np.sqrt(CORE**2 - OFFSET**2) - 1.0 / r[-1])
             of_image = np.trapezoid(M / to_image**3 * r, r)
             of_wind = 0.5 * (R0 / np.cos(angle)) ** 2
             total += of_dipole + of_image + of_wind
@@ -518,6 +526,59 @@ class LookTest(unittest.TestCase):
     def test_whole_script(self):
         look.look(self.path, window=(0.0, 3.0))
         self.assertTrue((self.path / "look" / "maps.png").exists())
+
+    def test_a_window_without_dumps_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "t = 0 to 3"):
+            look.look(self.path, window=(2.0, 4.0))
+
+
+class RestartedRunTest(unittest.TestCase):
+    """Dumps at 0, 1, 2, 3, killed; restarted from 2, dumps at 2, 3, 4, 5 with a shock elsewhere; a last part without
+    any dump yet."""
+
+    def test_each_time_is_read_in_the_last_part_that_has_it(self):
+        class Restart(MadeUpRun):
+            times = (2.0, 3.0, 4.0, 5.0)
+
+        small = replace(SMOKE3D, half_width=36.0)
+        with tempfile.TemporaryDirectory() as directory:
+            MadeUpRun(directory, small, shock_distance=20.0)
+            Restart(Path(directory) / "from_2", small, shock_distance=16.0)
+            (Path(directory) / "from_5").mkdir()
+            run = look.RunInParts(directory)
+            np.testing.assert_allclose(run.times, np.arange(6.0))
+            history = look.equatorial_history(run, small, run.times)
+        for window, expected in (((0.0, 1.0), 20.0), ((2.0, 5.0), 16.0)):
+            shock = look.bow_shock(history, look.NOSE, window)
+            self.assertAlmostEqual(shock.distance, expected, delta=0.5)
+
+
+class MagnetopauseFinderTest(unittest.TestCase):
+    """Smooth profiles along a ray, the shock at 17, the density falling to 0.1 where the current of the magnetopause is."""
+
+    r = np.arange(6.2, 30.0, 0.25)
+
+    def find(self, magnetopause, sheath_current, density_inside=0.1):
+        in_sheath = 0.5 * (1.0 + np.tanh(17.0 - self.r)) * 0.5 * (1.0 + np.tanh(self.r - magnetopause))
+        inside = 0.5 * (1.0 + np.tanh(magnetopause - self.r))
+        n = 1.0 + 1.62 * in_sheath + (density_inside - 1.0) * inside
+        J = 1.0 / np.cosh(self.r - magnetopause) ** 2 + sheath_current / np.cosh((self.r - 15.0) / 0.7) ** 2
+        return analysis.magnetopause_at_density_drop(self.r, n, J, shock=17.0, surface=8.34)
+
+    def test_a_sheath_with_more_current(self):
+        self.assertAlmostEqual(self.find(magnetopause=11.4, sheath_current=1.5), 11.4, delta=0.1)
+
+    def test_an_eroded_magnetopause(self):
+        self.assertAlmostEqual(self.find(magnetopause=9.3, sheath_current=0.2), 9.3, delta=0.1)
+
+    def test_no_magnetopause(self):
+        with self.assertRaisesRegex(ValueError, "stays above"):
+            self.find(magnetopause=11.4, sheath_current=0.2, density_inside=1.5)
+
+    def test_a_current_that_grows_to_the_surface(self):
+        with self.assertRaisesRegex(ValueError, "not at the density drop"):
+            r, n = self.r, np.where(self.r < 10.0, 0.1, 2.6)
+            analysis.magnetopause_at_density_drop(r, n, 1.0 / r, shock=17.0, surface=8.34)
 
 
 class ShockAroundTheAxis:

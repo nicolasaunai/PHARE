@@ -222,7 +222,7 @@ planet's terminator on. The wide wings are cheap: they are on level 0.
     export PYTHONPATH=<build>:<repo>/pyphare                  # modules for 3D, order 1, 6 refined particles
     python3 mercury_3d.py --case small3d --budget
     mpirun -n 8 python3 -u mercury_3d.py --case smoke3d
-    python3 mercury_3d_look.py phare_outputs/mercury_3d/small3d
+    python3 mercury_3d_look.py phare_outputs/mercury_3d/small3d        # reads the parts written by --restart too
 
 No PHARE run has been made with it yet. Aizawa et al. 2021 case (a), with a planet of 8 d_i: B_eq = 10 B_IMF at R_M, core 0.8 R_M, dipole
 0.2 R_M north, wind V = 5. Expected standoff R0 = 11.36 d_i = 1.42 R_M, with the dipole that the core induces.
@@ -230,12 +230,12 @@ No PHARE run has been made with it yet. Aizawa et al. 2021 case (a), with a plan
 | case | field of the wind | levels | core-hours, without and with ranks that wait |
 |---|---|---|---|
 | `smoke3d` | north | dx 2 / 1; every ingredient once, measures nothing | 0.2 to 0.3 |
-| `small3d` | north | dx 1 / 0.5 | 739 to 1110; 191 to 286 without level 1 |
+| `small3d` | north | dx 1 / 0.5 | 734 to 1040; 191 to 272 without level 1 |
 | `small3d_south` | south | same | same |
 
 The cost of a push and of a cell are measured, on 8 ranks at most and in a uniform wind. **How long the ranks wait for the busiest one is not**: PHARE gives
-them equal numbers of cells, not of ions. The model of `m8/ranks_and_patches_3d.py` says 1.95 times for 192 ranks, and it said 1.3 to 2 times too much in 2D:
-the budget takes 1.5. At 1.95, 1440 core-hours. Memory: 37 GB, and 0.25 per rank. If a run is too long, from the least to the most harmful:
+them equal numbers of cells, not of ions. The model of `m8/ranks_and_patches_3d.py` says 1.85 times for 192 ranks, and it said 1.3 to 2 times too much in 2D:
+the budget takes 1.4. At 1.85, 1360 core-hours. Memory: 37 GB, and 0.25 per rank. If a run is too long, from the least to the most harmful:
 `--run-length 23` (10 % less), `--particles-per-cell 30` (29 %), `--no-fine-level` (74 %, and 1.6 cells in the mantle instead of 3.2).
 
 **Both cases can be steady with a core**, unlike in 2D: lines go round a sphere, and those closed in the tail come back by the flanks.
@@ -248,14 +248,19 @@ The plan calls this run a demonstration of the code. It is one:
   as large as the sheath (6 d_i) and as the distance from the magnetopause to the surface (3.4). Nothing on the inside of the sheath or of
   the magnetosphere carries over to Mercury: cusps, precipitation, tail, reconnection rate. The literature asks for a
   standoff of 20 d_i or more for a magnetosphere like a planet's (Omidi et al. 2004, recalled, NOT VERIFIED); this one has 11.
-- **The standoff agrees with the four codes of Aizawa et al. for a poor reason.** 1.42 R_M is the pressure balance, put in the start. Their
+- **If the standoff agrees with the four codes of Aizawa et al., it is for a poor reason.** 1.42 R_M is the pressure balance of a plane
+  magnetopause, put in the start; a blunt one is 9 % farther, 1.55. Their
   band, 1.30 to 1.50 R_M, is 10.4 to 12 d_i here: 1.6 d_i wide, 3 cells of level 1. To be in it says that the pressure balance holds in 3D, that is of
   the dipole, the core and the wind's face, not that the kinetic physics is right. To be out of it says that something is wrong or that the size matters.
 - **The bow shock** (2.12 R_M in the codes, 1.99 to 2.21) is where the size should be seen first.
 - The mantle has 3.2 cells at dx = 0.5, and the surface is a staircase. The core on the mesh acts as a sphere half a cell smaller
   (`m8/staircase_sphere.py`): 0.005 d_i on the standoff.
-- What can be measured: that a run stands, whether its start is forgotten, and the *difference* between a northward and a
-  southward field.
+- What can be measured: that a run stands, and whether its start is forgotten. Then the *difference* between a northward and a southward field, with care:
+  **the two starts differ already as erosion would make them**. The wind's field is added inside the magnetosphere at t = 0, so the day-side flux is 26 % smaller with a
+  southward field, and the magnetopause 1.1 to 1.3 d_i nearer if that flux stays, without any reconnection. Reconnection is E along y at the magnetopause: E is in the
+  files, no script reads it yet.
+- **The tail is short**: the box ends 3.9 R0 behind the planet and the damping layer begins at 2.5. With a southward field the layer may close the tail by
+  itself, and set how much flux comes back.
 
 ### The start and the side faces in 3D
 
@@ -268,9 +273,8 @@ the total field is the wind's to round-off, so its normal component is 0 there, 
 The fronts are surfaces of revolution around the line through the dipole, along the wind; the borders are rectangles. Same rule: no slow front less than 5 coarse
 cells from a border it is parallel to, within 50 degrees. The magnetopause and the noses obey it. **The flanks of the shock do not, and
 no box can make them.** Six cells separate the two fronts. The sides must be 25 d_i or more from the axis for the
-magnetopause, and 22 or less for the shock to cross them at more than 50 degrees. With 26 it crosses at 45 (43 for a near shock, 50 for a far
-one), which `smallest_shock_crossing` accepts: by the formula the force along the front's normal is a third of what it is on a parallel border. Steps instead of a
-box leave no margin; sides at 45, to let the shock out downstream, cost 3 times more.
+magnetopause, 27 where it is widest and if it stands 9 % farther, and 22 or less for the shock to cross them at more than 50 degrees. Two boxes, 25 and then 28 on each side, let
+it cross at 46 (44 for a near shock, 49 for a far one), which `smallest_shock_crossing` accepts: by the formula the force along the front's normal is a third of what it is on a parallel border. Sides at 45, to let the shock out downstream, cost 3 times more.
 
 *How to see it*: the crossing is worst along the middle of each side, and above 50 degrees where |y| = |z|. `mercury_3d_look.py` prints the distance of the shock to the
 axis in both directions. In a northward run the two should agree but for the anisotropy of the field; the run
@@ -292,7 +296,7 @@ The dissipation number reaches 1 at |B| = 43 in an empty cell; the start has 38 
 
 In 2D the flux ahead of the planet had no way out, and the start chose the magnetopause. In 3D the lines can go round the planet. One run cannot show it: the
 start puts the front where it is expected. **`--start-front-factor 1.25`** begins with the front at 14.2 d_i: both runs must end at the same
-place. If the flux were kept, they would end 0.8 to 0.9 d_i apart. `--no-fine-level` is enough for this pair.
+place, with the same day-side flux. If the flux were kept, it would differ by 18 %, and the magnetopauses by 0.8 d_i or more. `--no-fine-level` is enough for the flux, not for the position.
 
 ### To check at the first 3D run
 

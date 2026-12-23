@@ -2,9 +2,11 @@
 """
 First look at a run of mercury_3d.py:
 
-    python3 mercury_3d_look.py phare_outputs/mercury_3d/small3d [--window 40 60]
+    python3 mercury_3d_look.py phare_outputs/mercury_3d/small3d [--window 48 60]
 
-Prints, for each tenth of the time that the files hold and then for the window (default: the last third):
+The parts that '--restart' wrote are read too.
+
+Prints, for each tenth of the time that the files hold and then for the window (default: the last fifth):
 
   * the bow shock and the magnetopause ahead of the planet, distances to the dipole in the plane of its equator, with
     their drift between the two halves of the time looked at;
@@ -37,16 +39,15 @@ SECTORS = np.radians(np.arange(-36.0, 37.0, 12.0))
 RAYS_OF_A_SECTOR = np.radians(np.arange(-4.8, 5.0, 2.4))
 NOSE = len(SECTORS) // 2
 SLAB_HALF_THICKNESS = 0.5
+SURFACE_CURRENT_WIDTH = 0.5  # a cell of level 1
 
 FARTHEST = 30.0  # d_i, beyond any shock ahead of the planet, before the inflow face
 RAY_STEP = 0.25  # half a cell of level 1
 
-CROSSING_AT = 4.0  # d_i ahead of the planet: there a shock with its nose at 17 is at the sides of level 1
+CROSSING_AT = 5.0  # d_i ahead of the planet: there a shock with its nose at 17 is at the sides of level 1
 TOWARDS_THE_SIDES = np.radians([0.0, 90.0, 180.0, 270.0])
 TOWARDS_THE_CORNERS = TOWARDS_THE_SIDES + np.radians(45.0)
 FARTHEST_FROM_AXIS = 45.0
-
-FEWEST_FRAMES = 2  # for a drift
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,8 @@ def slab(position):
 
 def distances_from_dipole(parameters):
     farthest = min(FARTHEST, parameters.domain.upstream - 1.0)
-    return np.arange(parameters.planet.core_radius, farthest, RAY_STEP)
+    core = radius_in_the_equator(parameters, parameters.planet.core_radius)
+    return np.arange(core, farthest, RAY_STEP)
 
 
 def read_equator(run, parameters, time, distances):
@@ -94,20 +96,42 @@ def equatorial_history(run, parameters, times):
     return EquatorialHistory(np.asarray(times), distances, n, J, Bz)
 
 
-def boundaries(history, parameters, sector, window):
-    """(bow shock, magnetopause) in a sector, distances to the dipole."""
-    surface = np.sqrt(parameters.PLANET_RADIUS**2 - parameters.planet.dipole_north_offset**2)
-    return analysis.subsolar_boundaries(
-        history.times,
-        -history.distances[::-1],
-        history.n[:, sector, ::-1],
-        history.J[:, sector, ::-1],
-        window=window,
-        x_centre=0.0,
-        planet_radius=surface,
-        expected_compression=compression(),
-        margin=0.5 * (parameters.standoff - parameters.PLANET_RADIUS),
-    )
+def bow_shock(history, sector, window):
+    def distance(window):
+        n = analysis.time_averaged(history.times, history.n[:, sector], *window)
+        return -analysis.bow_shock_position(-history.distances[::-1], n[::-1], 1.0, compression())
+
+    return with_drift(distance, window)
+
+
+def magnetopause(history, parameters, sector, window):
+    def distance(window):
+        return analysis.magnetopause_at_density_drop(
+            history.distances,
+            analysis.time_averaged(history.times, history.n[:, sector], *window),
+            analysis.time_averaged(history.times, history.J[:, sector], *window),
+            shock=bow_shock(history, sector, window).distance,
+            surface=radius_in_the_equator(parameters, parameters.PLANET_RADIUS) + SURFACE_CURRENT_WIDTH,
+        )
+
+    return with_drift(distance, window)
+
+
+def with_drift(distance, window):
+    """The boundary at distance(window), and what it moves from the first half of the window to the second."""
+    first_half, second_half = halves(window)
+    drift = distance(second_half) - distance(first_half)
+    return analysis.SubsolarBoundary(distance(window), drift)
+
+
+def halves(window):
+    middle = np.mean(window)
+    return (window[0], middle), (middle, window[1])
+
+
+def radius_in_the_equator(parameters, radius):
+    """Of a sphere around the planet's centre, in the plane of the dipole's equator."""
+    return np.sqrt(radius**2 - parameters.planet.dipole_north_offset**2)
 
 
 def compression():
@@ -122,8 +146,8 @@ def dayside_flux(history, parameters, window):
             history.distances,
             mean_Bz[sector],
             SECTOR_OPENING,
-            parameters.planet.core_radius,
-            boundaries(history, parameters, sector, window)[1].distance,
+            history.distances[0],
+            magnetopause(history, parameters, sector, window).distance,
         )
         for sector in range(len(SECTORS))
     )
@@ -153,27 +177,58 @@ def shock_from_axis(run, parameters, times, angles):
 # -------------------------------------------------------------------------------------- command
 
 
+class RunInParts:
+    """A run and its restarts, which write in <run>/from_<time>. Each time is read in the last part that has it."""
+
+    def __init__(self, directory):
+        restarts = sorted(Path(directory).glob("from_*"), key=lambda part: float(part.name.removeprefix("from_")))
+        with_dumps = [part for part in (directory, *restarts) if (Path(part) / "ions_charge_density.h5").exists()]
+        self._part_with = {}
+        for part in map(Run, map(str, with_dumps)):
+            self._part_with.update(dict.fromkeys(part.times("Ni"), part))
+
+    @property
+    def times(self):
+        return np.array(sorted(self._part_with))
+
+    def GetNi(self, time):
+        return self._part_with[time].GetNi(time)
+
+    def GetJ(self, time):
+        return self._part_with[time].GetJ(time)
+
+    def GetB1(self, time):
+        return self._part_with[time].GetB1(time)
+
+
 def print_window(history, parameters, window):
-    try:
-        shock, magnetopause = boundaries(history, parameters, NOSE, window)
-        flux = f"{dayside_flux(history, parameters, window):.0f}"
-    except ValueError as nothing_found:
-        print(f"  t = {window[0]:5.1f} to {window[1]:5.1f}: {nothing_found}")
-        return
-    print(
-        f"  t = {window[0]:5.1f} to {window[1]:5.1f}: bow shock {shock.distance:.2f} (drift {shock.drift:+.2f}), "
-        f"magnetopause {magnetopause.distance:.2f} (drift {magnetopause.drift:+.2f}), flux {flux}"
-    )
+    """What is not found is said, the rest printed."""
+
+    def value_or_reason(measure):
+        try:
+            return measure()
+        except ValueError as reason:
+            return f"not found ({reason})"
+
+    def in_words(boundary):
+        return f"{boundary.distance:.2f} (drift {boundary.drift:+.2f})"
+
+    shock = value_or_reason(lambda: in_words(bow_shock(history, NOSE, window)))
+    nose = value_or_reason(lambda: in_words(magnetopause(history, parameters, NOSE, window)))
+    flux = value_or_reason(lambda: f"{dayside_flux(history, parameters, window):.0f}")
+    print(f"  t = {window[0]:5.1f} to {window[1]:5.1f}: bow shock {shock}, magnetopause {nose}, flux {flux}")
 
 
 def windows(times, nbr_windows=10):
-    """Consecutive ones, with enough dumps in each half for a drift."""
-    edges = np.linspace(times[0], times[-1], nbr_windows + 1)
-    for window in pairwise(edges):
-        middle = np.mean(window)
-        halves = ((window[0], middle), (middle, window[1]))
-        if all(np.any((times >= begin) & (times <= end)) for begin, end in halves):
+    """Consecutive ones, with a dump in each half for a drift."""
+    for window in pairwise(np.linspace(times[0], times[-1], nbr_windows + 1)):
+        if all(np.any((times >= begin) & (times <= end)) for begin, end in halves(window)):
             yield window
+
+
+def refuse_a_window_without_dumps(window, times):
+    if window[0] < times[0] or window[1] > times[-1]:
+        raise ValueError(f"window {window} goes beyond the dumps, t = {times[0]:g} to {times[-1]:g}")
 
 
 def plot_maps(run, parameters, time, path):
@@ -204,9 +259,10 @@ def plot_maps(run, parameters, time, path):
 
 
 def look(run_directory, window=None):
-    parameters, run = DECK.load_parameters(run_directory), Run(str(run_directory))
-    times = np.asarray(run.times("Ni"))
-    window = window or (times[-1] - (times[-1] - times[0]) / 3.0, times[-1])
+    parameters, run = DECK.load_parameters(run_directory), RunInParts(run_directory)
+    times = run.times
+    window = window or (times[-1] - (times[-1] - times[0]) / 5.0, times[-1])
+    refuse_a_window_without_dumps(window, times)
     in_window = times[(times >= window[0]) & (times <= window[1])]
 
     history = equatorial_history(run, parameters, times)
