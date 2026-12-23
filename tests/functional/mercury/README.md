@@ -16,6 +16,8 @@ on); `scan` itself was stopped near t = 59, when its shock was seen to be held (
 | `derive_start_field.py` | sympy derivation of these fields, written apart; run it to prove the identities |
 | `derive_bow_shock_2d.py` | 2D gas flow past a magnetopause: position and settling time of the bow shock (4 min) |
 | `mercury_references.py` | analytic answers of the test ladder, stability numbers |
+| `mercury_reconnection.py` | for `southward`: X points ahead of the planet and in the tail, their rates, closed and open flux, mass budget |
+| `test_mercury_reconnection.py` | its checks, on fields whose X points are known |
 | `mercury_analysis.py` | boundary finders, Hall limiter map and lost force, budgets, on plain arrays |
 | `test_mercury_python.py` | the checks: `python3 test_mercury_python.py`, 2 s, one core, no compiled PHARE |
 | `test_mercury_2d.py` | the checks of the deck, pharein's included: same, 20 s, with `<repo>/pyphare` in the `PYTHONPATH` |
@@ -40,6 +42,7 @@ Frame: the wind blows along +x; north is y in 2D, z in 3D.
 | `smoke` | every ingredient once; measures nothing | dx 2 / 1 | 0.2 |
 | `scan` | standoff and its variants, **not the shock**; without level 1 (`--no-fine-level`) the shock | dx 1 / 0.5 | 66 to 80; 40 to 50 without level 1 |
 | `showcase` | movie, magnetopause at dx 0.25 | dx 1 / 0.5 / 0.25, fixed steps round the magnetopause and the tail | 319 to 372 |
+| `southward` | reconnection ahead of the planet and in the tail; **no shock position to quote** | dx 1 / 0.5, fixed steps, down to 110 d_i in the tail | 108 to 130 |
 
 The cost is for 16 ranks, as measured on `scan`; with more of them, more wait: the pushes, and 26 us per cell and step of its level for all the rest.
 PHARE does not balance the load between ranks when the levels are given as boxes. `max_core_hours` stops
@@ -93,6 +96,30 @@ that already holds a run is refused: its checkpoints would be mixed with the new
   stands from t = 99 of 157 on, at 38.9 d_i (38.7 to 39.3). `mercury_2d_look.py` prints both the last quarter and its end.
 
 - **`--no-steady-shock`** accepts a run too short, too small or too coarse to measure the bow shock.
+
+### `southward`: a field of the wind that reconnects
+
+`southward_IMF = b` turns a part of the wind's field into the plane, `(0, -b, sqrt(1 - b^2))`, against the planet's field at its
+equator. |B| and the Mach number stay. A field out of the plane is carried round the planet. This one cannot be: it reconnects, or
+it piles up. A northward one can only pile up, and is refused.
+
+**A body with a conducting core has no steady state in 2D.** The field in the plane is `curl(A_z z)` and `dA_z/dt = -Ez`. Steady means
+the same Ez everywhere, but the wind holds `Ez = V b` and the core `Ez = 0`. The flux between the inflow face and the core falls by V b per
+unit time, whatever reconnects: the closed flux ahead of the core, 75 for b = 0.5, lasts 30 / Omega_ci. In 3D the lines closed in the tail come back
+by the flanks; in 2D the planet is an infinite cylinder, and lines held by its core cannot go round it. The budget refuses such a run if it is longer
+than that. So `southward` has no core: the lines go through a body of resistivity eta, which needs `Jz = V b / eta = 0.17`
+in it. **That stands for the way round the planet, it is not a model of Mercury's interior**, and it has a price: this current takes about 1 from the field
+at the magnetopause, so its place depends on eta.
+
+- **b = 0.5, not 1.** At a rate of 0.1, b = 1 asks for more field ahead of the magnetopause (8 at n = 2) than the pressure of the wind holds (7.1). b = 0.5 asks
+  for 4.6. It also keeps the flanks of the shock away from field lines parallel to its normal, where ions run ahead of it.
+- **The start** has this field everywhere but in the core of the start (12 d_i), so it is open, with an X point 68 d_i behind the planet. The side
+  faces hold the feet of its lines, at the speed of the wind.
+- **The box ends 7 R0 behind the planet**, 3.5 in the other cases: the damping layer of the outflow face can reconnect a tail by itself.
+  An X point less than 10 d_i from it is the layer's.
+- **In a steady state both rates are V b, whatever breaks the lines**: this checks that the state is steady. What tells something is the place of the magnetopause and of
+  the X points, the field that piles up, and the closed flux.
+- The current sheet at an X point is as thin as the mesh allows, 1 to 1.5 d_i: nothing is claimed on its inside.
 
 ### The hyper-resistivity
 

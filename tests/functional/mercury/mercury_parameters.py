@@ -2,7 +2,7 @@
 The parameters of the 2D runs of Mercury's magnetosphere, and what follows from them.
 
     Mercury2D   everything a run is made of, frozen; no PHARE in it
-    CASES       smoke, scan, showcase
+    CASES       smoke, scan, showcase, southward
 
 PHARE units (mercury_units.py). Frame: wind along +x, north along +y. R0 is the standoff distance
 expected for the dipole of the run: the box, the refined regions and the duration are given in R0
@@ -11,7 +11,7 @@ and R0 / V, so that they follow the magnetopause when the dipole changes.
 
 from dataclasses import dataclass, replace
 from functools import cached_property
-from math import ceil
+from math import ceil, sqrt
 
 import mercury_fields as fields
 import mercury_references as references
@@ -21,9 +21,6 @@ import mercury_units as units
 
 # Aizawa et al. 2021 case (a) rounded (M_A 5.02), decision of the campaign's plan
 WIND = units.NormalisedWind(V=5.0, Ti=0.325, Te=0.325)
-# Out of the plane: an in-plane IMF cannot slip round a 2D planet, there is no steady state
-IMF = (0.0, 0.0, 1.0)
-
 # The smallest scaled planet of the plan: its magnetopause is 20 d_i away or more
 PLANET_RADIUS = 15.0
 # Mercury's mean magnetopause (Winslow et al. 2013, quoted by the scout report S3), in radii. In 2D
@@ -94,14 +91,26 @@ class Stair:
 # t = 45 to 80. Level 2 lets the magnetopause out through its side at x = 6, across it, and keeps the planet and the
 # current sheet of the tail behind
 STAIRCASES = {
-    1: (Stair(-27, -21, -14, 19), Stair(-21, -10, -21, 27), Stair(-10, 55, -40, 41)),
-    2: (
-        Stair(-24, -19, -12, 17),
-        Stair(-19, -8, -19, 24),
-        Stair(-8, 6, -28, 31),
-        Stair(6, 18, -18, 18),
-        Stair(18, 43, -8, 8),
-    ),
+    "staircase": {
+        1: (Stair(-27, -21, -14, 19), Stair(-21, -10, -21, 27), Stair(-10, 55, -40, 41)),
+        2: (
+            Stair(-24, -19, -12, 17),
+            Stair(-19, -8, -19, 24),
+            Stair(-8, 6, -28, 31),
+            Stair(6, 18, -18, 18),
+            Stair(18, 43, -8, 8),
+        ),
+    },
+    # For a field that reconnects: the same steps ahead of the planet, room for a tail that opens, then the current
+    # sheet of the tail as far as 110 d_i, beyond the X point expected at 40 to 80
+    "long staircase": {
+        1: (
+            Stair(-27, -21, -14, 19),
+            Stair(-21, -10, -21, 27),
+            Stair(-10, 30, -48, 49),
+            Stair(30, 110, -14, 20),
+        ),
+    },
 }
 
 
@@ -118,7 +127,10 @@ class Region:
 class Mercury2D:
     name: str
     mesh_size: float = 1.0  # level 0
-    # what each refined level is, from level 1: "magnetopause", a box that follows the standoff, or "staircase"
+    # Part of the wind's field in the plane, against the planet's at its equator. The rest is along z, |B| = 1 and
+    # the Mach number stay. A field out of the plane is carried round the planet, this one has to reconnect
+    southward_IMF: float = 0.0
+    # what each refined level is, from level 1: "magnetopause", a box that follows the standoff, or one of STAIRCASES
     refined_regions: tuple = ("magnetopause",)
     # cells of the longest side of a patch: smaller ones share a level between more ranks, larger ones have fewer
     # ghost cells. On 16 ranks scan took 0.31 s per step with 40, 0.50 with 20 (first 140 steps)
@@ -148,12 +160,24 @@ class Mercury2D:
     nbr_restart_files: int = 4
     dump_particles: bool = False  # at the end of the run
 
-    # a run too short, too small or too coarse for a steady bow shock says so, and is not checked for it
+    # a run too short, too small or too coarse for a steady bow shock, or whose bow shock nobody has measured yet, says
+    # so, and is not checked for it
     measures_bow_shock: bool = True
     # a run where the border of a refined level may hold the bow shock or the magnetopause says so. Its budget still
     # shows it
     borders_may_hold_fronts: bool = False
     max_core_hours: float = 50.0
+
+    def __post_init__(self):
+        if not 0.0 <= self.southward_IMF <= 1.0:
+            raise ValueError(
+                f"the southward part of a field of 1 is between 0 and 1, got {self.southward_IMF:g}. A northward "
+                "field in the plane does not reconnect ahead of a 2D planet: it can only pile up"
+            )
+
+    @property
+    def IMF(self):
+        return (0.0, -self.southward_IMF, sqrt(1.0 - self.southward_IMF**2))
 
     # ------------------------------------------------------------------------ planet and dipole
 
@@ -319,8 +343,8 @@ class Mercury2D:
     def stairs(self, level):
         """What a refined level covers, on whole cells of the coarser one. They follow each other along the wind."""
         layout = self.refined_regions[level - 1]
-        if layout == "staircase":
-            return STAIRCASES[level]
+        if layout in STAIRCASES:
+            return STAIRCASES[layout][level]
         if layout == "magnetopause":
             return (self._box_around_magnetopause(level),)
         raise ValueError(f"unknown region to refine: {layout}")
@@ -387,7 +411,7 @@ class Mercury2D:
         return fields.ImageDipoleStart(
             self.planet,
             self.dipole,
-            fields.Wind(WIND.V, IMF),
+            fields.Wind(WIND.V, self.IMF),
             x_plane=self.centre[0] - self.standoff,
             transition_width=self.front_width,
             density_at_rest=DENSITY_AT_REST,
@@ -412,6 +436,19 @@ SHOWCASE = Mercury2D(
     max_core_hours=600.0,
 )
 
+# The wind's field reconnects with the planet's, ahead of it and in the tail. In 2D no steady state exists with a
+# conducting core: see 'southward' in README.md, for the half of the field and the length of the box too
+SOUTHWARD = Mercury2D(
+    "southward",
+    southward_IMF=0.5,
+    has_core=False,
+    refined_regions=("long staircase",),
+    downstream_length=7.0,
+    nbr_restart_files=20,
+    measures_bow_shock=False,
+    max_core_hours=200.0,
+)
+
 # Goes through every ingredient of the scan deck in a minute, and measures nothing: 3 cells in the
 # mantle, 20 / Omega_ci
 SMOKE = Mercury2D(
@@ -428,7 +465,7 @@ SMOKE = Mercury2D(
     borders_may_hold_fronts=True,
 )
 
-CASES = {case.name: case for case in (SMOKE, SCAN, SHOWCASE)}
+CASES = {case.name: case for case in (SMOKE, SCAN, SHOWCASE, SOUTHWARD)}
 
 
 def variant(case, **changes):

@@ -9,7 +9,7 @@ What to look at before launching a Mercury run: stability numbers, geometry, cos
 """
 
 from functools import cached_property
-from math import pi, sqrt
+from math import inf, pi, sqrt
 
 import mercury_level_edges as level_edges
 import mercury_references as references
@@ -22,6 +22,7 @@ from mercury_parameters import (
     OUTFLOW_LAYER_RESISTIVITY,
     OUTFLOW_LAYER_THICKNESS,
     PLANET_RADIUS,
+    STAIRCASES,
     WIND,
 )
 
@@ -157,6 +158,21 @@ class Budget:
         return (domain.upstream + domain.downstream) / WIND.V
 
     @property
+    def time_to_open_the_day_side(self):
+        """The closed flux ahead of the core, over the flux V b the wind brings per unit time. In 2D the lines the tail
+        closes do not come back ahead of a core that holds them, so nothing replaces this flux."""
+        p = self.parameters
+        flux_of_the_wind = WIND.V * p.southward_IMF
+        if flux_of_the_wind == 0.0:
+            return inf
+        core_begins = p.centre[0] - p.planet.core_radius
+        x = np.linspace(0.0, core_begins, 2000)
+        y = np.full_like(x, p.dipole.position[1])
+        A_z = (p.start.vector_potential_B1(x, y) + p.dipole.potential(x, y))[2]
+        at_magnetopause, at_core = np.max(A_z), A_z[-1]
+        return (at_magnetopause - at_core) / flux_of_the_wind
+
+    @property
     def run_in_settling_times(self):
         p = self.parameters
         settling = references.BowShock2D.SETTLING_TIME * p.standoff / WIND.V
@@ -216,7 +232,7 @@ class Budget:
         """Particles per cell over the nominal number: the shocked wind is denser."""
         if level == 0:
             return max(references.BowShock2D.MEAN_DENSITY_IN_DOMAIN)
-        if self.parameters.refined_regions[level - 1] == "staircase":
+        if self.parameters.refined_regions[level - 1] in STAIRCASES:
             return STAIRCASE_DENSITY
         return max(references.BowShock2D.MEAN_DENSITY_AT_MAGNETOPAUSE)
 
@@ -260,6 +276,11 @@ class Budget:
         broken = [*self._broken_stability()]
         if self.gap_before_outflow_layer <= 0.0:
             broken.append("the damping layer of the outflow face reaches level 1 or the planet")
+        if self.parameters.has_core and self.parameters.final_time > self.time_to_open_the_day_side:
+            broken.append(
+                "the conducting core holds Ez = 0 and the wind Ez = V b: no steady state in 2D, the closed flux ahead of "
+                f"the planet lasts {self.time_to_open_the_day_side:.0f} / Omega_ci. Use --no-core or a shorter run"
+            )
         if not self.parameters.borders_may_hold_fronts:
             broken += self._held_fronts()
         if self.parameters.measures_bow_shock:

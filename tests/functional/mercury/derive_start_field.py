@@ -69,9 +69,10 @@ def moved_x(region):
 
 def imf_potential(ndim, X):
     IMF_x, IMF_y, IMF_z = IMF
-    along_x = (0, 0, y) if ndim == 2 else (0, -z / 2, y / 2)
+    if ndim == 2:  # the field in the plane is uniform everywhere, only Bz stops at the plane
+        return sp.Matrix([0, IMF_z * (x - X), IMF_x * y - IMF_y * x])
     transverse = (0, IMF_z * (x - X), -IMF_y * (x - X))
-    return IMF_x * sp.Matrix(along_x) + sp.Matrix(transverse)
+    return IMF_x * sp.Matrix([0, -z / 2, y / 2]) + sp.Matrix(transverse)
 
 
 def fieldless_potential(ndim, image):
@@ -129,6 +130,11 @@ def prove_identities():
 
         assert sp.simplify(curl(fieldless_potential(ndim, image))) == zero
         print(f"{ndim}D start: the potential removed before the taper makes no field")
+
+    without_IMF = start_potential(2, "downstream").subs(dict.fromkeys(IMF, 0))
+    IMF_behind_the_plane = curl(start_potential(2, "downstream") - without_IMF)
+    assert sp.simplify(IMF_behind_the_plane - sp.Matrix([IMF[0], IMF[1], 0])) == zero
+    print("2D start: behind the plane the field of the wind keeps its part in the plane, not Bz")
 
 
 if __name__ == "__main__":
