@@ -27,6 +27,19 @@ def noise(amplitude):
     )
 
 
+def check_decay_of_a_sphere(test, core_fraction):
+    """In a medium 10 times more resistive, which the reference knows: 4 times fewer steps than
+    with the 40 of the cylinders."""
+    radius = 6
+    error = interior.decay_rate_error(
+        test, radius, core_fraction, interior.SphereMode(), exterior_ratio=10.0
+    )
+    print(f"SPHERE core {core_fraction}: error on the rate {error:.4f}")
+    test.assertLess(
+        abs(error), interior.largest_decay_rate_error(radius, core_fraction)
+    )
+
+
 @ddt
 class SphereDiffusionTest(interior.PlanetInteriorTest):
     def test_reference_is_the_textbook_one_in_a_large_insulating_box(self):
@@ -37,18 +50,8 @@ class SphereDiffusionTest(interior.PlanetInteriorTest):
         k, _ = interior.SphereMode().solve(0.5, 1.0, 1e-9, 1e4)
         self.assertAlmostEqual(np.tan(k / 2), -k / 2, places=2)
 
-    @data(0.0, 0.5)
-    def test_field_decays_at_the_rate_of_a_sphere(self, core_fraction):
-        """In a medium 10 times more resistive, which the reference knows: 4 times fewer steps than
-        with the 40 of the cylinders."""
-        radius = 6
-        error = interior.decay_rate_error(
-            self, radius, core_fraction, interior.SphereMode(), exterior_ratio=10.0
-        )
-        print(f"SPHERE core {core_fraction}: error on the rate {error:.4f}")
-        self.assertLess(
-            abs(error), interior.largest_decay_rate_error(radius, core_fraction)
-        )
+    def test_field_decays_at_the_rate_of_a_sphere(self):
+        check_decay_of_a_sphere(self, core_fraction=0.0)
 
     @data((1.9, False), (2.1, True))
     def test_the_resistivity_is_limited_as_everywhere(self, case):

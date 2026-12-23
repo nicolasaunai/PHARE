@@ -12,6 +12,7 @@ import pyphare.pharein as ph
 from pyphare.pharesee.run import Run
 from pyphare.simulator.simulator import Simulator
 from tests.simulator import test_planet_interior as interior
+from tests.simulator import test_planet_interior_3d as interior_3d
 from tests.simulator.test_planet import population, uniform
 
 ph.NO_GUI()
@@ -24,6 +25,11 @@ class FineMantleDiffusionTest(interior.PlanetInteriorTest):
         """16 cells per radius: the bound is half that of 8 cells."""
         error = interior.decay_rate_error(self, 16, **case)
         self.assertLess(abs(error), interior.largest_decay_rate_error(16, case["core_fraction"]))
+
+
+class SphereWithACoreTest(interior.PlanetInteriorTest):
+    def test_field_decays_at_the_rate_of_a_sphere(self):
+        interior_3d.check_decay_of_a_sphere(self, core_fraction=0.5)
 
 
 @ddt
