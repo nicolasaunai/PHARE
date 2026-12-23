@@ -71,8 +71,9 @@ def _stem_whose_curl_is_J(run_path):
     return "EM_B1" if B_is_total or only_B1_written else "EM_B"
 
 
-class AbsorbedIons(NamedTuple):
-    """What the planet has absorbed of a population from the start of the run to each time."""
+class IonTally(NamedTuple):
+    """What the planet has absorbed of a population, or its source created, from the start of the
+    run to each time."""
 
     times: np.ndarray
     particles: np.ndarray  # macro-particles
@@ -1341,11 +1342,20 @@ class Run(LegacyRun):
 
     def GetAbsorbedIons(self, pop_name):
         """What the planet has absorbed of a population since the start of the run, an
-        :class:`AbsorbedIons`: one value per time written by
+        :class:`IonTally`: one value per time written by
         ``InfoDiagnostics(quantity="absorbed_ions")``. The time derivative is the flux."""
+        return self._ion_tally("absorbed_ions", pop_name)
+
+    def GetCreatedIons(self, pop_name):
+        """What the source of a population has created since the start of the run, an
+        :class:`IonTally`: one value per time written by
+        ``InfoDiagnostics(quantity="created_ions")``. The time derivative is the rate."""
+        return self._ion_tally("created_ions", pop_name)
+
+    def _ion_tally(self, quantity, pop_name):
         import h5py
 
-        with h5py.File(os.path.join(self.path, "absorbed_ions.h5"), "r") as h5_file:
+        with h5py.File(os.path.join(self.path, f"{quantity}.h5"), "r") as h5_file:
             totals = {
                 float(time): dict(populations[pop_name].attrs)
                 for time, populations in h5_file["t"].items()
@@ -1355,7 +1365,7 @@ class Run(LegacyRun):
         def time_series(name):
             return np.array([totals[time][name] for time in times])
 
-        return AbsorbedIons(
+        return IonTally(
             times=np.array(times),
             particles=time_series("particles").astype(int),
             mass=time_series("mass"),
