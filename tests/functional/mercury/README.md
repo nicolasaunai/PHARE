@@ -37,11 +37,29 @@ Frame: the wind blows along +x; north is y in 2D, z in 3D.
 |---|---|---|---|
 | `smoke` | every ingredient once; measures nothing | dx 2 / 1 | 0.2 to 0.5 |
 | `scan` | standoff, shock; variants below | dx 1 / 0.5 | 66 to 80 |
-| `showcase` | movie | dx 1 / 0.5 / 0.25 | 350 to 430 |
+| `showcase` | movie | dx 1 / 0.5 / 0.25, the refined ones follow the magnetopause and the tail | 380 to 450 |
 
 The cost is measured on 16 ranks: the pushes, and 26 us per cell and step of its level for all the rest.
 PHARE does not balance the load between ranks when the levels are given as boxes. `max_core_hours` stops
 a mistake, it is not a reservation.
+
+**The levels of `showcase` follow tags.** A cell is refined where `dx |grad B1_i| / (|B1_i| + 7.07)` passes 0.025, for
+B1_x or B1_y: 7.07 is the field of the subsolar magnetopause. The IMF is out of the plane, so the field in the plane is
+the planet's: the wind, the bow shock and the noise of the sheath, whose field is along z, are not refined. PHARE adds
+the planet itself. The threshold and the cells per level of the budget (28000 and 42000) come from the dumps of a
+`scan` at t = 1 to 37. They are an estimate: 1.5 times more on level 1 while the front of the start sweeps out
+(t = 15). PHARE balances the ions between the ranks at each
+regrid.
+
+**`showcase` does not run yet without `--no-steady-shock`.** The border of a refined level holds a bow shock that reaches it:
+in `scan` the nose stopped on the edge of level 1, at 33 d_i, and went on without that level. The borders of the tagged
+levels are on its way: at the nose until t = 20 or so, 2 to 3 d_i behind it afterwards, and across its southern flank, where noise of the
+in-plane field as short as the mesh is refined at any threshold that sees the magnetopause. The magnetopause and the
+tail can be looked at, not the shock. A border that moves with a shock is not allowed either, until the cause is known.
+
+380 to 450 core-hours are 2 to 2.3 hours of 192 cores if the ranks wait there as they did on 16. They will wait more:
+there are one to three patches per level and rank. So count two jobs of 3 hours, the second with `--restart`; the
+checkpoints are 10 / Omega_ci apart, 8 to 15 minutes. Without any wait the run costs about 180 to 250 core-hours.
 
 Options for the scans: `--dipole-strength-factor`, `--mantle-resistivity-factor`, `--no-core`,
 `--no-fine-level`, `--time-step-factor`, `--half-width-factor` (1 or more), `--run-length` (in

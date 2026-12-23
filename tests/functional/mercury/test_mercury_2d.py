@@ -34,6 +34,7 @@ from mercury_parameters import (
     PLANET_RADIUS,
     SCAN,
     SHOWCASE,
+    SMOKE,
     WIND,
     Region,
     variant,
@@ -60,7 +61,12 @@ SCANS = (
         SCAN, dipole_strength_factor=2.8, hyper_resistivity_factor=0.5, max_core_hours=350.0
     ),
 )
-ALL_RUNS = (*CASES.values(), *SCANS[1:])
+# The showcase with boxes in place of tags: level 1 up to the bow shock
+FIXED_SHOWCASE = variant(
+    SHOWCASE, nbr_tagged_levels=0, refined_regions=("bow shock", "magnetopause")
+)
+RUNS_WITH_BOXES = (SMOKE, *SCANS, FIXED_SHOWCASE)
+ALL_RUNS = (*CASES.values(), *SCANS[1:], FIXED_SHOWCASE)
 
 
 def x_faces(parameters):
@@ -85,9 +91,14 @@ def distance_to_planet(parameters, x, y):
 
 class BudgetTest(unittest.TestCase):
     def test_every_run_of_the_plan_passes(self):
-        for parameters in ALL_RUNS:
+        for parameters in (SMOKE, *SCANS, variant(SHOWCASE, measures_bow_shock=False)):
             with self.subTest(parameters.name):
                 Budget(parameters).check()
+
+    def test_the_showcase_does_not_measure_the_bow_shock(self):
+        """Its tags cross the shock while it moves out, and the border of a level holds a shock."""
+        with self.assertRaisesRegex(BudgetError, "on the path of the bow shock"):
+            Budget(SHOWCASE).check()
 
     def test_dissipation_number(self):
         """eta S dt = 15 * 8 * 0.004 = 0.48. The hyper-resistivity of an empty cell where |B| = 9.9
@@ -165,7 +176,8 @@ class BudgetTest(unittest.TestCase):
         with self.assertRaisesRegex(BudgetError, "bow shock is on a mesh of 2"):
             Budget(replace(SCAN, mesh_size=2.0)).check()
         self.assertEqual(Budget(SCAN).mesh_at_the_nose, 1.0)
-        self.assertEqual(Budget(SHOWCASE).mesh_at_the_nose, 0.5)
+        self.assertEqual(Budget(FIXED_SHOWCASE).mesh_at_the_nose, 0.5)
+        self.assertEqual(Budget(SHOWCASE).mesh_at_the_nose, 1.0)  # the tags leave the shock alone
 
     def test_cost_of_the_stopped_base_run(self):
         """Same levels as now, 16 ranks, 6460 s for 16640 steps: 28.7 core-hours."""
@@ -176,7 +188,7 @@ class BudgetTest(unittest.TestCase):
 
 class GeometryTest(unittest.TestCase):
     def test_refinement_boxes_hold_the_planet_with_its_margin(self):
-        for parameters in ALL_RUNS:
+        for parameters in RUNS_WITH_BOXES:
             for level in range(1, parameters.nbr_levels):
                 with self.subTest(parameters.name, level=level):
                     coarse = parameters.mesh_size_of(level - 1)
@@ -187,7 +199,7 @@ class GeometryTest(unittest.TestCase):
                     self.assertTrue(np.all((upper + 1) * coarse >= centre + PLANET_RADIUS + margin))
 
     def test_levels_are_nested_in_the_domain(self):
-        for parameters in ALL_RUNS:
+        for parameters in RUNS_WITH_BOXES:
             for level in range(1, parameters.nbr_levels):
                 with self.subTest(parameters.name, level=level):
                     lower, upper = np.array(parameters.refinement_box(level))
@@ -203,7 +215,7 @@ class GeometryTest(unittest.TestCase):
     def test_regions_against_the_expected_boundaries(self):
         farthest = max(references.BowShock2D.NOSE) * SCAN.standoff
         self.assertGreater(SCAN.domain.upstream, 1.2 * farthest)
-        self.assertGreater(SHOWCASE.refined_region(1).upstream, 1.1 * farthest)
+        self.assertGreater(FIXED_SHOWCASE.refined_region(1).upstream, 1.1 * farthest)
 
     def test_level_1_of_scan_holds_the_magnetopause_and_no_shock(self):
         nearest = min(references.BowShock2D.NOSE) * SCAN.standoff
@@ -211,7 +223,7 @@ class GeometryTest(unittest.TestCase):
         self.assertTrue(1.2 * SCAN.standoff < upstream < 0.8 * nearest)
 
     def test_the_damping_layer_is_clear_of_the_planet_and_of_level_1(self):
-        for parameters in ALL_RUNS:
+        for parameters in RUNS_WITH_BOXES:
             with self.subTest(parameters.name):
                 layer_begins = (
                     parameters.cells[0] - parameters.outflow_layer_cells
@@ -221,6 +233,16 @@ class GeometryTest(unittest.TestCase):
                     level_1_ends = (last_refined_cell + 1) * parameters.mesh_size
                     self.assertGreater(layer_begins, level_1_ends)
                 self.assertGreater(layer_begins, parameters.centre[0] + PLANET_RADIUS)
+
+    def test_tagged_levels(self):
+        """They hold the planet: pi R_M^2 is a small part of what they are expected to refine."""
+        tagging = SHOWCASE.refinement["tagging"]
+        self.assertEqual(set(tagging["quantities"]), {"Bx", "By"})  # not Bz, the field of the wind
+        for level in (1, 2):
+            area = SHOWCASE.nbr_cells(level) * SHOWCASE.mesh_size_of(level) ** 2
+            self.assertGreater(area, 2 * np.pi * PLANET_RADIUS**2)
+        with self.assertRaisesRegex(ValueError, "boxes or follow tags"):
+            replace(SCAN, nbr_tagged_levels=1)
 
     def test_dipole_clamp_is_strictly_in_the_core(self):
         for parameters in ALL_RUNS:
@@ -653,6 +675,9 @@ class CommandLineTest(unittest.TestCase):
             parameters.name,
             "scan_dipole_strength_factor-1.4_has_core-False_refined_regions-none",
         )
+
+    def test_the_finest_level_of_the_showcase_can_be_dropped(self):
+        self.assertEqual(self.parameters("--case", "showcase", "--no-fine-level").nbr_levels, 2)
 
     def test_the_case_alone_is_the_case(self):
         for name, case in CASES.items():

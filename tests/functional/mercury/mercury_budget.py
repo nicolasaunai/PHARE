@@ -31,6 +31,8 @@ SECONDS_PER_PUSH = (0.31e-6, 0.47e-6)
 # Seconds of core per cell and step of its level, on top of the pushes: fields, exchanges, ions of the ghost cells,
 # and the ranks that wait for the busiest one. Measured on scan, 16 ranks, patches of 10 to 40 cells
 SECONDS_PER_CELL_STEP = 26e-6
+# Mean density in the levels that follow tags, on the dumps their area comes from: half planet and cavity, half sheath
+TAGGED_LEVEL_DENSITY = 0.9
 # Particle, its copies and the buffers (cost table of the contradictor C2, section 4)
 BYTES_PER_PARTICLE = 100
 
@@ -167,15 +169,16 @@ class Budget:
         """Of the finest level that reaches the farthest nose of the shock."""
         p = self.parameters
         holds_the_nose = [
-            level for level in self._levels[1:] if p.refined_region(level).upstream > self.farthest_nose
+            level for level in self._levels_in_boxes if p.refined_region(level).upstream > self.farthest_nose
         ]
         return p.mesh_size_of(max(holds_the_nose, default=0))
 
     @property
     def gap_before_outflow_layer(self):
-        """From the edge of level 1 to the damping layer."""
+        """From the edge of level 1 to the damping layer. Tagged levels follow the tail into the layer, so for
+        them it is counted from the planet."""
         p = self.parameters
-        reach = p.refined_region(1).downstream if p.nbr_levels > 1 else PLANET_RADIUS
+        reach = p.refined_region(1).downstream if p.refined_regions else PLANET_RADIUS
         return p.domain.downstream - OUTFLOW_LAYER_THICKNESS - reach
 
     @property
@@ -198,6 +201,8 @@ class Budget:
         """Particles per cell over the nominal number: the shocked wind is denser."""
         if level == 0:
             return max(references.BowShock2D.MEAN_DENSITY_IN_DOMAIN)
+        if self.parameters.nbr_tagged_levels:
+            return TAGGED_LEVEL_DENSITY
         if self.parameters.refined_regions[level - 1] == "bow shock":
             return max(references.BowShock2D.MEAN_DENSITY_UP_TO_SHOCK)
         return max(references.BowShock2D.MEAN_DENSITY_AT_MAGNETOPAUSE)
@@ -231,6 +236,10 @@ class Budget:
     def _levels(self):
         return range(self.parameters.nbr_levels)
 
+    @property
+    def _levels_in_boxes(self):
+        return range(1, 1 + len(self.parameters.refined_regions))
+
     # ----------------------------------------------------------------------------- the verdict
 
     def broken(self):
@@ -259,6 +268,12 @@ class Budget:
 
     def _broken_geometry(self):
         p = self.parameters
+        if p.nbr_tagged_levels:
+            yield (
+                "levels that follow tags have borders on the path of the bow shock, and the border of a refined "
+                "level was seen to hold it (scan, 33 d_i): only the magnetosphere can be read, say so with "
+                "--no-steady-shock"
+            )
         if self.farthest_nose >= p.domain.upstream:
             yield f"the bow shock ({self.farthest_nose:.0f}) reaches the inflow face"
         if self.mesh_at_the_nose > LARGEST_MESH_AT_SHOCK:
@@ -322,7 +337,8 @@ class Budget:
                                                f"|B| = {self.largest_field_in_budget:.0f}"),
             ("damping layer at the outflow face", f"{OUTFLOW_LAYER_THICKNESS:g} d_i, resistivity up to "
                                                   f"{OUTFLOW_LAYER_RESISTIVITY:g}, "
-                                                  f"{self.gap_before_outflow_layer:.0f} d_i behind level 1"),
+                                                  f"{self.gap_before_outflow_layer:.0f} d_i behind "
+                                                  f"{'level 1' if p.refined_regions else 'the planet'}"),
             ("mantle diffusion time", f"{self.mantle_diffusion_time:.3f}"),
             ("bow shock expected at", f"{min(references.BowShock2D.NOSE) * p.standoff:.0f} to "
                                       f"{self.farthest_nose:.0f} d_i"),

@@ -74,6 +74,17 @@ MAGNETOPAUSE_REGION = 1.5
 # the shock that faces the wind
 BOW_SHOCK_REGION, BOW_SHOCK_REGION_HALF_WIDTH = 3.15, 3.0
 
+# Levels that follow the magnetopause and the tail (Mercury2D.nbr_tagged_levels). The IMF is out of the plane, so the
+# in-plane field is the planet's: dx |grad B1_x| and dx |grad B1_y| are large in the currents that shape it, and nearly 0
+# in the wind and in the noise of the sheath, whose field is along z. Over |B1_i| + TAG_FIELD, the field just inside
+# the subsolar magnetopause: roughly the part of the jump at the magnetopause that one cell takes.
+# Threshold chosen on the dumps of a scan, t = 1 to 37: at 0.015 the tags take 1.4 times as many cells of level 1, with waves of
+# the sheath in them, at 0.04 they leave the current sheet of the tail
+TAG_FIELD = references.ram_pressure_field(WIND.V)
+TAG_THRESHOLD = 0.025
+# What these tags refine, in R0^2, planet included, from level 1: means of the same dumps
+TAGGED_AREAS = (15.0, 5.5)
+
 # The planar shock of the deck's Mach number was only tried up to this one (table in the README)
 LARGEST_MESH_AT_SHOCK = 1.0
 
@@ -100,6 +111,8 @@ class Mercury2D:
     mesh_size: float = 1.0  # level 0
     # what each refined level goes around, from level 1: "bow shock" or "magnetopause"
     refined_regions: tuple = ("magnetopause",)
+    # or, without refined_regions, levels that follow the magnetopause and the tail current sheet
+    nbr_tagged_levels: int = 0
     particles_per_cell: int = 50
 
     has_core: bool = True
@@ -182,9 +195,19 @@ class Mercury2D:
 
     # ----------------------------------------------------------------------------- mesh and time
 
+    def __post_init__(self):
+        if self.refined_regions and self.nbr_tagged_levels:
+            raise ValueError("levels are boxes or follow tags: give refined_regions=() with nbr_tagged_levels")
+
     @property
     def nbr_levels(self):
-        return 1 + len(self.refined_regions)
+        return 1 + len(self.refined_regions) + self.nbr_tagged_levels
+
+    def without_finest_level(self):
+        """What to change for it, see variant."""
+        if self.nbr_tagged_levels:
+            return {"nbr_tagged_levels": self.nbr_tagged_levels - 1}
+        return {"refined_regions": self.refined_regions[:-1]}
 
     def mesh_size_of(self, level):
         return self.mesh_size / 2**level
@@ -324,16 +347,30 @@ class Mercury2D:
         return lower, upper
 
     @property
-    def refinement_boxes(self):
-        """In the form ph.Simulation takes."""
-        return {
+    def refinement(self):
+        """The arguments of ph.Simulation that say what to refine."""
+        if self.nbr_tagged_levels:
+            criterion = {"threshold": TAG_THRESHOLD, "ref_magnitude": TAG_FIELD}
+            return {
+                "refinement": "tagging",
+                "max_nbr_levels": self.nbr_levels,
+                "tagging": {
+                    "method": "gradient-scale",
+                    "quantities": {"Bx": criterion, "By": criterion},
+                },
+            }
+        boxes = {
             f"L{level - 1}": {"B0": [*self.refinement_box(level)]}
             for level in range(1, self.nbr_levels)
         }
+        return {"refinement_boxes": boxes}
 
     def nbr_cells(self, level):
+        """An estimate for a level that follows tags."""
         if level == 0:
             return self.cells[0] * self.cells[1]
+        if self.nbr_tagged_levels:
+            return round(TAGGED_AREAS[level - 1] * (self.standoff / self.mesh_size_of(level)) ** 2)
         (x_lower, y_lower), (x_upper, y_upper) = self.refinement_box(level)
         return 4 * (x_upper - x_lower + 1) * (y_upper - y_lower + 1)
 
@@ -363,10 +400,14 @@ class Mercury2D:
 # The shock leaves level 1 on its way out, near t = 15, then it is on level 0 as a whole. A checkpoint every 40 minutes or so on 12 ranks
 SCAN = Mercury2D("scan", nbr_restart_files=8, max_core_hours=100.0)
 
+# Three levels that follow what they refine: the magnetosphere, for now not the bow shock (README). Two jobs of 3 h on 192
+# cores, a checkpoint every 10 / Omega_ci
 SHOWCASE = Mercury2D(
     "showcase",
-    refined_regions=("bow shock", "magnetopause"),
-    max_core_hours=400.0,
+    refined_regions=(),
+    nbr_tagged_levels=2,
+    nbr_restart_files=16,
+    max_core_hours=600.0,
 )
 
 # Goes through every ingredient of the scan deck in a minute, and measures nothing: 3 cells in the
