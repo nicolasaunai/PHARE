@@ -156,14 +156,15 @@ def strength_with_induced_moment(strength, core_radius, standoff, ndim, cavity_f
     return strength * (1.0 + cavity_field * (core_radius / standoff) ** ndim / (ndim - 1))
 
 
-def standoff_with_core(strength, V, core_radius, cavity_field, coefficient, n=1.0):
-    """The standoff of a 2D dipole of this strength over a conducting core.
+def standoff_with_core(strength, V, core_radius, cavity_field, coefficient, n=1.0, ndim=2):
+    """The standoff of a dipole of this strength over a conducting core.
 
-    strength_with_induced_moment depends on the standoff R, which solves
-    R^2 = K (1 + cavity_field a^2 / R^2), K = R^2 without core: a quadratic equation for R^2.
+    strength_with_induced_moment depends on the standoff R, which solves, d = ndim,
+    R^d = K (1 + cavity_field a^d / ((d - 1) R^d)), K = R^d without core: a quadratic equation for R^d.
     """
-    K = standoff_distance(strength, V, 2, coefficient, n) ** 2
-    return sqrt(0.5 * (K + sqrt(K**2 + 4.0 * K * cavity_field * core_radius**2)))
+    K = standoff_distance(strength, V, ndim, coefficient, n) ** ndim
+    induced = cavity_field * core_radius**ndim / (ndim - 1)
+    return (0.5 * (K + sqrt(K**2 + 4.0 * K * induced))) ** (1.0 / ndim)
 
 
 # --------------------------------------------------------------------------- perpendicular shock
@@ -263,6 +264,42 @@ class MeasuredFronts2D:
         (-18.0, 13.4), (-15.7, 16.2), (-12.9, 18.4), (-9.5, 19.4), (-6.1, 19.6), (-3.0, 20.0), (0.0, 23.3), (4.1, 26.3),
         (8.0, 28.4), (12.0, 30.1), (16.0, 31.2), (20.0, 32.2), (24.0, 32.9), (32.0, 33.4), (40.0, 33.3), (52.0, 32.0),
     )  # fmt: skip
+
+
+class PublishedFronts3D:
+    """Where Mercury's magnetopause and bow shock are, and their shapes, from other codes and from observations: surfaces
+    of revolution. Distances to the planet's centre, noses in planetary radii.
+
+    Shapes: Winslow et al. 2013, 10.1002/jgra.50237. The flaring 0.5 is quoted by the scout report S3; the three numbers of
+    the conic are recalled, NOT VERIFIED (their nose, 1.90, agrees with the 1.96 at M_A = 6.6 that S3 quotes)."""
+
+    # Four codes with northward IMF, Aizawa et al. 2021 case (a) (report S3): mean, smallest, largest
+    MAGNETOPAUSE_NOSE = (1.40, 1.30, 1.50)
+    BOW_SHOCK_NOSE = (2.12, 1.99, 2.21)
+    # Those a run of a small planet has to have room for: with 8 d_i in the radius the ions' gyroradius is not small
+    # against the sheath, 6 d_i, and may push the shock away. 2.6 is a guess
+    BOW_SHOCK_NOSES = (1.99, 2.12, 2.6)
+
+    MAGNETOPAUSE_FLARING = 0.5
+    BOW_SHOCK_ECCENTRICITY, BOW_SHOCK_FOCAL_PARAMETER, BOW_SHOCK_FOCUS = 1.04, 2.75, 0.5
+
+    @classmethod
+    def magnetopause(cls, nose):
+        """[point, (x, distance to the axis)], from the nose to 6 of its distances behind the planet or so:
+        r = nose (2 / (1 + cos angle))^flaring, x = -r cos angle."""
+        angle = np.radians(np.linspace(0.0, 162.0, 325))
+        r = nose * (2.0 / (1.0 + np.cos(angle))) ** cls.MAGNETOPAUSE_FLARING
+        return np.stack([-r * np.cos(angle), r * np.sin(angle)], axis=1)
+
+    @classmethod
+    def bow_shock(cls, nose):
+        """The conic r = p e / (1 + e cos angle) around its focus, X_0 ahead of the planet, brought to this nose."""
+        eccentricity, focus = cls.BOW_SHOCK_ECCENTRICITY, cls.BOW_SHOCK_FOCUS
+        size = cls.BOW_SHOCK_FOCAL_PARAMETER * eccentricity
+        angle = np.radians(np.linspace(0.0, 140.0, 281))
+        r = size / (1.0 + eccentricity * np.cos(angle))
+        shape = np.stack([-(focus + r * np.cos(angle)), r * np.sin(angle)], axis=1)
+        return shape * nose / (focus + size / (1.0 + eccentricity))
 
 
 # ------------------------------------------------------------------ stability of the time scheme
