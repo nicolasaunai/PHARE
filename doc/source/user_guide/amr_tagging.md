@@ -74,6 +74,16 @@ The parameters of each method, given per quantity next to its threshold:
 
 `ref_magnitude` is in the units of the quantity. An unknown parameter is an error.
 
+With every method, a quantity can also have a `region`, a box `(lower, upper)` in the coordinates of the
+domain: cells whose centre is outside it are not tagged by this quantity. This keeps the finer levels
+on the part of a structure that is studied:
+
+```python
+"quantities": {
+    "Bz": {"threshold": 0.3, "ref_magnitude": 1.0, "region": ((0.0, 20.0), (50.0, 80.0))},
+}
+```
+
 Giving `tagging` without `refinement="tagging"` is an error.
 
 ### Taggable quantities

@@ -1,7 +1,9 @@
 import math
 import numbers
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar
+
+import numpy as np
 
 _TAGGING_PATH = "simulation/AMR/refinement/tagging/"
 
@@ -43,12 +45,52 @@ _NOT_AVAILABLE = {
 
 
 @dataclass
+class Region:
+    """Where a quantity may tag: a box in physical coordinates, corners included."""
+
+    lower: tuple[float, ...]
+    upper: tuple[float, ...]
+
+    @classmethod
+    def read(cls, name, corners):
+        if not isinstance(corners, (list, tuple)) or len(corners) != 2:
+            raise TypeError(
+                f"Error: tagging quantity '{name}': region must be (lower, upper), two points,"
+                f" got {corners!r}"
+            )
+        lower, upper = (cls._coordinates(name, corner) for corner in corners)
+        lower_is_below_upper = len(lower) == len(upper) and all(
+            low < high for low, high in zip(lower, upper)
+        )
+        if not lower_is_below_upper:
+            raise ValueError(
+                f"Error: tagging quantity '{name}': the lower corner of its region must be"
+                f" below the upper one in every direction, got {lower} and {upper}"
+            )
+        return cls(lower, upper)
+
+    @staticmethod
+    def _coordinates(name, corner):
+        """In 1D a corner may be a number alone."""
+        if not isinstance(corner, (list, tuple, np.ndarray)):
+            corner = (corner,)
+        return tuple(_as_float(name, "region", coordinate) for coordinate in corner)
+
+    def populate_dict(self, dp, path):
+        for corner in ("lower", "upper"):
+            for axis, coordinate in zip("xyz", getattr(self, corner)):
+                dp.add_double(f"{path}/{corner}/{axis}", coordinate)
+
+
+@dataclass
 class Tagging:
     method = None
     quantity_parameters: ClassVar[dict[str, float | None]] = {}
 
     quantities: list[tuple[str, dict[str, float]]]
     denoise: int | None = None  # None: the model's default
+    # of the quantities that have one
+    regions: dict[str, Region] = field(default_factory=dict)
 
     @classmethod
     def check_parameters(cls, name, parameters):
@@ -63,6 +105,14 @@ class Tagging:
                 f" got {self.denoise}"
             )
 
+    def check_regions(self, ndim):
+        for name, region in self.regions.items():
+            if len(region.lower) != ndim:
+                raise ValueError(
+                    f"Error: tagging quantity '{name}': the corners of its region have"
+                    f" {len(region.lower)} coordinates in a {ndim}D simulation"
+                )
+
     def denoise_for(self, model, ndim):
         if self.denoise is not None:
             return self.denoise
@@ -74,6 +124,8 @@ class Tagging:
             dp.add_string(f"{_TAGGING_PATH}Q{i}/name", name)
             for key, value in parameters.items():
                 dp.add_double(f"{_TAGGING_PATH}Q{i}/{key}", value)
+            if name in self.regions:
+                self.regions[name].populate_dict(dp, f"{_TAGGING_PATH}Q{i}/region")
 
 
 @dataclass
@@ -143,6 +195,7 @@ def _as_float(name, key, value):
 
 
 def _quantity_parameters(cls, name, spec):
+    # 'region' is accepted too, but was taken out by _split_region: only the message names it
     allowed = {"threshold", *cls.quantity_parameters}
     if not isinstance(spec, dict):
         spec = {"threshold": spec}
@@ -150,7 +203,7 @@ def _quantity_parameters(cls, name, spec):
     if unknown:
         raise ValueError(
             f"Error: invalid keys {sorted(unknown)} for tagging quantity '{name}'"
-            f" with method '{cls.method}', expected keys among {sorted(allowed)}"
+            f" with method '{cls.method}', expected keys among {sorted(allowed | {'region'})}"
         )
     required = {"threshold"} | {
         key for key, default in cls.quantity_parameters.items() if default is None
@@ -167,6 +220,17 @@ def _quantity_parameters(cls, name, spec):
     }
     cls.check_parameters(name, parameters)
     return parameters
+
+
+def _split_region(quantity_spec):
+    """What the criterion reads, and the corners of the region (None without one): a region belongs
+    to every method, not to the parameters of one."""
+    if not isinstance(quantity_spec, dict):
+        return quantity_spec, None
+    criterion_spec = {
+        key: value for key, value in quantity_spec.items() if key != "region"
+    }
+    return criterion_spec, quantity_spec.get("region")
 
 
 def _list_entry(entry):
@@ -254,9 +318,12 @@ def resolve_tagging(**kwargs):
             f"Error: tagging 'denoise' must be an integer >= 0 (0 = off), got {denoise!r}"
         )
 
-    return cls(
-        quantities=[
-            (name, _quantity_parameters(cls, name, value)) for name, value in quantities
-        ],
-        denoise=denoise,
-    )
+    quantity_parameters, regions = [], {}
+    for name, quantity_spec in quantities:
+        criterion_spec, corners = _split_region(quantity_spec)
+        parameters = _quantity_parameters(cls, name, criterion_spec)
+        quantity_parameters.append((name, parameters))
+        if corners is not None:
+            regions[name] = Region.read(name, corners)
+
+    return cls(quantities=quantity_parameters, denoise=denoise, regions=regions)

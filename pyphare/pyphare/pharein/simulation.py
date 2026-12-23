@@ -854,6 +854,7 @@ def checker(func):
         kwargs["hyper_mode"] = hyper_mode
         boundary.warn_if_damping_layer_unstable(
             kwargs["domain_boundaries"],
+            kwargs["tagging"].check_regions(ndim)
             getattr(time_stepper, "time_step", None),
             dl,
             kwargs["resistivity"],
@@ -1102,7 +1103,7 @@ class Simulation:
             * "boxes" - refined regions are the fixed, user-given `refinement_boxes`, identical at every time step. Mostly used in tests, where fully deterministic, reproducible refined regions matter more than adapting to the physics.
 
         * **tagging_threshold** (``float``), default=0.1, used only when `refinement="tagging"`. Threshold applied to the magnetic field when `tagging` gives no quantities. See :doc:`/usage/amr_tagging`.
-        * **tagging** (``dict``), default=None, used only when `refinement="tagging"`. Tagging criterion and tagged quantities, each with its threshold and the per-quantity parameters of the criterion, as ``{"method": ..., "quantities": {name: threshold or {"threshold": ..., <parameter>: ...}, ...}}``. See :doc:`/usage/amr_tagging`. An optional ``"denoise": K`` removes isolated tags before they are clustered: a tagged cell stays tagged only if at least K cells of its 3^ndim block (itself included) are tagged. It acts on the tags only, not on the fields. Default: 2 / 4 / 7 in 1D / 2D / 3D on hybrid levels, 0 (off) on MHD levels; ``"denoise": 0`` keeps every tag.
+        * **tagging** (``dict``), default=None, used only when `refinement="tagging"`. Tagging criterion and tagged quantities, each with its threshold, the per-quantity parameters of the criterion and an optional `region` ``(lower, upper)``, a box outside which this quantity tags nothing, as ``{"method": ..., "quantities": {name: threshold or {"threshold": ..., <parameter>: ...}, ...}}``. See :doc:`/usage/amr_tagging`. An optional ``"denoise": K`` removes isolated tags before they are clustered: a tagged cell stays tagged only if at least K cells of its 3^ndim block (itself included) are tagged. It acts on the tags only, not on the fields. Default: 2 / 4 / 7 in 1D / 2D / 3D on hybrid levels, 0 (off) on MHD levels; ``"denoise": 0`` keeps every tag.
         * **max_nbr_levels** (``int``), default=1, max number of levels in the hierarchy. With `refinement="boxes"` this is derived automatically from the number of levels given in `refinement_boxes`; with `refinement="tagging"` it must be given explicitly (it otherwise silently defaults to 1, i.e. no refinement).
         * **tag_buffer** (``int``), default=1, number of cells by which each tagged cell is grown, in every direction, before clustering into boxes. E.g. with `tag_buffer=1`, a single tagged cell becomes surrounded by a 1-cell-wide layer of also-tagged cells: 3 tagged cells in 1D, 9 in 2D. The larger `tag_buffer`, the wider refined regions will be around tagged cells.
         * **regrid** (``str``), {"auto" (default), "always"}, used only when `refinement="tagging"`. SAMRAI offers each level a regrid every 2 of its own steps. "always" accepts every offer. "auto" regrids only when needed: a tag outside the finer level, a tag the finer level can't reach until its parent grows, or a finer level whose excess cells cost more time than a regrid.

@@ -763,6 +763,32 @@ class TestSimulation(unittest.TestCase):
             general.populate_amr(dp, sim)
             self.assertEqual(dp.calls["simulation/AMR/regrid"], expected)
 
+    def test_region_of_a_quantity(self):
+        region = ((0.1,), (0.3,))
+        sim = self.tagging_simulation(
+            tagging={"quantities": {"Bx": 0.1, "By": {"threshold": 0.2, "region": region}}}
+        )
+        dp = FakeDictPopulator()
+        general.populate_amr(dp, sim)
+        base = "simulation/AMR/refinement/tagging/"
+        self.assertEqual(dp.calls[base + "Q1/region/lower/x"], 0.1)
+        self.assertEqual(dp.calls[base + "Q1/region/upper/x"], 0.3)
+        self.assertFalse([path for path in dp.calls if "Q0/region" in path])
+
+    def test_wrong_region_rejected(self):
+        for region, error, message in (
+            ((0.1, 0.3, 0.5), TypeError, "two points"),
+            (0.1, TypeError, "two points"),
+            (("a", "b"), TypeError, "must be a number"),
+            ((0.3, 0.1), ValueError, "below the upper one"),
+            (((0.1, 0.1), 0.3), ValueError, "below the upper one"),
+            (((0.1, 0.1), (0.3, 0.3)), ValueError, "2 coordinates in a 1D"),
+        ):
+            global_vars.sim = None
+            quantities = {"By": {"threshold": 0.2, "region": region}}
+            with self.subTest(region), self.assertRaisesRegex(error, message):
+                self.tagging_simulation(tagging={"quantities": quantities})
+
     def test_regrid_invalid_rejected(self):
         with self.assertRaisesRegex(ValueError, "regrid must be one of"):
             self.tagging_simulation(regrid="never")
