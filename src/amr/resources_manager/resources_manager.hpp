@@ -5,6 +5,7 @@
 #include "core/def.hpp"
 #include "phare_mpi.hpp" // IWYU pragma: keep
 #include "core/models/quantities/hybrid_quantities.hpp"
+#include "core/utilities/logic.hpp"
 
 #include "amr/samrai.hpp"
 
@@ -18,8 +19,12 @@
 #include <SAMRAI/hier/VariableDatabase.h>
 #include "SAMRAI/hier/PatchDataRestartManager.h"
 
+#include <algorithm>
 #include <map>
 #include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 
 
@@ -84,15 +89,15 @@ namespace amr
      * - ParticleArray
      *
      * Several kinds of ResourcesView can register their resources to the ResourcesManager
-     * and are identified by the following type traits:
+     * and are identified by the following concepts:
      *
-     * - has_runtime_subresourceview_list <ResourcesView>
-     * - has_compiletime_subresourcesview_list <ResourcesView>
+     * - HasRunTimeSubResources<ResourcesView>
+     * - HasCompileTimeSubResources<ResourcesView>
      *
      *
      * for example:
      *
-     * - has_compiletime_subresourcesview_list<Electromag> is true because it holds 2 VecFields that
+     * - HasCompileTimeSubResources<Electromag> is true because it holds 2 VecFields that
      * hold Field objects.
      *
      * ResourcesManager is used to register ResourceUsers to the SAMRAI system, this is done
@@ -169,15 +174,15 @@ namespace amr
         template<typename ResourcesView>
         void registerResources(ResourcesView& obj)
         {
-            if constexpr (is_resource<ResourcesView>::value)
+            if constexpr (IsResource<ResourcesView>)
             {
                 registerResource_(obj);
             }
             else
             {
-                static_assert(has_sub_resources_v<ResourcesView>);
+                static_assert(HasSubResources<ResourcesView>);
 
-                if constexpr (has_runtime_subresourceview_list<ResourcesView>::value)
+                if constexpr (HasRunTimeSubResources<ResourcesView>)
                 {
                     for (auto& resourcesUser : obj.getRunTimeResourcesViewList())
                     {
@@ -185,7 +190,7 @@ namespace amr
                     }
                 }
 
-                if constexpr (has_compiletime_subresourcesview_list<ResourcesView>::value)
+                if constexpr (HasCompileTimeSubResources<ResourcesView>)
                 {
                     // unpack the tuple subResources and apply for each element registerResources()
                     // (recursively)
@@ -211,15 +216,15 @@ namespace amr
         void allocate(ResourcesView& obj, SAMRAI::hier::Patch& patch,
                       double const allocateTime) const
         {
-            if constexpr (is_resource<ResourcesView>::value)
+            if constexpr (IsResource<ResourcesView>)
             {
                 allocate_(obj, patch, allocateTime);
             }
             else
             {
-                static_assert(has_sub_resources_v<ResourcesView>);
+                static_assert(HasSubResources<ResourcesView>);
 
-                if constexpr (has_runtime_subresourceview_list<ResourcesView>::value)
+                if constexpr (HasRunTimeSubResources<ResourcesView>)
                 {
                     for (auto& resourcesUser : obj.getRunTimeResourcesViewList())
                     {
@@ -227,7 +232,7 @@ namespace amr
                     }
                 }
 
-                if constexpr (has_compiletime_subresourcesview_list<ResourcesView>::value)
+                if constexpr (HasCompileTimeSubResources<ResourcesView>)
                 {
                     // unpack the tuple subResources and apply for each element registerResources()
                     std::apply([this, &patch, allocateTime](auto&... subResource) //
@@ -355,6 +360,19 @@ namespace amr
             return ids;
         }
 
+        // name and id of every registered resource except those of `recomputed`: data a restart
+        // computes again rather than reading it back, so a restart file may lack it
+        template<typename ResourcesView>
+        NO_DISCARD auto restart_patch_data(ResourcesView const& recomputed) const
+        {
+            auto const skipped = getIDs(recomputed);
+            std::vector<std::pair<std::string, int>> resources;
+            for (auto const& [key, info] : nameToResourceInfo_)
+                if (not core::containsValue(skipped, info.id))
+                    resources.emplace_back(key, info.id);
+            return resources;
+        }
+
         auto getIDsList(auto&&... keys) const
         {
             auto const Fn = [&](auto& key) {
@@ -458,7 +476,7 @@ namespace amr
         template<typename ResourcesView>
         void getIDs_(ResourcesView& obj, std::vector<int>& IDs) const
         {
-            if constexpr (is_resource<ResourcesView>::value)
+            if constexpr (IsResource<ResourcesView>)
             {
                 auto foundIt = nameToResourceInfo_.find(obj.name());
                 if (foundIt == nameToResourceInfo_.end())
@@ -467,7 +485,7 @@ namespace amr
             }
             else
             {
-                if constexpr (has_runtime_subresourceview_list<ResourcesView>::value)
+                if constexpr (HasRunTimeSubResources<ResourcesView>)
                 {
                     for (auto& resourcesUser : obj.getRunTimeResourcesViewList())
                     {
@@ -476,7 +494,7 @@ namespace amr
                     }
                 }
 
-                if constexpr (has_compiletime_subresourcesview_list<ResourcesView>::value)
+                if constexpr (HasCompileTimeSubResources<ResourcesView>)
                 {
                     // unpack the tuple subResources and apply for each element
                     // registerResources()
@@ -525,13 +543,13 @@ namespace amr
         {
             using ResourcesView = decltype(obj);
 
-            if constexpr (has_runtime_subresourceview_list<ResourcesView>::value)
+            if constexpr (HasRunTimeSubResources<ResourcesView>)
                 for (auto& runtimeResource : obj.getRunTimeResourcesViewList())
                     fn(runtimeResource, args...);
 
             // unpack the tuple subResources and apply for each element registerResources()
             //  (recursively)
-            if constexpr (has_compiletime_subresourcesview_list<ResourcesView>::value)
+            if constexpr (HasCompileTimeSubResources<ResourcesView>)
                 std::apply([&](auto&... subResource) { (fn(subResource, args...), ...); },
                            obj.getCompileTimeResourcesViewList());
         }
@@ -540,13 +558,13 @@ namespace amr
         template<typename ResourcesView>
         void setResources_(ResourcesView& obj, SAMRAI::hier::Patch const& patch) const
         {
-            if constexpr (is_resource<ResourcesView>::value)
+            if constexpr (IsResource<ResourcesView>)
             {
                 setResourcesInternal_(obj, patch);
             }
             else
             {
-                static_assert(has_sub_resources_v<ResourcesView>);
+                static_assert(HasSubResources<ResourcesView>);
 
                 handle_sub_resources( //
                     [&](auto&&... args) { this->setResources_(args...); }, obj, patch);
@@ -556,13 +574,13 @@ namespace amr
         template<typename ResourcesView>
         void unsetResources_(ResourcesView& obj) const
         {
-            if constexpr (is_resource<ResourcesView>::value)
+            if constexpr (IsResource<ResourcesView>)
             {
                 unsetResourcesInternal_(obj);
             }
             else
             {
-                static_assert(has_sub_resources_v<ResourcesView>);
+                static_assert(HasSubResources<ResourcesView>);
                 handle_sub_resources([&](auto&&... args) { this->unsetResources_(args...); }, obj);
             }
         }

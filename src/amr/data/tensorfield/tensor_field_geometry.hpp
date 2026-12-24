@@ -7,7 +7,7 @@
 #include "amr/data/field/field_geometry.hpp"
 #include "amr/data/tensorfield/tensor_field_overlap.hpp"
 
-#include "core/utilities/types.hpp"
+#include "core/utilities/meta/for_N.hpp"
 #include "core/data/grid/gridlayout.hpp"
 #include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/data/tensorfield/tensorfield.hpp"
@@ -28,7 +28,7 @@ namespace PHARE::amr
 
 
 template<std::size_t dimension, std::size_t rank = 1>
-class TensorFieldGeometryBase : public SAMRAI::hier::BoxGeometry
+class TensorFieldGeometryBase : public FillPatternGeometry
 {
     using FieldGeometryBase_t = FieldGeometryBase<dimension>;
 
@@ -69,7 +69,7 @@ private:
 template<std::size_t rank, typename GridLayoutT, typename PhysicalQuantity>
 class TensorFieldGeometry : public TensorFieldGeometryBase<GridLayoutT::dimension, rank>
 {
-    using tensor_t = typename PhysicalQuantity::template TensorType<rank>;
+    using tensor_t = PhysicalQuantity::template TensorType<rank>;
 
     auto static make_geoms(SAMRAI::hier::Box const& box, GridLayoutT const& layout,
                            tensor_t const qty)
@@ -122,6 +122,25 @@ public:
             auto overlap = components_[i]->calculateOverlap(
                 *destinationCast[i], *sourceCast[i], sourceMask, fillBox, overwriteInterior,
                 sourceOffset, retry, destinationRestrictBoxes);
+
+            return std::dynamic_pointer_cast<FieldOverlap>(overlap);
+        });
+
+        return std::make_shared<TensorFieldOverlap<rank>>(std::move(overlaps));
+    }
+
+
+    std::shared_ptr<SAMRAI::hier::BoxOverlap>
+    calculateUnroundedOverlap(SAMRAI::hier::BoxGeometry const& sourceGeometry,
+                              SAMRAI::hier::Box const& sourceMask, SAMRAI::hier::Box const& fillBox,
+                              bool const overwriteInterior,
+                              SAMRAI::hier::Transformation const& sourceOffset) const override
+    {
+        auto& sourceCast = dynamic_cast<TensorFieldGeometry const&>(sourceGeometry);
+
+        auto overlaps = core::for_N_make_array<N>([&](auto i) {
+            auto overlap = components_[i]->calculateUnroundedOverlap(
+                *sourceCast[i], sourceMask, fillBox, overwriteInterior, sourceOffset);
 
             return std::dynamic_pointer_cast<FieldOverlap>(overlap);
         });

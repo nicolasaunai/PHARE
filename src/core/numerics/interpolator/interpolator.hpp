@@ -4,6 +4,7 @@
 
 #include "core/def.hpp"
 #include "core/logger.hpp"
+#include "core/utilities/meta/type_meta.hpp"
 #include "core/utilities/point/point.hpp"
 #include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/models/quantities/hybrid_quantities.hpp"
@@ -35,13 +36,13 @@ constexpr int nbrPointsSupport(int interpOrder)
  *  This class assumes the interpolation order is known at compile-time
  *  thus there are three specialization for orders 1, 2 and 3.
  *
- *  the class has only one method called computeWeight that takes three arguments:
+ *  the class has only one method called computeWeight that takes two arguments:
  *
- *  \param[in] normalized position is the particle position in the cell normalized by grid
- * spacing \param[in] startIndex first grid index where to interpolate the field \param[out]
- * weights contains the nbrPointsSupport weights calculated
+ *  \param[in] relativePos is the particle position relative to the first node of the stencil,
+ *  normalized by the grid spacing
+ *  \param[out] weights contains the nbrPointsSupport weights calculated
  *
- *  these three parameters are given for a specific direction (x, y or z)
+ *  these parameters are given for a specific direction (x, y or z)
  */
 template<std::size_t interpOrder>
 class Weighter
@@ -56,10 +57,10 @@ template<>
 class Weighter<1>
 {
 public:
-    PHARE_ALWAYS_INLINE void computeWeight(double normalizedPos, int startIndex,
+    PHARE_ALWAYS_INLINE void computeWeight(double const relativePos,
                                            std::array<double, nbrPointsSupport(1)>& weights)
     {
-        weights[1] = normalizedPos - static_cast<double>(startIndex);
+        weights[1] = relativePos;
         weights[0] = 1. - weights[1];
     }
 
@@ -73,11 +74,10 @@ template<>
 class Weighter<2>
 {
 public:
-    PHARE_ALWAYS_INLINE void computeWeight(double normalizedPos, int startIndex,
+    PHARE_ALWAYS_INLINE void computeWeight(double const relativePos,
                                            std::array<double, nbrPointsSupport(2)>& weights)
     {
-        auto index = startIndex + 1;
-        auto delta = static_cast<double>(index) - normalizedPos;
+        auto const delta = 1. - relativePos;
         double coef1, coef2, coef3;
         coef1 = 0.5 + delta;
         coef2 = delta;
@@ -99,17 +99,17 @@ template<>
 class Weighter<3>
 {
 public:
-    PHARE_ALWAYS_INLINE void computeWeight(double normalizedPos, int startIndex,
+    PHARE_ALWAYS_INLINE void computeWeight(double const relativePos,
                                            std::array<double, nbrPointsSupport(3)>& weights)
     {
         constexpr double _4_over_3 = 4. / 3.;
         constexpr double _2_over_3 = 2. / 3.;
 
-        auto index   = static_cast<double>(startIndex) - normalizedPos;
-        double coef1 = 1. + 0.5 * index;
-        double coef2 = index + 1;
-        double coef3 = index + 2;
-        double coef4 = 1. - 0.5 * (index + 3);
+        auto const index = -relativePos;
+        double coef1     = 1. + 0.5 * index;
+        double coef2     = index + 1;
+        double coef3     = index + 2;
+        double coef4     = 1. - 0.5 * (index + 3);
 
         double coef2_sq  = coef2 * coef2;
         double coef2_cub = coef2_sq * coef2;
@@ -201,19 +201,17 @@ public:
         auto const& [yStartIndex, yWeights]
             = start_index_and_weights_for_qty<1, GridLayout, quantity>(indexWeights);
 
-        auto const& order_size = xWeights.size();
-
         // one field index for the stencil's lower corner, the rest via the C ordered stride
         std::size_t const xStride = field.shape()[1];
         auto const* corner        = &field(xStartIndex, yStartIndex);
 
         double fieldAtParticle = 0.;
 
-        for (auto ix = 0u; ix < order_size; ++ix)
+        for (auto ix = 0u; ix < xWeights.size(); ++ix)
         {
             auto const* yLine = corner + ix * xStride;
             double Yinterp    = 0.;
-            for (auto iy = 0u; iy < order_size; ++iy)
+            for (auto iy = 0u; iy < yWeights.size(); ++iy)
             {
                 Yinterp += yLine[iy] * yWeights[iy];
             }
@@ -250,8 +248,6 @@ public:
         auto const& [zStartIndex, zWeights]
             = start_index_and_weights_for_qty<2, GridLayout, quantity>(indexWeights);
 
-        auto const& order_size = xWeights.size();
-
         // one field index for the stencil's lower corner, the rest via the C ordered strides
         auto const& shape         = field.shape();
         std::size_t const yStride = shape[2];
@@ -259,14 +255,14 @@ public:
         auto const* corner        = &field(xStartIndex, yStartIndex, zStartIndex);
 
         double fieldAtParticle = 0.;
-        for (auto ix = 0u; ix < order_size; ++ix)
+        for (auto ix = 0u; ix < xWeights.size(); ++ix)
         {
             double Yinterp = 0.;
-            for (auto iy = 0u; iy < order_size; ++iy)
+            for (auto iy = 0u; iy < yWeights.size(); ++iy)
             {
                 auto const* zLine = corner + ix * xStride + iy * yStride;
                 double Zinterp    = 0.;
-                for (auto iz = 0u; iz < order_size; ++iz)
+                for (auto iz = 0u; iz < zWeights.size(); ++iz)
                 {
                     Zinterp += zLine[iz] * zWeights[iz];
                 }
@@ -511,6 +507,28 @@ private:
 
 
 
+namespace detail
+{
+    // the position relative to the first node of the stencil, from delta alone: (iCell + delta) -
+    // startIndex would round at the magnitude of the local index, so the weights of a particle
+    // would depend on where its patch starts
+    template<auto centering>
+    NO_DISCARD auto interpolator_relative_position(double const delta, int const shift)
+    {
+        if constexpr (centering == QtyCentering::dual)
+        {
+            auto constexpr offset = .5;      // dual nodes sit half a cell right of primal ones
+            return delta + (shift - offset); // shift - offset is exact
+        }
+        else if constexpr (centering == QtyCentering::primal)
+            return delta + shift;
+        else
+            static_assert(dependent_false_v<decltype(centering)>);
+    }
+} // namespace detail
+
+
+
 /** \brief Interpolator is used to perform particle-mesh interpolations using
  * 1st, 2nd or 3rd order interpolation in 1D, 2D or 3D, on a given layout.
  */
@@ -518,37 +536,21 @@ template<std::size_t dim, std::size_t interpOrder>
 class Interpolator : private Weighter<interpOrder>
 {
 protected:
-    // this calculates the startIndex and the nbrPointsSupport() weights for
-    // dual field interpolation and puts this at the corresponding location
-    // in 'startIndex' and 'weights'. For dual fields, the normalizedPosition
-    // is offseted compared to primal ones.
-    template<typename CenteringT, CenteringT centering, typename GridLayout, typename ICell,
-             typename Delta>
-    PHARE_ALWAYS_INLINE auto indexAndWeights_(GridLayout const& layout, ICell const& iCell_,
-                                              Delta const& delta)
+    // the particle's start index and nbrPointsSupport() weights on the primal (moment) nodes,
+    // in primal_startIndex_ and primal_weights_: the deposit uses them, the gather averages them
+    template<typename GridLayout, typename ICell, typename Delta>
+    PHARE_ALWAYS_INLINE auto primalIndexAndWeights_(GridLayout const& layout, ICell const& iCell_,
+                                                    Delta const& delta)
     {
-        // dual weights require -.5 to take the correct position weight
-        auto constexpr dual_offset = .5;
-
-        auto const& [startIndex_, weights_] = [&]() {
-            if constexpr (centering == QtyCentering::dual)
-                return std::forward_as_tuple(dual_startIndex_, dual_weights_);
-            else
-                return std::forward_as_tuple(primal_startIndex_, primal_weights_);
-        }();
-
-        auto iCell = layout.AMRToLocal(Point{iCell_});
+        auto constexpr primal = QtyCentering::primal;
+        auto iCell            = layout.AMRToLocal(Point{iCell_});
         for (auto iDim = 0u; iDim < dimension; ++iDim)
         {
-            startIndex_[iDim]
-                = iCell[iDim] - computeStartLeftShift<CenteringT, centering>(delta[iDim]);
-
-            double normalizedPos = iCell[iDim] + delta[iDim];
-
-            if constexpr (centering == QtyCentering::dual)
-                normalizedPos -= dual_offset;
-
-            weightComputer_.computeWeight(normalizedPos, startIndex_[iDim], weights_[iDim]);
+            auto const shift         = computeStartLeftShift<QtyCentering, primal>(delta[iDim]);
+            primal_startIndex_[iDim] = iCell[iDim] - shift;
+            weightComputer_.computeWeight(
+                detail::interpolator_relative_position<primal>(delta[iDim], shift),
+                primal_weights_[iDim]);
         }
     }
 
@@ -571,19 +573,15 @@ public:
         using E_B_tuple = std::tuple<std::array<double, 3>, std::array<double, 3>>;
         using Scalar    = HybridQuantity::Scalar;
 
-        // for each particle, first calculate the startIndex and weights for dual and
-        // primal quantities. then, knowing the centering (primal or dual) of each
-        // electromagnetic component, we use Interpol to actually perform the
-        // interpolation. the trick here is that the StartIndex and weights have only been
-        // calculated twice, and not for each E,B component.
+        // the particle's weights are computed once, on the primal nodes and averaged to the
+        // dual ones (computeGatherWeights_); each E and B component then picks, direction by
+        // direction, the set matching its centering. E and B share them: with B gathered by
+        // its own dual weights, a cold plasma drifting at v would not see E + v x B = 0 at the
+        // particle where B curves, since Ohm's law builds E = -v x B from B averaged to the E
+        // nodes: an error of (k dx)^2/8 to (k dx)^2/4 of the magnetic force.
 
-        auto& iCell = currPart.iCell;
-        auto& delta = currPart.delta;
-        indexAndWeights_<QtyCentering, QtyCentering::dual>(layout, iCell, delta);
-        indexAndWeights_<QtyCentering, QtyCentering::primal>(layout, iCell, delta);
-
-        auto indexWeights = std::forward_as_tuple(dual_startIndex_, dual_weights_,
-                                                  primal_startIndex_, primal_weights_);
+        computeGatherWeights_(layout, currPart.iCell, currPart.delta);
+        auto const indexWeights = gatherIndexWeights_();
 
         E_B_tuple particle_EB;
         auto& [pE, pB]        = particle_EB;
@@ -628,8 +626,7 @@ public:
 
         for (auto currPart = begin; currPart != end; ++currPart)
         {
-            indexAndWeights_<QtyCentering, QtyCentering::primal>(layout, currPart->iCell,
-                                                                 currPart->delta);
+            primalIndexAndWeights_(layout, currPart->iCell, currPart->delta);
 
             particleToMesh_(particleDensity, xFlux, yFlux, zFlux, *currPart, startIndex_, weights_,
                             coef);
@@ -688,16 +685,59 @@ protected:
 
     using Starts  = std::array<std::uint32_t, dimension>;
     using Weights = std::array<std::array<double, nbrPointsSupport(interpOrder)>, dimension>;
+    // one more node than the primal stencil: its weights averaged to the dual nodes around it
+    using AveragedWeights
+        = std::array<std::array<double, nbrPointsSupport(interpOrder) + 1>, dimension>;
 
     Weighter<interpOrder> weightComputer_;
     MeshToParticle<dimension> meshToParticle_;
     ParticleToMesh<dimension> particleToMesh_;
 
-    Starts dual_startIndex_;
-    Weights dual_weights_;
-
     Starts primal_startIndex_;
     Weights primal_weights_;
+
+    Starts averagedToDual_startIndex_;
+    AveragedWeights averagedToDual_weights_;
+
+    // E and B are gathered as if first averaged to the moment (primal) nodes along their dual
+    // directions: the dual node between primal nodes j and j+1 weighs the mean of their weights.
+    // These are the transpose of averaging the moment-node flux to the E nodes, so the work of E
+    // on the particles is exactly the grid product of E and the ion current Ohm's law reads
+    // (Ions::computeChargeFluxOnENodes), and that current has the density's shape. Gathering E
+    // with the dual weights would need a current deposited with them, narrower than the density
+    // Ohm's law divides it by: the density behind a strong shock then empties (#1577).
+    template<typename GridLayout, typename ICell, typename Delta>
+    PHARE_ALWAYS_INLINE void computeGatherWeights_(GridLayout const& layout, ICell const& iCell,
+                                                   Delta const& delta)
+    {
+        primalIndexAndWeights_(layout, iCell, delta);
+        for (auto iDim = 0u; iDim < dimension; ++iDim)
+            averagePrimalWeightsToDual_(iDim);
+    }
+
+    // primal and dual have the same ghost width, so dual node j sits between primal nodes j and
+    // j+1: the averaged stencil starts one dual node left of the primal one
+    PHARE_ALWAYS_INLINE void averagePrimalWeightsToDual_(std::size_t const iDim)
+    {
+        auto const& primalWeights = primal_weights_[iDim];
+        auto& averaged            = averagedToDual_weights_[iDim];
+
+        // the averaged stencil starts one dual node left of the primal one: for a particle at the
+        // particle ghost width outside the patch, that node is the last field ghost node, at
+        // every order
+        assert(primal_startIndex_[iDim] > 0 && "the averaged stencil starts left of the field");
+        averagedToDual_startIndex_[iDim] = primal_startIndex_[iDim] - 1;
+        averaged.front()                 = .5 * primalWeights.front();
+        for (auto node = 1u; node < primalWeights.size(); ++node)
+            averaged[node] = .5 * (primalWeights[node - 1] + primalWeights[node]);
+        averaged.back() = .5 * primalWeights.back();
+    }
+
+    NO_DISCARD auto gatherIndexWeights_() const
+    {
+        return std::forward_as_tuple(averagedToDual_startIndex_, averagedToDual_weights_,
+                                     primal_startIndex_, primal_weights_);
+    }
 
 private:
     template<auto quantity, typename GridLayout>
@@ -725,8 +765,7 @@ public:
 
         for (auto currPart = begin; currPart != end; ++currPart)
         {
-            this->template indexAndWeights_<QtyCentering, QtyCentering::primal>(
-                layout, currPart->iCell, currPart->delta);
+            this->primalIndexAndWeights_(layout, currPart->iCell, currPart->delta);
 
             this->particleToMesh_(
                 xx, *currPart, [](auto const& part) { return part.v[0] * part.v[0]; }, startIndex_,

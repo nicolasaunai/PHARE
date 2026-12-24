@@ -6,7 +6,8 @@
 #include "core/def.hpp"
 #include "core/errors.hpp"
 #include "core/logger.hpp"
-#include "core/utilities/types.hpp"
+#include "core/utilities/env.hpp"
+#include "core/utilities/scratch.hpp"
 #include "mpi/mpi_utils.hpp"
 #include "core/utilities/timestamps.hpp"
 
@@ -67,6 +68,7 @@ public:
     {
         if (coutbuf != nullptr)
             std::cout.rdbuf(coutbuf);
+        core::clean_scratch<double>();
     }
 
 
@@ -74,6 +76,15 @@ public:
     NO_DISCARD double endTime() override { return finalTime_; }
     NO_DISCARD double timeStep() override { return dt_; }
     NO_DISCARD double currentTime() override { return currentTime_; }
+    // constant dt: after time_step_nbr steps, t is final_time give or take the rounding of the
+    // sum of the steps, so steps are counted rather than t compared. Adaptive dt: the last step
+    // lands on final_time exactly.
+    NO_DISCARD bool finished() override
+    {
+        if (timeStepType_ == core::TimeStepType::adaptive)
+            return !(currentTime_ < finalTime_);
+        return stepsTaken_ >= timeStepNbr_;
+    }
 
     void initialize() override;
     double advance() override;
@@ -99,6 +110,13 @@ public:
         if (rMan)
             return rMan->dump(timestamp, timestep);
         return false;
+    }
+
+    // closes diagnostic files left open by flush_every, the next dump reopens them
+    void flush_diagnostics() override
+    {
+        if (dMan)
+            dMan->flush();
     }
 
 
@@ -143,8 +161,11 @@ private:
     std::unique_ptr<std::ofstream> log_out;
     std::streambuf* coutbuf = nullptr;
     std::shared_ptr<PHARE::amr::Hierarchy> hierarchy_;
+
+protected:
     std::unique_ptr<Integrator> integrator_;
 
+private:
     std::vector<std::string> modelNames_;
     std::vector<PHARE::amr::MessengerDescriptor> descriptors_;
     MessengerFactory messengerFactory_{{}};
@@ -154,12 +175,11 @@ private:
     int maxMHDLevel_                 = 0;
     double dt_                       = 0;
     core::TimeStepType timeStepType_ = core::TimeStepType::constant;
-    double cflWave_                  = 0;
-    double cflDiffusive_             = 0;
     int timeStepNbr_                 = 0;
     double startTime_                = 0;
     double finalTime_                = 0;
     double currentTime_              = 0;
+    int stepsTaken_                  = 0; // by this job, for a constant dt
     std::size_t fineDumpLvlMax       = 0;
     bool isInitialized               = false;
 
@@ -169,7 +189,6 @@ private:
     solver::HybridSimState<opts> hyb_;
     solver::MHDSimState<opts> mhd_;
 
-    std::unique_ptr<PHARE::core::ITimeStamper> timeStamper;
     std::unique_ptr<PHARE::diagnostic::IDiagnosticsManager> dMan;
     std::unique_ptr<PHARE::restarts::IRestartsManager> rMan;
 
@@ -184,7 +203,6 @@ private:
 
 
 
-    double restart_time(initializer::PHAREDict const&);
     void diagnostics_init(initializer::PHAREDict const&, auto&);
     void hybrid_init(initializer::PHAREDict const&);
     void mhd_init(initializer::PHAREDict const&);
@@ -215,17 +233,10 @@ namespace
 //-----------------------------------------------------------------------------
 
 template<auto opts>
-double Simulator<opts>::restart_time(initializer::PHAREDict const& dict)
-{
-    return cppdict::get_value(dict, "simulation/restarts/restart_time", 0.);
-}
-
-
-
-template<auto opts>
 void Simulator<opts>::diagnostics_init(initializer::PHAREDict const& dict, auto& model)
 {
     dMan = PHARE::diagnostic::DiagnosticsManagerResolver::make_unique(*hierarchy_, model, dict);
+    dMan->requests_on_step_grid(timeStepType_ == core::TimeStepType::constant);
 
     if (dict.contains("fine_dump_lvl_max"))
     {
@@ -292,11 +303,21 @@ void Simulator<opts>::finalize_init(initializer::PHAREDict const& dict)
     auto const lbm_id = lbm_->getId(); // moved on next line
     multiphysInteg_->setLoadBalancerManager(std::move(lbm_));
 
-    startTime_ = restart_time(dict);
-    integrator_
-        = std::make_unique<Integrator>(dict, hierarchy_, multiphysInteg_, multiphysInteg_,
-                                       loadBalancer, startTime_, finalTime_, lb_info, lbm_id);
-    timeStamper = core::TimeStamperFactory::create(dict["simulation"]);
+    integrator_ = std::make_unique<Integrator>(dict, hierarchy_, multiphysInteg_, multiphysInteg_,
+                                               loadBalancer, finalTime_, lb_info, lbm_id);
+    startTime_   = integrator_->currentTime();
+    currentTime_ = startTime_;
+
+    // check SAMRAI and PHARE's time consistency after a restart
+    if (auto const phareStartTime = cppdict::get_value(dict, "simulation/start_time", startTime_);
+        phareStartTime != startTime_)
+        throw std::runtime_error(
+            "Simulator: PHARE start time " + core::to_string_exact(phareStartTime)
+            + " differs from the restored time " + core::to_string_exact(startTime_)
+            + " of restart folder "
+            + cppdict::get_value(dict, "simulation/restarts/loadPath", std::string{}));
+
+    multiphysInteg_->setRestartTime(startTime_);
 }
 
 
@@ -308,6 +329,7 @@ void Simulator<opts>::hybrid_init(initializer::PHAREDict const& dict)
 
     hyb_.model_ = std::make_shared<HybridModel>(dict["simulation"], hyb_.resman_);
     hyb_.resman_->registerResources(hyb_.model_->state); // still valid, never moved
+    hyb_.resman_->registerResources(hyb_.model_->externalFieldManager.state());
 
     // we register the hybrid model for all possible levels in the hierarchy
     // since for now it is the only model available, same for the solver
@@ -344,6 +366,7 @@ void Simulator<opts>::mhd_init(initializer::PHAREDict const& dict)
 
     mhd_.model_ = std::make_shared<MHDModel>(dict["simulation"], mhd_.resman_);
     mhd_.resman_->registerResources(mhd_.model_->state);
+    mhd_.resman_->registerResources(mhd_.model_->externalFieldManager.state());
 
     // we register the mhd model for all possible levels in the hierarchy
     // since for now it is the only model available, same for the solver
@@ -391,17 +414,10 @@ void Simulator<opts>::setup(PHARE::initializer::PHAREDict const& dict)
     dt_               = cppdict::get_value(dict, "simulation/time_step/value", 0.);
     timeStepType_
         = cppdict::get_value(dict, "simulation/time_step/mode", core::TimeStepType::constant);
-    cflWave_        = cppdict::get_value(dict, "simulation/time_step/cfl_wave", 0.);
-    cflDiffusive_   = cppdict::get_value(dict, "simulation/time_step/cfl_diffusive", 0.);
     timeStepNbr_    = cppdict::get_value(dict, "simulation/time_step_nbr", 0);
     finalTime_      = dict["simulation"]["final_time"].template to<double>();
     functors_       = functors_setup(dict);
     multiphysInteg_ = std::make_shared<MultiPhysicsIntegrator>(dict["simulation"], functors_);
-
-    currentTime_ = restart_time(dict);
-    // finalTime_ is computed in Python as start_time + time_step_nbr * time_step
-    // (start_time == restart_time), so it already accounts for the restart offset.
-
 
     // we would need a different restart manager for mhd and hybrid if both models are used
 
@@ -446,6 +462,9 @@ void Simulator<opts>::setup(PHARE::initializer::PHAREDict const& dict)
         if (find_model("MHDModel"))
             throw std::runtime_error("MHDModel requested but this build has no MHD support");
     }
+
+    if (rMan)
+        rMan->requests_on_step_grid(timeStepType_ == core::TimeStepType::constant);
 
     if (!anyModel)
     {
@@ -512,9 +531,8 @@ void Simulator<opts>::initialize()
         // First dt_ for the init dump
         if (timeStepType_ == core::TimeStepType::adaptive)
         {
-            double const dt = multiphysInteg_->computeStableDt(
-                *hierarchy_, solver::CFLNumbers{cflWave_, cflDiffusive_});
-            dt_ = std::min(dt, finalTime_ - currentTime_);
+            double const dt = multiphysInteg_->initialStableDt(*hierarchy_, currentTime_);
+            dt_ = finalTime_ > currentTime_ ? std::min(dt, finalTime_ - currentTime_) : dt;
         }
     }
     catch (core::DictionaryException const& ex)
@@ -561,15 +579,31 @@ double Simulator<opts>::advance()
         if (!integrator_)
             throw std::runtime_error("Error - no valid integrator in the simulator");
 
+        if (finished())
+            throw std::runtime_error(
+                "Simulator::advance: the simulation is already at its final time "
+                + core::to_string_exact(finalTime_));
+
+        // SAMRAI keeps the time: it adds dt each step, so the time is all a restart needs to go
+        // on exactly as the run it continues. With a constant dt every step is dt, the last one
+        // too: a run that goes further takes the very same steps. Adaptive dt: the last step is
+        // cut to the time remaining and lands on the final time exactly.
+        bool last = false;
         if (timeStepType_ == core::TimeStepType::adaptive)
         {
-            double const dt = multiphysInteg_->computeStableDt(
-                *hierarchy_, solver::CFLNumbers{cflWave_, cflDiffusive_});
-            dt_ = std::min(dt, finalTime_ - currentTime_);
+            double constexpr sliver = 1e-6;
+            double const stable     = multiphysInteg_->computeStableDt(*hierarchy_, currentTime_);
+            double const remaining  = finalTime_ - currentTime_;
+            last                    = remaining - stable <= sliver * stable;
+            dt_                     = last ? remaining : stable;
         }
 
-        integrator_->advance(dt_);
-        currentTime_ = startTime_ + ((*timeStamper) += dt_);
+        if (last)
+            integrator_->advanceTo(finalTime_);
+        else
+            integrator_->advance(dt_);
+        ++stepsTaken_;
+        currentTime_ = integrator_->currentTime();
     }
     catch (core::DictionaryException const& ex)
     {

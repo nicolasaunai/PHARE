@@ -23,12 +23,19 @@
 #include <SAMRAI/tbox/DatabaseBox.h>
 #include <SAMRAI/tbox/InputManager.h>
 #include <SAMRAI/tbox/MemoryDatabase.h>
+#include <SAMRAI/tbox/RestartManager.h>
+
+#include <limits>
+#include <stdexcept>
+#include <tuple>
 
 
 #include "initializer/data_provider.hpp"
+#include "core/utilities/timestamps.hpp"
 
 #include "amr/load_balancing/load_balancer_details.hpp"
 #include "amr/load_balancing/coarsest_rebalance_check.hpp"
+#include "amr/wrappers/regrid_cadence.hpp"
 
 
 namespace PHARE::amr
@@ -54,24 +61,41 @@ class Integrator
 public:
     static constexpr std::size_t dimension = _dimension;
 
-    double advance(double dt)
+    double currentTime() const { return timeRefIntegrator_->getIntegratorTime(); }
+
+    // one step of dt: SAMRAI adds dt to its time
+    void advance(double const dt)
     {
         bool rebalance_coarsest_now = _should_rebalance_now();
-
-        auto new_time = timeRefIntegrator_->advanceHierarchy(dt, rebalance_coarsest_now);
+        timeRefIntegrator_->advanceHierarchy(dt, rebalance_coarsest_now);
         ++time_step_idx;
-        return new_time;
+    }
+
+    // one step that ends exactly at newTime (the final time)
+    void advanceTo(double const newTime)
+    {
+        auto const t = currentTime();
+
+        // the dt such that SAMRAI's t + dt lands on newTime exactly
+        advance(core::dt_between(t, newTime));
+
+        if (!core::reaches_target(currentTime(), newTime))
+            throw std::runtime_error(
+                "Integrator::advanceTo: SAMRAI time " + core::to_string_exact(currentTime())
+                + " did not land on the new time " + core::to_string_exact(newTime)
+                + " from t = " + core::to_string_exact(t));
     }
 
     void initialize() { timeRefIntegrator_->initializeHierarchy(); }
+
+    auto griddingAlgorithm() const { return timeRefIntegrator_->getGriddingAlgorithm(); }
 
     Integrator(PHARE::initializer::PHAREDict const& dict,
                std::shared_ptr<SAMRAI::hier::PatchHierarchy> hierarchy,
                std::shared_ptr<SAMRAI::algs::TimeRefinementLevelStrategy> timeRefLevelStrategy,
                std::shared_ptr<SAMRAI::mesh::StandardTagAndInitStrategy> tagAndInitStrategy,
                std::shared_ptr<SAMRAI::mesh::CascadePartitioner> loadBalancer, //
-               double startTime, double endTime, amr::LoadBalancerDetails const& lb_info,
-               int loadBalancerPatchId);
+               double endTime, amr::LoadBalancerDetails const& lb_info, int loadBalancerPatchId);
 
 private:
     amr::LoadBalancerDetails const lb_info_;
@@ -140,8 +164,8 @@ Integrator<_dimension>::Integrator(
     std::shared_ptr<SAMRAI::hier::PatchHierarchy> hierarchy,
     std::shared_ptr<SAMRAI::algs::TimeRefinementLevelStrategy> timeRefLevelStrategy,
     std::shared_ptr<SAMRAI::mesh::StandardTagAndInitStrategy> tagAndInitStrategy,
-    std::shared_ptr<SAMRAI::mesh::CascadePartitioner> loadBalancer, double startTime,
-    double endTime, amr::LoadBalancerDetails const& lb_info, int loadBalancerPatchId)
+    std::shared_ptr<SAMRAI::mesh::CascadePartitioner> loadBalancer, double endTime,
+    amr::LoadBalancerDetails const& lb_info, int loadBalancerPatchId)
     : lb_info_{lb_info}
     , is_tagging_refinement{_is_tagging_refinement(dict)}
     , is_hybrid_coarsest{_is_hybrid_coarsest(dict)}
@@ -187,16 +211,67 @@ Integrator<_dimension>::Integrator(
         = std::make_shared<SAMRAI::tbox::MemoryDatabase>("TRIdb");
 
 
-    db->putDouble("start_time", startTime);
+    db->putDouble("start_time", 0.0);
     db->putDouble("end_time", endTime);
-    db->putInteger("max_integrator_steps", 1000000);
+
+    // PHARE never asks SAMRAI whether steps remain, so this limit must not bind. With
+    // read_on_restart, SAMRAI refuses a restart whose level-0 step count is above it.
+    db->putInteger("max_integrator_steps", std::numeric_limits<int>::max());
+
     db->putIntegerVector(
         "tag_buffer", std::vector<int>(hierarchy->getMaxNumberOfLevels(),
                                        dict["simulation"]["AMR"]["tag_buffer"].template to<int>()));
 
+    // After each substep of a refined level, SAMRAI caps the bound on the next one at grow_dt
+    // times the previous bound. SAMRAI's default is 1: the bound could then only shrink. 1e3 is
+    // large enough for the cap never to act, so that the substep follows the bound PHARE
+    // returns (MultiPhysicsIntegrator::advanceLevel) upwards as well as downwards.
+    db->putDouble("grow_dt", 1e3);
+
+    // On a restart, SAMRAI takes end_time, grow_dt, max_integrator_steps and tag_buffer from the
+    // restart file and ignores the values above, unless read_on_restart is set.
+    db->putBool("read_on_restart", true);
+
+
+    // regrid="auto": regrid only when the tags need it (regrid_cadence.hpp), otherwise at every
+    // offer of the TimeRefinementIntegrator
+    std::shared_ptr<SAMRAI::mesh::GriddingAlgorithmStrategy> griddingStrategy = gridding;
+    if (is_tagging_refinement
+        and cppdict::get_value(dict, "simulation/AMR/regrid", std::string{"always"}) == "auto")
+        griddingStrategy = std::make_shared<RegridCadenceGridding>(
+            gridding, hierarchy, tagAndInitStrategy.get(),
+            dict["simulation"]["AMR"]["tag_buffer"].template to<int>());
 
     timeRefIntegrator_ = std::make_shared<SAMRAI::algs::TimeRefinementIntegrator>(
-        "TimeRefinementIntegrator", db, hierarchy, timeRefLevelStrategy, gridding);
+        "TimeRefinementIntegrator", db, hierarchy, timeRefLevelStrategy, griddingStrategy);
+
+    if (SAMRAI::tbox::RestartManager::getManager()->isFromRestart())
+    {
+        // the step count goes on from the restored one, so that a rebalance cadence keeps the
+        // steps of the run the restart continues
+        time_step_idx = static_cast<std::size_t>(timeRefIntegrator_->getIntegratorStep());
+
+        // With refinement boxes, SAMRAI rebuilds the refined levels at a regrid only when the
+        // boxes changed, and decides so by comparing the tagging method in use with the one it
+        // used at the previous regrid. Restart files do not keep that memory: a restarted run
+        // would find the boxes new at its first regrid and rebuild levels that the run it
+        // continues kept (particles reordered, ghost fields refilled), and the two runs would
+        // part. SAMRAI compares only when the step it is given changes, and the regrids of the
+        // refined levels during the first step after the restart are given the restored step.
+        // So we ask for the boxes twice: at another step, which records the method in use (and
+        // finds it new, as the first call of any run does), then at the restored step, which
+        // finds it unchanged, as the run that did not stop would.
+        if (!is_tagging_refinement and hierarchy->getMaxNumberOfLevels() > 1)
+        {
+            auto const step = timeRefIntegrator_->getIntegratorStep();
+            auto const time = timeRefIntegrator_->getIntegratorTime();
+            for (auto const cycle : {step + 1, step})
+            {
+                SAMRAI::hier::BoxContainer boxes;
+                std::ignore = standardTag->getUserSuppliedRefineBoxes(boxes, 0, cycle, time);
+            }
+        }
+    }
 }
 
 template<std::size_t _dimension>

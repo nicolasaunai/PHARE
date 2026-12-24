@@ -21,7 +21,7 @@ namespace amr
     {
         using IonsT          = decltype(std::declval<HybridModel>().state.ions);
         using VecFieldT      = decltype(std::declval<HybridModel>().state.electromag.E);
-        using IPhysicalModel = typename HybridModel::Interface;
+        using IPhysicalModel = HybridModel::Interface;
         using amr_types      = HybridModel::amr_types;
         using patch_t        = amr_types::patch_t;
         using level_t        = amr_types::level_t;
@@ -56,6 +56,10 @@ namespace amr
 
         virtual void registerLevel(hierarchy_ptr const& hierarchy, int const levelNumber) = 0;
 
+        virtual void onHierarchyChanged(hierarchy_ptr const& hierarchy, int const levelNumber) = 0;
+
+        virtual void removeLevel(int const levelNumber) = 0;
+
         virtual void regrid(hierarchy_ptr const& hierarchy, int const levelNumber,
                             level_ptr const& oldLevel, IPhysicalModel& model,
                             double const initDataTime)
@@ -63,7 +67,8 @@ namespace amr
 
         // domain filling methods
         // used during level creation
-        virtual void initLevel(IPhysicalModel& model, level_t& level, double const initDataTime)
+        virtual void initLevel(hierarchy_ptr const& hierarchy, IPhysicalModel& model,
+                               level_t& level, double const initDataTime)
             = 0;
 
         // ghost filling
@@ -80,6 +85,8 @@ namespace amr
 
         virtual void fillIonPopMomentGhosts(IonsT& ions, level_t& level, double const afterPushTime)
             = 0;
+
+        virtual void depositLevelGhostParticlesOld(IonsT& ions, level_t& level) = 0;
 
 
         virtual std::string fineModelName() const = 0;
@@ -112,7 +119,17 @@ namespace amr
 
         virtual void fillFluxBorders(IonsT& ions, level_t& level, double const fillTime)    = 0;
         virtual void fillDensityBorders(IonsT& ions, level_t& level, double const fillTime) = 0;
-        virtual void fillIonBorders(IonsT& ions, level_t& level, double const fillTime)     = 0;
+
+        // ghost nodes of the total ion charge density and E-node charge flux, read by Ohm one
+        // node beyond the patch: same-level copies and, on level ghosts, coarse values refined in
+        // space and time (#1577)
+        virtual void fillIonMomentGhosts(IonsT& ions, level_t& level, double const fillTime) = 0;
+
+        // same, on a level being created or regridded: its inter-level schedules are built only
+        // once the hierarchy settles (onHierarchyChanged), so this one is built for the fill
+        virtual void fillIonMomentGhosts(hierarchy_ptr const& hierarchy, IonsT& ions,
+                                         level_t& level, double const fillTime)
+            = 0;
 
 
         std::string name() const { return stratname_; }

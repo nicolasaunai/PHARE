@@ -2,6 +2,7 @@
 #define PHARE_SOLVER_PPC_HPP
 
 #include "phare_mpi.hpp" // IWYU pragma: keep
+#include "core/models/quantities/hybrid_quantities.hpp"
 #include "core/numerics/ohm/ohm.hpp"
 #include "core/utilities/algorithm.hpp"
 #include "mpi/mpi_utils.hpp"
@@ -20,7 +21,9 @@
 #include <SAMRAI/hier/Patch.h>
 #include "SAMRAI/hier/PatchLevel.h"
 
+#include <cstdlib>
 #include <memory>
+#include <string>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
@@ -42,6 +45,7 @@ private:
     using ParticleArray    = Ions::particle_array_type;
     using VecFieldT        = HybridModel::vecfield_type;
     using GridLayout       = HybridModel::gridlayout_type;
+    using Scalar           = GridLayout::Scalar;
     using ResourcesManager = HybridModel::resources_manager_type;
     using IPhysicalModel_t = IPhysicalModel<AMR_Types>;
     using IMessenger       = amr::IMessenger<IPhysicalModel_t>;
@@ -55,6 +59,16 @@ private:
 
     Electromag electromagPred_{"EMPred"};
     Electromag electromagAvg_{"EMAvg"};
+
+    // The ions are pushed with E - R, R the resistive terms of Ohm's law: momentum given by the
+    // electrons through friction is not a force the ions get from E. Faraday keeps the whole E.
+    Electromag electromagIons_{"EMIons"};
+    VecFieldT resistiveE_{"PPC_resistiveE", core::HybridQuantity::Vector::E};
+    // study switch: PHARE_IONS_FEEL_RESISTIVE_E=1 gives the former behaviour
+    bool const ionsFeelResistiveE_ = [] {
+        auto const* v = std::getenv("PHARE_IONS_FEEL_RESISTIVE_E");
+        return v and std::string{v} == "1";
+    }();
 
     VecFieldT Bold_{this->name() + "_Bold", core::HybridQuantity::Vector::B};
     VecFieldT fluxSumE_{this->name() + "_fluxSumE", core::HybridQuantity::Vector::E};
@@ -149,6 +163,11 @@ private:
                   double const currentTime, double const newTime);
 
 
+    // electromagIons_ from electromagAvg_, once its ghosts are filled
+    void removeResistiveTerms_(level_t& level, HybridModel& model, Messenger& fromCoarser,
+                               double const time);
+
+
     void moveIons_(level_t& level, HybridModel& model, Messenger& fromCoarser,
                    double const currentTime, double const newTime, core::UpdaterMode mode);
 
@@ -211,6 +230,8 @@ void SolverPPC<HybridModel, AMR_Types>::registerResources(IPhysicalModel_t& mode
     auto& hmodel = dynamic_cast<HybridModel&>(model);
     hmodel.resourcesManager->registerResources(electromagPred_);
     hmodel.resourcesManager->registerResources(electromagAvg_);
+    hmodel.resourcesManager->registerResources(electromagIons_);
+    hmodel.resourcesManager->registerResources(resistiveE_);
 
     hmodel.resourcesManager->registerResources(Bold_);
     hmodel.resourcesManager->registerResources(fluxSumE_);
@@ -226,6 +247,8 @@ void SolverPPC<HybridModel, AMR_Types>::allocate(IPhysicalModel_t& model, patch_
     auto& hmodel = dynamic_cast<HybridModel&>(model);
     hmodel.resourcesManager->allocate(electromagPred_, patch, allocateTime);
     hmodel.resourcesManager->allocate(electromagAvg_, patch, allocateTime);
+    hmodel.resourcesManager->allocate(electromagIons_, patch, allocateTime);
+    hmodel.resourcesManager->allocate(resistiveE_, patch, allocateTime);
 
     hmodel.resourcesManager->allocate(Bold_, patch, allocateTime);
     hmodel.resourcesManager->allocate(fluxSumE_, patch, allocateTime);
@@ -244,6 +267,7 @@ void SolverPPC<HybridModel, AMR_Types>::fillMessengerInfo(
     auto const& Bpred = electromagPred_.B;
 
     hybridInfo.ghostElectric.emplace_back(Eavg.name());
+    hybridInfo.ghostElectricStatic.emplace_back(resistiveE_.name());
     hybridInfo.initMagnetic.emplace_back(Bpred.name());
     hybridInfo.ghostMagnetic.emplace_back(Bpred.name());
     hybridInfo.refluxElectric  = Eavg.name();
@@ -351,17 +375,16 @@ double SolverPPC<HybridModel, AMR_Types>::computeStableDt(IPhysicalModel_t& mode
             core::MeshIndex<dimension> const index{args...};
 
             auto const rho = n(index);
-            auto const bx  = GridLayout::template project<GridLayout::BxToMoments>(Bx, index);
-            auto const by  = GridLayout::template project<GridLayout::ByToMoments>(By, index);
-            auto const bz  = GridLayout::template project<GridLayout::BzToMoments>(Bz, index);
+            auto const bx  = GridLayout::template project<Scalar::Bx, Scalar::rho>(Bx, index);
+            auto const by  = GridLayout::template project<Scalar::By, Scalar::rho>(By, index);
+            auto const bz  = GridLayout::template project<Scalar::Bz, Scalar::rho>(Bz, index);
 
             auto const BdotB = bx * bx + by * by + bz * bz;
 
             double invDtWhistler = 0;
             for (std::size_t d = 0; d < dimension; ++d)
-                invDtWhistler += std::numbers::pi
-                                 * core::compute_whistler_(1.0 / meshSize[d], rho, BdotB)
-                                 / meshSize[d];
+                invDtWhistler
+                    += core::compute_whistler_(1.0 / meshSize[d], rho, BdotB) / meshSize[d];
 
             dt = std::min(dt, wave / invDtWhistler);
         });
@@ -399,6 +422,8 @@ void SolverPPC<HybridModel, AMR_Types>::advanceLevel(hierarchy_t const& hierarch
     moveIons_(level, model, fromCoarser, currentTime, newTime, core::UpdaterMode::all);
 
     corrector_(level, model, fromCoarser, currentTime, newTime);
+
+    model.updateExternalField(level, newTime);
 }
 
 
@@ -560,6 +585,39 @@ void SolverPPC<HybridModel, AMR_Types>::average_(level_t& level, HybridModel& mo
 }
 
 
+template<typename HybridModel, typename AMR_Types>
+void SolverPPC<HybridModel, AMR_Types>::removeResistiveTerms_(level_t& level, HybridModel& model,
+                                                              Messenger& fromCoarser,
+                                                              double const time)
+{
+    PHARE_LOG_SCOPE(1, "SolverPPC::removeResistiveTerms_");
+
+    auto& rm = *model.resourcesManager;
+    bool const remove
+        = !ionsFeelResistiveE_ and (ohm_info.isResistive or ohm_info.isHyperResistive);
+
+    if (remove)
+    {
+        // J is scratch here, it is computed again from B before each use
+        Ampere_t{level, model}(electromagAvg_.B, model.state.J);
+        for (auto& patch :
+             rm.enumerate(level, model.state.ions, electromagAvg_, model.state.J, resistiveE_))
+            core::Ohm<GridLayout>{ohm_info, amr::layoutFromPatch<GridLayout>(*patch)}
+                .resistiveTerms(model.state.ions.chargeDensity(), electromagAvg_.B, model.state.J,
+                                resistiveE_);
+        // level ghosts come from the R of the coarser level, at the middle of its own step
+        fromCoarser.fillElectricGhosts(resistiveE_, level, time);
+    }
+
+    for (auto& _ : rm.enumerate(level, electromagAvg_, electromagIons_, resistiveE_))
+    {
+        electromagIons_.copyData(electromagAvg_);
+        if (remove)
+            core::operate<core::PlusEqualsProduct>(electromagIons_.E, resistiveE_, -1.);
+    }
+}
+
+
 void _debug_log_move_ions(auto& level, auto& model)
 {
     auto& rm                              = *model.resourcesManager;
@@ -598,10 +656,11 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     auto& ions = model.state.ions;
     try
     {
+        removeResistiveTerms_(level, model, fromCoarser, (currentTime + newTime) / 2.);
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons");
         auto dt = newTime - currentTime;
-        for (auto& patch : rm.enumerate(level, ions, electromagAvg_))
-            ionUpdater_.updatePopulations(ions, electromagAvg_,
+        for (auto& patch : rm.enumerate(level, ions, electromagIons_))
+            ionUpdater_.updatePopulations(ions, electromagIons_,
                                           levelBoxing.at(amr::to_string(patch->getGlobalId())), dt,
                                           mode);
     }
@@ -615,6 +674,11 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     // this needs to be done before calling the messenger
     setTime(ions);
 
+    // level ghost particles are deposited by one patch each, the border sums then add them up
+    {
+        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonPopMomentGhosts");
+        fromCoarser.fillIonPopMomentGhosts(ions, level, newTime);
+    }
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillFluxBorders");
         fromCoarser.fillFluxBorders(ions, level, newTime);
@@ -622,10 +686,6 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillDensityBorders");
         fromCoarser.fillDensityBorders(ions, level, newTime);
-    }
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonPopMomentGhosts");
-        fromCoarser.fillIonPopMomentGhosts(ions, level, newTime);
     }
 
     if (mode != core::UpdaterMode::domain_only)
@@ -654,11 +714,11 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     }
 
     for (auto& patch : rm.enumerate(level, ions))
-        ionUpdater_.updateIons(ions);
+        ionUpdater_.updateIons(ions, amr::layoutFromPatch<GridLayout>(*patch));
 
     {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonBorders");
-        fromCoarser.fillIonBorders(ions, level, newTime);
+        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonMomentGhosts");
+        fromCoarser.fillIonMomentGhosts(ions, level, newTime);
     }
     // no need to update time, since it has been done before
 }

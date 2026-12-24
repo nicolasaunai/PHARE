@@ -17,6 +17,8 @@ target_include_directories(${PROJECT_NAME} PRIVATE
   ${GTEST_INCLUDE_DIRS}
   )
 
+target_compile_definitions(${PROJECT_NAME} PRIVATE PHARE_FORCE_LOG_LINE)
+
 target_link_libraries(${PROJECT_NAME} PRIVATE
   phare_amr
   phare_diagnostic
@@ -27,3 +29,17 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 add_no_mpi_phare_test(${PROJECT_NAME} ${CMAKE_CURRENT_BINARY_DIR})
 
 
+
+
+add_executable(test-tag-filter test_tag_filter.cpp)
+
+target_include_directories(test-tag-filter PRIVATE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+  ${GTEST_INCLUDE_DIRS}
+  )
+
+target_link_libraries(test-tag-filter PRIVATE
+  phare_amr
+  ${GTEST_LIBS})
+
+add_no_mpi_phare_test(test-tag-filter ${CMAKE_CURRENT_BINARY_DIR})

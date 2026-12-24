@@ -189,6 +189,23 @@ public:
         return patchDatas;
     }
 
+    auto getB0(std::string componentName)
+    {
+        std::vector<PatchData<std::vector<double>, dimension>> patchDatas;
+
+        auto& B0 = model_.externalFieldManager.state().B0();
+
+        auto visit = [&](GridLayout& grid, std::string patchID, std::size_t /*iLevel*/) {
+            auto compo = PHARE::core::Components::componentMap().at(componentName);
+            setPatchDataFromField(patchDatas.emplace_back(), B0.getComponent(compo), grid, patchID);
+        };
+
+        PHARE::amr::visitLevel<GridLayout>(*hierarchy_.getPatchLevel(lvl_),
+                                           *model_.resourcesManager, visit, B0);
+
+        return patchDatas;
+    }
+
 
 
     auto getVi(std::string componentName)
@@ -241,6 +258,11 @@ public:
     auto getBy() { return getB("y"); }
     auto getBz() { return getB("z"); }
 
+    auto getB0x() { return getB0("x"); }
+    auto getB0y() { return getB0("y"); }
+    auto getB0z() { return getB0("z"); }
+
+
     auto getVix() { return getVi("x"); }
     auto getViy() { return getVi("y"); }
     auto getViz() { return getVi("z"); }
@@ -248,6 +270,25 @@ public:
     auto getFx(std::string pop) { return getPopFluxCompo("x", pop); }
     auto getFy(std::string pop) { return getPopFluxCompo("y", pop); }
     auto getFz(std::string pop) { return getPopFluxCompo("z", pop); }
+
+    // total ion charge flux on the E nodes, the one Ohm reads (kept up to date by the time loop)
+    auto getChargeFluxE(std::string component)
+    {
+        std::vector<PatchData<std::vector<double>, dimension>> patchDatas;
+
+        auto& fluxE = model_.state.ions.chargeFluxE();
+
+        auto visit = [&](GridLayout& grid, std::string patchID, std::size_t /*iLevel*/) {
+            auto compo = PHARE::core::Components::componentMap().at(component);
+            setPatchDataFromField(patchDatas.emplace_back(), fluxE.getComponent(compo), grid,
+                                  patchID);
+        };
+
+        PHARE::amr::visitLevel<GridLayout>(*hierarchy_.getPatchLevel(lvl_),
+                                           *model_.resourcesManager, visit, fluxE);
+
+        return patchDatas;
+    }
 
 
 

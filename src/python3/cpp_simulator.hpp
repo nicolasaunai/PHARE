@@ -46,13 +46,15 @@ void declareSimulator(PyClass&& sim)
         .def("startTime", &Simulator::startTime)
         .def("currentTime", &Simulator::currentTime)
         .def("endTime", &Simulator::endTime)
+        .def("finished", &Simulator::finished)
         .def("timeStep", &Simulator::timeStep)
         .def("to_str", &Simulator::to_str)
         .def("domain_box", &Simulator::domainBox)
         .def("cell_width", &Simulator::cellWidth)
         .def("dump_diagnostics", &Simulator::dump_diagnostics, py::arg("timestamp"),
              py::arg("timestep"))
-        .def("dump_restarts", &Simulator::dump_restarts, py::arg("timestamp"), py::arg("timestep"));
+        .def("dump_restarts", &Simulator::dump_restarts, py::arg("timestamp"), py::arg("timestep"))
+        .def("flush_diagnostics", &Simulator::flush_diagnostics);
 }
 
 template<auto opts>
@@ -81,6 +83,9 @@ void inline declare_etc_hybrid(py::module& m)
         .def("getEx", &PL::getEx)
         .def("getEy", &PL::getEy)
         .def("getEz", &PL::getEz)
+        .def("getB0x", &PL::getB0x)
+        .def("getB0y", &PL::getB0y)
+        .def("getB0z", &PL::getB0z)
         .def("getVix", &PL::getVix)
         .def("getViy", &PL::getViy)
         .def("getViz", &PL::getViz)
@@ -91,6 +96,7 @@ void inline declare_etc_hybrid(py::module& m)
         .def("getFx", &PL::getFx)
         .def("getFy", &PL::getFy)
         .def("getFz", &PL::getFz)
+        .def("getChargeFluxE", &PL::getChargeFluxE)
         .def("getParticles", &PL::getParticles, py::arg("userPopName") = "all");
 
     using _Splitter

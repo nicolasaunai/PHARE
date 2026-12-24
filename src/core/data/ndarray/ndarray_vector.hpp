@@ -2,7 +2,9 @@
 #define PHARE_CORE_DATA_NDARRAY_NDARRAY_VECTOR_HPP
 
 #include "core/def.hpp"
-#include "core/utilities/types.hpp"
+#include "core/utilities/meta/for_N.hpp"
+#include "core/utilities/array.hpp"
+#include "core/utilities/numeric.hpp"
 
 #include <array>
 #include <vector>
@@ -67,8 +69,8 @@ class MaskedView
 {
 public:
     static auto constexpr dimension = Array::dimension;
-    using DataType                  = typename Array::type;
-    using data_type                 = typename Array::type;
+    using DataType                  = Array::type;
+    using data_type                 = Array::type;
 
     MaskedView(Array& array, Mask const& mask)
         : array_{array}
@@ -121,6 +123,7 @@ class NdArrayView
 {
 public:
     static constexpr bool is_contiguous = 1;
+    static constexpr bool is_c_ordered  = c_ordering;
     static std::size_t const dimension  = dim;
     using type                          = DataType;
     using pointer_type                  = DataType*;
@@ -231,6 +234,7 @@ class NdArrayVector
 
 public:
     static constexpr bool is_contiguous = 1;
+    static constexpr bool is_c_ordered  = c_ordering;
     static std::size_t const dimension  = dim;
     using type                          = DataType;
     using value_type                    = DataType;
@@ -330,7 +334,7 @@ public:
     }
 
     template<typename Array>
-    void fill(Array& array, typename Array::type val) const
+    void fill(Array& array, Array::type val) const
     {
         if constexpr (Array::dimension == 1)
             fill1D(array, val);
@@ -343,7 +347,7 @@ public:
     }
 
     template<typename Array>
-    void fill1D(Array& array, typename Array::type val) const
+    void fill1D(Array& array, Array::type val) const
     {
         auto shape = array.shape();
 
@@ -355,7 +359,7 @@ public:
     }
 
     template<typename Array>
-    void fill2D(Array& array, typename Array::type val) const
+    void fill2D(Array& array, Array::type val) const
     {
         auto shape = array.shape();
 
@@ -383,7 +387,7 @@ public:
     }
 
     template<typename Array>
-    void fill3D(Array& array, typename Array::type val) const
+    void fill3D(Array& array, Array::type val) const
     {
         auto shape = array.shape();
 

@@ -7,6 +7,7 @@ from ..core import box as boxm
 from ..core import phare_utilities
 from ..core.box import Box
 from . import boundary, global_vars, timestepper
+from .tagging import resolve_tagging
 
 # ------------------------------------------------------------------------------
 
@@ -40,11 +41,21 @@ def de_numpify_simulation(sim):
     return sim
 
 
+def _is_purely_numeric(obj):
+    if isinstance(obj, bool):
+        return False
+    if isinstance(obj, (int, float)):
+        return True
+    if isinstance(obj, (list, tuple)):
+        return len(obj) > 0 and all(_is_purely_numeric(item) for item in obj)
+    return False
+
+
 def re_numpify_recursive(owner, key):
     obj = getattr(owner, key)
     if obj is None:
         return
-    if isinstance(obj, list) and len(obj) and not isinstance(obj[0], str):
+    if isinstance(obj, list) and len(obj) and _is_purely_numeric(obj):
         object.__setattr__(owner, key, np.array(obj))
     elif hasattr(obj, "__dict__"):
         for k in obj.__dict__:
@@ -202,7 +213,7 @@ def check_path(**kwargs):
 
 
 # See: https://github.com/PHAREHUB/PHARE/wiki/exactSplitting
-# This should match possibleSimulators() in meta_utilities.h
+# This should match possibleSimulators() in src/simulator/simulator_def.hpp
 valid_refined_particle_nbr = {
     # dim : {interp : [valid list refined_particle_nbr]}
     1: {1: [2, 3], 2: [2, 3, 4], 3: [2, 3, 4, 5]},
@@ -214,9 +225,7 @@ valid_refined_particle_nbr = {
     },
 }  # Default refined_particle_nbr per dim/interp is considered index 0 of list
 
-no_refined_particle_nbr = (
-    0  # internal, C++-facing counterpart of no_hybrid_interp_order
-)
+no_refined_particle_nbr = 0  # internal, C++-facing counterpart of no_hybrid_interp_order
 
 
 def check_refined_particle_nbr(ndim, **kwargs):
@@ -592,6 +601,14 @@ def check_hyper_resistivity(**kwargs):
     return hyper_resistivity, hyper_mode
 
 
+def check_regrid(**kwargs):
+    valid_keys = ["auto", "always"]
+    regrid = kwargs.get("regrid", "auto")
+    if regrid not in valid_keys:
+        raise ValueError(f"Error: regrid must be one of {valid_keys}, got {regrid!r}")
+    return regrid
+
+
 def check_clustering(**kwargs):
     valid_keys = ["berger", "tile"]
     clustering = kwargs.get("clustering", "tile")
@@ -694,6 +711,7 @@ def checker(func):
             "nesting_buffer",
             "refinement_boxes",
             "refinement",
+            "tagging",
             "tagging_threshold",
             "clustering",
             "smallest_patch_size",
@@ -705,6 +723,7 @@ def checker(func):
             "strict",
             "restart_options",
             "tag_buffer",
+            "regrid",
             "description",
             "dry_run",
             "write_reports",
@@ -771,7 +790,11 @@ def checker(func):
         kwargs["nesting_buffer"] = check_nesting_buffer(ndim, **kwargs)
 
         kwargs["tag_buffer"] = kwargs.get("tag_buffer", 1)
+        kwargs["regrid"] = check_regrid(**kwargs)
 
+        kwargs["tagging"] = resolve_tagging(**kwargs)
+        if kwargs["tagging"] is not None:
+            kwargs["tagging"].check_denoise(ndim)
         kwargs["refinement"] = check_refinement(**kwargs)
         if kwargs["refinement"] == "boxes":
             (
@@ -888,14 +911,22 @@ class Simulation:
           (``"value"`` is optional and may be replaced by ``final_time``/``time_step_nbr``).
         * ``{"mode": "adaptive", "cfl_wave": <w>, "cfl_diffusive": <d>}`` - the time step is
           recomputed each step from a CFL constraint. Requires ``final_time`` and
-          is incompatible with ``time_step_nbr``.
+          is incompatible with ``time_step_nbr``. MHD only: a hybrid run stops at start-up.
 
           * **cfl_wave** (``float``), hyperbolic/wave CFL coefficient. Normalized so 1 is
-            the stability limit; choose in (0, 1]. In hall mhd and hybrid,
-            whistler wave speed limits is used.
+            the stability limit; choose in (0, 1]. In Hall MHD, the wave speed includes the
+            whistler speed at the grid scale. With mesh refinement, each level advances at
+            its own stable time step.
           * **cfl_diffusive** (``float``), diffusive CFL coefficient. Normalized so 1 is
             the diffusion stability limit; choose in (0, 1]. Defaults to ``cfl_wave``. Only
             relevant when resistivity is non-zero.
+          * **fine_level_substeps_max** (``int``), default 1000. The run stops when the stable
+            time step of a refined level is more than this many times smaller than the one of
+            the next coarser level, i.e. when a fine level would need more substeps than this
+            per coarser step.
+          * **level0_dt_shrink_max** (``int``), default 1000. The run stops when the stable
+            time step of level 0 is more than this many times smaller than the first one of the
+            run (at the start time, or at the restart time on a restart).
 
           With adaptive stepping there is no fixed dump grid, so diagnostics require explicit
           ``write_timestamps``.
@@ -1022,12 +1053,14 @@ class Simulation:
 
         * **refinement** (``str``), {"boxes" (default), "tagging"}, how refined regions are chosen.
 
-            * "tagging" - refined regions are recomputed at run time from the solution itself: cells where a gradient-based criterion exceeds `tagging_threshold` are tagged, then clustered into patches (buffered by `tag_buffer`). Refined regions therefore move and grow/shrink as the physics evolves. This is the mode used for actual science production runs.
+            * "tagging" - refined regions are recomputed at run time from the solution itself: cells where a criterion is met are tagged, then clustered into patches (buffered by `tag_buffer`). Refined regions therefore move and grow/shrink as the physics evolves. This is the mode used for actual science production runs. See :doc:`/usage/amr_tagging`.
             * "boxes" - refined regions are the fixed, user-given `refinement_boxes`, identical at every time step. Mostly used in tests, where fully deterministic, reproducible refined regions matter more than adapting to the physics.
 
-        * **tagging_threshold** (``float``), default=0.1, used only when `refinement="tagging"`. Threshold of the tagging criterion above which a cell is flagged for refinement. Lower values tag more cells and produce more/larger refined regions. See :ref:`tagging-for-refinement` for the underlying theory.
+        * **tagging_threshold** (``float``), default=0.1, used only when `refinement="tagging"`. Threshold applied to the magnetic field when `tagging` gives no quantities. See :doc:`/usage/amr_tagging`.
+        * **tagging** (``dict``), default=None, used only when `refinement="tagging"`. Tagging criterion and tagged quantities, each with its threshold and the per-quantity parameters of the criterion, as ``{"method": ..., "quantities": {name: threshold or {"threshold": ..., <parameter>: ...}, ...}}``. See :doc:`/usage/amr_tagging`. An optional ``"denoise": K`` removes isolated tags before they are clustered: a tagged cell stays tagged only if at least K cells of its 3^ndim block (itself included) are tagged. It acts on the tags only, not on the fields. Default: 2 / 4 / 7 in 1D / 2D / 3D on hybrid levels, 0 (off) on MHD levels; ``"denoise": 0`` keeps every tag.
         * **max_nbr_levels** (``int``), default=1, max number of levels in the hierarchy. With `refinement="boxes"` this is derived automatically from the number of levels given in `refinement_boxes`; with `refinement="tagging"` it must be given explicitly (it otherwise silently defaults to 1, i.e. no refinement).
         * **tag_buffer** (``int``), default=1, number of cells by which each tagged cell is grown, in every direction, before clustering into boxes. E.g. with `tag_buffer=1`, a single tagged cell becomes surrounded by a 1-cell-wide layer of also-tagged cells: 3 tagged cells in 1D, 9 in 2D. The larger `tag_buffer`, the wider refined regions will be around tagged cells.
+        * **regrid** (``str``), {"auto" (default), "always"}, used only when `refinement="tagging"`. SAMRAI offers each level a regrid every 2 of its own steps. "always" accepts every offer. "auto" regrids only when needed: a tag outside the finer level, a tag the finer level can't reach until its parent grows, or a finer level whose excess cells cost more time than a regrid.
         * **clustering** (``str``), {"berger", "tile" (default)}, type of :ref:`clustering` to use for AMR. :ref:`tile <tiling>` results in wider patches, less artifacts and better scalability than :ref:`berger <berger-rigoutsos>`.
 
         **Expert parameters:**
@@ -1077,12 +1110,12 @@ class Simulation:
     restarts from a previous checkpoint.
 
         * **restart_options** (``dict``), default=None (no restart files are read or written at all)
-            * **dir** (``str``), default="./", path for restart files
+            * **dir** (``str``), default="phare_outputs", path for restart files
             * **mode** (``str``), default="conserve", mode of the restart files
                 * "conserve"  - (default), will conserve existing files
                 * "overwrite" - will overwrite existing files
 
-            * **restart_time** (``float`` or ``"auto"``), default=None (fresh start, not a restart), time at which to restart the simulation. If "auto", the latest available restart file in `dir` is used.
+            * **restart_time** (``float`` or ``"auto"``), default=None (fresh start, not a restart), time of the restart directory to load, whose name holds the time to 5 decimals. If "auto", the latest available restart file in `dir` is used.
             * **timestamps** (``list``), default=None, list of simulation times at which to dump a restart file. Must be in ascending order and consistent with `time_step`. If neither this nor `elapsed_timestamps` is set, no restart file is ever dumped.
             * **elapsed_timestamps** (``list`` of ``float`` seconds or ``datetime.timedelta``), default=None, dump a restart file every time this much wall-clock time has elapsed since the simulation started, instead of at fixed simulation times. Can be combined with `timestamps`.
             * **keep_last** (``int``), default=None (keep every restart directory ever written, nothing is deleted). If set, only the `keep_last` most recent restart directories are kept - older ones are deleted automatically as new ones are written. It is a count rather than a bool because it expresses *how many* to retain, not just whether to prune at all.
@@ -1110,7 +1143,7 @@ class Simulation:
         * **refined_particle_nbr** (``ìnt``), number of refined particles per coarse particle. This is not a
           free parameter: only a handful of values are valid, and which ones depends on `ndim` and
           `interp_order`. The authoritative list of valid combinations is `possibleSimulators()` in
-          `src/core/utilities/meta/meta_utilities.hpp`, since each combination corresponds to a distinct
+          `src/simulator/simulator_def.hpp`, since each combination corresponds to a distinct
           pre-compiled instantiation of the code - passing a value outside that list raises an error at
           `Simulation` construction time (mirrored on the Python side in `valid_refined_particle_nbr`,
           `pyphare/pharein/simulation.py`). If omitted, the first valid value for the given
@@ -1135,8 +1168,9 @@ class Simulation:
         * **riemann** (``str``), Riemann solver used at cell interfaces (e.g. "Rusanov").
         * **mhd_timestepper** (``str``), mandatory for an MHD simulation, time integration scheme for the MHD solver (e.g. "TVDRK3").
 
-        `reconstruction`, `limiter`, `riemann` and `hall` select which pre-compiled MHD module is
+        `reconstruction`, `limiter` and `riemann` select which pre-compiled MHD module is
         loaded, so their combination must be one that was built (see ``res/sim/all.txt``).
+        `hall` is a runtime option: any MHD module runs with or without the Hall term.
 
     Misc:
 
@@ -1161,6 +1195,7 @@ class Simulation:
         self.diagnostics = {}
         self.model = None
         self.electrons = None
+        self.external_field = None
         self.load_balancer = None
 
         validate_restart_options(self)
@@ -1179,8 +1214,10 @@ class Simulation:
         raise NotImplementedError("Error: 2D and 3D not implemented yet")
 
     def restart_file_path(self):
+        from pyphare.pharein import restarts
+
         assert self.restart_options is not None
-        return self.restart_options.get("dir", "phare_outputs")
+        return restarts.restart_dir(self.restart_options)
 
     def start_time(self):
         return self.time_stepper.start_time
@@ -1265,6 +1302,13 @@ class Simulation:
         :meta private:
         """
         self.electrons = electrons
+
+    def set_external_field(self, external_field):
+        """
+
+        :meta private:
+        """
+        self.external_field = external_field
 
 
 # ------------------------------------------------------------------------------

@@ -24,6 +24,10 @@ def none_iterable(*args):
     return all(not isinstance(arg, list) and not isinstance(arg, tuple) for arg in args)
 
 
+def all_none(*args):
+    return all(arg is None for arg in args)
+
+
 def equal_size(*args):
     """
     return true if all arguments are of equal length
@@ -92,6 +96,27 @@ def check_mandatory_keywords(mandatory_kwd_list, **kwargs):
 
 def fp_equal(a, b, atol=1e-6):
     return math.isclose(a, b, abs_tol=atol)
+
+
+def snap_to(times, *instants, rel_tol=1e-12):
+    times = np.asarray(times, dtype=float)
+    for instant in instants:
+        times = np.where(
+            np.isclose(times, instant, rtol=rel_tol, atol=0), instant, times
+        )
+    return times
+
+
+def on_step_grid(times, start, step, steps_tol=1e-6):
+    times = np.asarray(times, dtype=float)
+    steps = (times - start) / step
+    rounding = 2 * np.spacing(np.maximum(np.abs(times), abs(start))) / step
+    # The time of a run is the sum of its steps (SAMRAI adds dt each step), so a restarted
+    # run starts from a sum of start / step steps, each rounded by up to half an ulp: it may
+    # be off the grid of the run it continues, which the times asked for are on, by that much.
+    # Capped at a quarter step, so that a time half a step off is always refused.
+    drift = min(abs(start) / step * np.spacing(abs(start)) / step, 0.25)
+    return bool(np.all(np.abs(steps - np.rint(steps)) < steps_tol + rounding + drift))
 
 
 def fp_less_equal(a, b, atol=1e-6):

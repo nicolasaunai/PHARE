@@ -2,17 +2,18 @@
 #define PHARE_HYBRID_MODEL_HPP
 
 
-#include "core/def.hpp"
-#include "core/models/hybrid_state.hpp"
+#include "amr/messengers/hybrid_messenger_info.hpp"
+#include "amr/physical_models/external_field_manager.hpp"
+#include "amr/physical_models/physical_model.hpp"
+#include "amr/resources_manager/resources_manager.hpp"
+#include "amr/physical_models/hybrid_lazy_moments.hpp"
+
 #include "core/boundary/boundary_manager.hpp"
 #include "core/data/ions/particle_initializers/particle_initializer_factory.hpp"
+#include "core/def.hpp"
+#include "core/models/hybrid_state.hpp"
 
 #include "initializer/data_provider.hpp"
-
-#include "amr/physical_models/physical_model.hpp"
-#include "amr/messengers/hybrid_messenger_info.hpp"
-#include "amr/resources_manager/resources_manager.hpp"
-
 
 #include <string>
 
@@ -47,14 +48,19 @@ public:
     using boundary_manager_type  = core::BoundaryManager<gridlayout_type, field_type>;
     using ParticleInitializerFactory
         = core::ParticleInitializerFactory<particle_array_type, gridlayout_type>;
+    using external_field_manager_type = ExternalFieldManager<vecfield_type, gridlayout_type>;
 
     static constexpr std::string_view model_type_name = "HybridModel";
     static inline std::string const model_name{model_type_name};
 
 
     core::HybridState<Electromag, Ions, Electrons> state;
+    external_field_manager_type externalFieldManager;
     std::shared_ptr<resources_manager_type> resourcesManager;
     std::shared_ptr<boundary_manager_type> boundaryManager;
+
+    // the ion momentum tensors, which only outputs need, computed when a diagnostic asks for them
+    amr::HybridLazyMoments<resources_manager_type, Ions, GridLayoutT> lazyMoments;
 
 
     void initialize(level_t& level) override;
@@ -67,6 +73,13 @@ public:
     virtual void allocate(patch_t& patch, double const allocateTime) override
     {
         resourcesManager->allocate(state, patch, allocateTime);
+        resourcesManager->allocate(externalFieldManager.state(), patch, allocateTime);
+    }
+
+
+    std::vector<std::pair<std::string, int>> restartPatchData() const override
+    {
+        return resourcesManager->restart_patch_data(externalFieldManager.state());
     }
 
 
@@ -89,6 +102,7 @@ public:
                 std::shared_ptr<resources_manager_type> const& _resourcesManager)
         : IPhysicalModel<AMR_Types>{model_name}
         , state{dict}
+        , externalFieldManager{model_name, dict}
         , resourcesManager{_resourcesManager}
     {
         // no boundary conditions in hybrid for now, but boundaryManager needed by the messenger, so
@@ -102,6 +116,15 @@ public:
             std::vector<core::HybridQuantity::Vector>{});
     }
 
+    void initializeExternalField(level_t& level, double time) override
+    {
+        externalFieldManager.initialize(*resourcesManager, level, time);
+    }
+
+    void updateExternalField(level_t& level, double time) override
+    {
+        externalFieldManager.update(*resourcesManager, level, time);
+    }
 
     virtual ~HybridModel() override {}
 
@@ -109,13 +132,21 @@ public:
     //                  start the ResourcesUser interface
     //-------------------------------------------------------------------------
 
-    NO_DISCARD bool isUsable() const { return state.isUsable(); }
+    NO_DISCARD bool isUsable() const { return core::isUsable(state, externalFieldManager.state()); }
+    NO_DISCARD bool isSettable() const
+    {
+        return core::isSettable(state, externalFieldManager.state());
+    }
 
-    NO_DISCARD bool isSettable() const { return state.isSettable(); }
+    NO_DISCARD auto getCompileTimeResourcesViewList() const
+    {
+        return std::forward_as_tuple(state, externalFieldManager.state());
+    }
 
-    NO_DISCARD auto getCompileTimeResourcesViewList() const { return std::forward_as_tuple(state); }
-
-    NO_DISCARD auto getCompileTimeResourcesViewList() { return std::forward_as_tuple(state); }
+    NO_DISCARD auto getCompileTimeResourcesViewList()
+    {
+        return std::forward_as_tuple(state, externalFieldManager.state());
+    }
 
     //-------------------------------------------------------------------------
     //                  ends the ResourcesUser interface
@@ -137,17 +168,17 @@ template<typename GridLayoutT, typename Electromag, typename Ions, typename Elec
 void HybridModel<GridLayoutT, Electromag, Ions, Electrons, AMR_Types, Grid_t>::initialize(
     level_t& level)
 {
-    for (auto& patch : level)
+    auto& rm = *(this->resourcesManager);
+    for (auto& patch : rm.enumerate(level, *this))
     {
         // first initialize the ions
         auto layout = amr::layoutFromPatch<gridlayout_type>(*patch);
         auto& ions  = state.ions;
-        auto _ = this->resourcesManager->setOnPatch(*patch, state.electromag, state.ions, state.J);
 
         for (auto& pop : ions)
         {
             auto const& info         = pop.particleInitializerInfo();
-            auto particleInitializer = ParticleInitializerFactory::create(info);
+            auto particleInitializer = ParticleInitializerFactory::create(info, pop.name());
             particleInitializer->loadParticles(pop.domainParticles(), layout);
         }
 
@@ -164,12 +195,14 @@ void HybridModel<GridLayoutT, Electromag, Ions, Electrons, AMR_Types, Grid_t>::f
 {
     auto& hybridInfo = dynamic_cast<amr::HybridMessengerInfo&>(*info);
 
-    // only the charge density and the charge flux, which give the electron velocity,
-    // are communicated. The mass density and the bulk velocity are diagnostics only
-    hybridInfo.modelMagnetic      = state.electromag.B.name();
-    hybridInfo.modelElectric      = state.electromag.E.name();
-    hybridInfo.modelIonDensity    = state.ions.chargeDensityName();
-    hybridInfo.modelIonChargeFlux = state.ions.chargeFlux().name();
+    // only the charge density and the charge flux are communicated: Ohm reads the density and
+    // the charge flux averaged to the E nodes. The mass density and the bulk velocity are
+    // diagnostics only
+    hybridInfo.modelMagnetic       = state.electromag.B.name();
+    hybridInfo.modelElectric       = state.electromag.E.name();
+    hybridInfo.modelIonDensity     = state.ions.chargeDensityName();
+    hybridInfo.modelIonChargeFlux  = state.ions.chargeFlux().name();
+    hybridInfo.modelIonChargeFluxE = state.ions.chargeFluxE().name();
 
     hybridInfo.initElectric.emplace_back(state.electromag.E.name());
     hybridInfo.initMagnetic.emplace_back(state.electromag.B.name());
@@ -192,8 +225,18 @@ void HybridModel<GridLayoutT, Electromag, Ions, Electrons, AMR_Types, Grid_t>::f
         hybridInfo.sumBorderFields.emplace_back(pop.particleDensity().name());
     }
 
-    hybridInfo.maxBorderFields.emplace_back(state.ions.chargeDensity().name());
-    hybridInfo.maxBorderVecFields.emplace_back(state.ions.chargeFlux().name());
+    hybridInfo.rebalancedMomentFields
+        = {state.ions.chargeDensityName(), state.ions.massDensityName()};
+    // the E-node charge flux too: Ohm reads it
+    hybridInfo.rebalancedMomentVecFields
+        = {state.ions.chargeFlux().name(), state.ions.chargeFluxE().name(),
+           state.ions.velocity().name()};
+    for (auto const& pop : state.ions)
+    {
+        hybridInfo.rebalancedMomentFields.emplace_back(pop.particleDensity().name());
+        hybridInfo.rebalancedMomentFields.emplace_back(pop.chargeDensity().name());
+        hybridInfo.rebalancedMomentVecFields.emplace_back(pop.flux().name());
+    }
 }
 
 

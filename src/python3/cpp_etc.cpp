@@ -8,6 +8,7 @@
 #include "core/boundary/boundary_defs.hpp"
 
 #include "core/models/options/mhd_options_def.hpp"
+#include "core/models/external_field_updater_defs.hpp"
 
 #include "amr/samrai.hpp"             // SamraiLifeCycle without simulators
 #include "amr/wrappers/hierarchy.hpp" // for HierarchyRestarter::getRestartFileFullPath
@@ -22,7 +23,12 @@
 
 #if PHARE_HAS_HIGHFIVE
 #include "hdf5/detail/h5/h5_file.hpp"
+
+#include "SAMRAI/tbox/HDFDatabase.h"
 #endif
+
+#include <algorithm>
+#include <filesystem>
 
 namespace py = pybind11;
 
@@ -68,6 +74,63 @@ auto pybind_version()
     return ss.str();
 }
 
+namespace
+{
+    std::string first_restart_file(std::string const& folder)
+    {
+        namespace fs = std::filesystem;
+        std::vector<fs::path> files;
+        if (fs::is_directory(folder))
+            for (auto const& entry : fs::recursive_directory_iterator(folder))
+                if (entry.is_regular_file()
+                    and entry.path().filename().string().starts_with("proc."))
+                    files.push_back(entry.path());
+        if (files.empty())
+            throw std::runtime_error("no restart file under " + folder);
+        return std::ranges::min(files).string();
+    }
+
+    double restored_time(std::string const& folder)
+    {
+        _PHARE_WITH_HIGHFIVE({
+            auto const file = mpi::is_init()
+                                  ? PHARE::amr::HierarchyRestarter::getRestartFileFullPath(folder)
+                                  : first_restart_file(folder);
+            if (!std::filesystem::exists(file))
+                throw std::runtime_error("no restart file " + file + " under " + folder);
+
+            {
+                PHARE::hdf5::h5::HighFiveFile h5File{file, HighFive::File::ReadOnly,
+                                                     /*para=*/false};
+                auto const phare = h5File.file().getGroup("/phare");
+                if (phare.hasAttribute("time"))
+                {
+                    double time = 0;
+                    phare.getAttribute("time").read(time);
+                    return time;
+                }
+            }
+
+            SAMRAI::tbox::HDFDatabase db{"restored_time"};
+            db.open(file);
+            if (db.keyExists("TimeRefinementIntegrator"))
+            {
+                auto const integrator = db.getDatabase("TimeRefinementIntegrator");
+                if (integrator->keyExists("d_integrator_time"))
+                {
+                    auto const time = integrator->getDouble("d_integrator_time");
+                    db.close();
+                    return time;
+                }
+            }
+            db.close();
+            throw std::runtime_error("restart file " + file + " holds no restart time");
+        });
+
+        throw std::runtime_error("PHARE not built with highfive support");
+    }
+} // namespace
+
 auto samrai_version()
 {
     std::stringstream ss;
@@ -98,6 +161,7 @@ PYBIND11_MODULE(cpp_etc, m)
     m.def("mpi_size", []() { return mpi::size(); });
     m.def("mpi_rank", []() { return mpi::rank(); });
     m.def("mpi_barrier", []() { mpi::barrier(); });
+    m.def("mpi_abort", [](int const code) { mpi::abort(code); });
     m.def("mpi_initialized", []() { return mpi::is_init(); });
     m.def("mpi_hostname", []() { return mpi::hostname(); });
     m.def("mpi_is_root_rank_for_host", []() { return mpi::is_root_rank_for_host(); });
@@ -140,6 +204,7 @@ PYBIND11_MODULE(cpp_etc, m)
 
         throw std::runtime_error("PHARE not built with highfive support");
     });
+    m.def("restored_time", restored_time);
     m.def("serialized_simulation_string", [&](std::string const& path) -> std::string {
         _PHARE_WITH_HIGHFIVE({
             auto const& restart_file = samrai_restart_file(path);
@@ -150,6 +215,10 @@ PYBIND11_MODULE(cpp_etc, m)
 
         throw std::runtime_error("PHARE not built with highfive support");
     });
+
+    py::enum_<core::ExternalFieldUpdaterType>(m, "ExternalFieldUpdaterType")
+        .value("user-defined", core::ExternalFieldUpdaterType::UserDefined)
+        .value("dipole", core::ExternalFieldUpdaterType::Dipole);
 
 
     py::enum_<MHDOpts::TimeIntegratorType>(m, "TimeIntegratorType")

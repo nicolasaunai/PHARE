@@ -3,19 +3,24 @@
 
 
 #include "core/def.hpp"
-#include "core/utilities/types.hpp"
+#include "core/utilities/meta/type_meta.hpp"
+#include "core/utilities/meta/for_N.hpp"
+#include "core/utilities/array.hpp"
+#include "core/data/field/field_traits.hpp"
 #include "core/utilities/box/box.hpp"
-#include "core/utilities/constants.hpp"
+#include "core/utilities/box/box_spans.hpp"
 #include "core/utilities/index/index.hpp"
 #include "core/utilities/point/point.hpp"
 
 #include "gridlayoutdefs.hpp"
 
 #include <array>
+#include <algorithm>
 #include <tuple>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <functional>
 #include <type_traits>
 
@@ -26,19 +31,6 @@ namespace core
     template<auto options>
     concept HasInterpOrder = requires { options.interp_order; };
 
-
-    template<typename T, typename Attempt = void>
-    struct has_physicalQuantity : std::false_type
-    {
-    };
-
-    template<typename T>
-    struct has_physicalQuantity<
-        T, core::tryToInstanciate<decltype(std::declval<T>().physicalQuantity())>> : std::true_type
-    {
-    };
-    template<typename T>
-    constexpr bool has_physicalQuantity_v = has_physicalQuantity<T>::value;
 
 
     NO_DISCARD constexpr int centering2int(QtyCentering c)
@@ -51,6 +43,16 @@ namespace core
     NO_DISCARD std::uint32_t constexpr ghostWidthForParticles()
     {
         return (interpOrder % 2 == 0 ? interpOrder / 2 + 1 : (interpOrder + 1) / 2);
+    }
+
+    // cells to map around the particle ghost box, so the selectors (cell map partitions) see every
+    // particle a push can produce. A half push moves a particle up to 2 cells (Boris throws past
+    // that): level ghosts are selected after each half push, up to 2 cells past the ghost box;
+    // domain particles after both, up to 4 cells past the domain, which is the ghost box shrunk by
+    // the particle ghost width
+    NO_DISCARD int constexpr particleMapMargin(int const particleGhostWidth)
+    {
+        return std::max(2, 4 - particleGhostWidth);
     }
 
 
@@ -98,7 +100,6 @@ namespace core
     {
         using Options      = decltype(options_);
         using FieldOptions = Options::FieldOptions;
-        using Scalar       = FieldOptions::Scalar;
         using Vector       = FieldOptions::Vector;
         using Tensor       = FieldOptions::Tensor;
         using GridData     = Options::GridLayoutImpl::GridData;
@@ -113,6 +114,7 @@ namespace core
         using This     = GridLayout<options>;
         using implT    = Options::GridLayoutImpl;
         using AMRBox_t = Box<int, dimension>;
+        using Scalar   = FieldOptions::Scalar;
 
         /**
          * @brief Constructor of a GridLayout
@@ -194,7 +196,7 @@ namespace core
                                    ghostEndIndex(centering, direction));
         }
 
-        template<typename Field, std::enable_if_t<has_physicalQuantity_v<Field>, bool> = 0>
+        template<HasPhysicalQuantity Field>
         NO_DISCARD auto ghostStartToEnd(Field const& field, Direction direction) const
         {
             return ghostStartToEnd(field.physicalQuantity(), direction);
@@ -209,7 +211,7 @@ namespace core
         }
 
 
-        template<typename Field, std::enable_if_t<has_physicalQuantity_v<Field>, bool> = 0>
+        template<HasPhysicalQuantity Field>
         NO_DISCARD auto physicalStartToEnd(Field const& field, Direction direction) const
         {
             return physicalStartToEnd(field.physicalQuantity(), direction);
@@ -219,11 +221,12 @@ namespace core
         template<typename T>
         NO_DISCARD auto indices(Box<T, dimension> const& box) const
         {
-            return generate_from(
-                [](auto const& amr_idx) -> tuple_fixed_type<T, dimension> {
-                    return for_N<dimension>([&](auto i) { return amr_idx[i]; });
-                },
-                box);
+            std::vector<tuple_fixed_type<T, dimension>> indices;
+            indices.reserve(box.size());
+            for_each_point(box, [&](auto const& amr_idx) {
+                indices.emplace_back(for_N<dimension>([&](auto i) { return amr_idx[i]; }));
+            });
+            return indices;
         }
 
 
@@ -645,18 +648,19 @@ namespace core
 
 
 
-        template<auto func, typename Field>
-        NO_DISCARD static typename Field::type project(Field const& field,
-                                                       MeshIndex<dimension> index)
+        template<auto src, auto dst, typename Field>
+        NO_DISCARD static auto project(Field const& field, MeshIndex<dimension> index)
         {
-            auto constexpr wps = func();
+            if constexpr (HasPhysicalQuantity<Field>)
+            {
+                PHARE_DEBUG_DO(
+                    constexpr auto expected = centering(src);
+                    if (centering(field) != expected) throw std::runtime_error(
+                        "GridLayout::project: field centering does not match the source quantity: "
+                        + field.name());)
+            }
 
-            typename Field::type result = 0.;
-
-            for (auto const& wp : wps)
-                result += wp.coef * field(index + wp.indexes);
-
-            return result;
+            return core::project<centering(src), centering(dst)>(field, index);
         }
 
 
@@ -739,7 +743,7 @@ namespace core
 
         template<typename HasQuantity>
         NO_DISCARD constexpr static auto centering(HasQuantity const& hasQuantity)
-            requires(has_physicalQuantity_v<HasQuantity>)
+            requires(HasPhysicalQuantity<HasQuantity>)
         {
             return centering(hasQuantity.physicalQuantity());
         }
@@ -864,171 +868,20 @@ namespace core
             return toCenteredBox(box, centering(qty));
         }
 
-        /**
-         * @brief momentsToEx return the indexes and associated coef to compute the linear
-         * interpolation necessary to project moments onto Ex.
-         */
-        NO_DISCARD auto static constexpr momentsToEx() { return implT::momentsToEx(); }
-
-
-        /**
-         * @brief momentsToEy return the indexes and associated coef to compute the linear
-         * interpolation necessary to project moments onto Ey.
-         */
-        NO_DISCARD auto static constexpr momentsToEy() { return implT::momentsToEy(); }
-
-
-        /**
-         * @brief momentsToEz return the indexes and associated coef to compute the linear
-         * interpolation necessary to project moments onto Ez.
-         */
-        NO_DISCARD auto static constexpr momentsToEz() { return implT::momentsToEz(); }
-
-
-
-        /**
-         * @brief BxToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Bx onto moments.
-         */
-        NO_DISCARD auto static constexpr BxToMoments() { return implT::BxToMoments(); }
-
-
-        /**
-         * @brief ByToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project By onto moments.
-         */
-        NO_DISCARD auto static constexpr ByToMoments() { return implT::ByToMoments(); }
-
-
-        /**
-         * @brief BzToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Bz onto moments.
-         */
-        NO_DISCARD auto static constexpr BzToMoments() { return implT::BzToMoments(); }
-
-
-
-
-        /**
-         * @brief ExToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Ex onto moments.
-         */
-        NO_DISCARD auto static constexpr ExToMoments() { return implT::ExToMoments(); }
-
-
-
-        /**
-         * @brief EyToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Ey onto moments.
-         */
-        NO_DISCARD auto static constexpr EyToMoments() { return implT::EyToMoments(); }
-
-
-
-        /**
-         * @brief EzToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Ez onto moments.
-         */
-        NO_DISCARD auto static constexpr EzToMoments() { return implT::EzToMoments(); }
-
-
-        /**
-         * @brief JxToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Jx onto moments.
-         */
-        NO_DISCARD auto static constexpr JxToMoments() { return implT::JxToMoments(); }
-
-
-        /**
-         * @brief JyToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Jy onto moments.
-         */
-        NO_DISCARD auto static constexpr JyToMoments() { return implT::JyToMoments(); }
-
-
-        /**
-         * @brief JzToMoments return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Jz onto moments.
-         */
-        NO_DISCARD auto static constexpr JzToMoments() { return implT::JzToMoments(); }
-
-        NO_DISCARD auto static constexpr BxToEx() { return implT::BxToEx(); }
-
-        /**
-         * @brief ByToEx return the indexes and associated coef to compute the linear
-         * interpolation necessary to project By onto Ex.
-         */
-        NO_DISCARD auto static constexpr ByToEx() { return implT::ByToEx(); }
-
-
-        /**
-         * @brief BzToEx return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Bz onto Ex.
-         */
-        NO_DISCARD auto static constexpr BzToEx() { return implT::BzToEx(); }
-
-
-
-        /**
-         * @brief BxToEy return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Bx onto Ey.
-         */
-        NO_DISCARD auto static constexpr BxToEy() { return implT::BxToEy(); }
-
-
-        NO_DISCARD auto static constexpr ByToEy() { return implT::ByToEy(); }
-
-        /**
-         * @brief BzToEy return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Bz onto Ey.
-         */
-        NO_DISCARD auto static constexpr BzToEy() { return implT::BzToEy(); }
-
-
-
-        /**
-         * @brief BxToEz return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Bx onto Ez.
-         */
-        NO_DISCARD auto static constexpr BxToEz() { return implT::BxToEz(); }
-
-
-
-        /**
-         * @brief ByToEz return the indexes and associated coef to compute the linear
-         * interpolation necessary to project By onto Ez.
-         */
-        NO_DISCARD auto static constexpr ByToEz() { return implT::ByToEz(); }
-
-        NO_DISCARD auto static constexpr BzToEz() { return implT::BzToEz(); }
-
-
-
-        /**
-         * @brief JxToEx return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Jx onto Ex.
-         */
-        NO_DISCARD auto static constexpr JxToEx() { return implT::JxToEx(); }
-
-
-
-        /**
-         * @brief JyToEy return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Jy onto Ey.
-         */
-        NO_DISCARD auto static constexpr JyToEy() { return implT::JyToEy(); }
-
-
-
-        /**
-         * @brief JzToEz return the indexes and associated coef to compute the linear
-         * interpolation necessary to project Jz onto Ez.
-         */
-        NO_DISCARD auto static constexpr JzToEz() { return implT::JzToEz(); }
-
-
+        // essentially box form of allocSize(...)
+        template<typename Field>
+        Box<std::uint32_t, dimension> ghostBoxFor(Field const& field) const
+        {
+            return boxFor(field, [&](auto&&... args) { return this->ghostStartToEnd(args...); });
+        }
 
         auto AMRBoxFor(auto const& field) const { return toCenteredBox(AMRBox_, centering(field)); }
+
+        template<typename Field>
+        Box<std::uint32_t, dimension> domainBoxFor(Field const& field) const
+        {
+            return boxFor(field, [&](auto&&... args) { return this->physicalStartToEnd(args...); });
+        }
 
         auto AMRGhostBoxFor(auto const& field) const
         {
@@ -1107,98 +960,68 @@ namespace core
             }
         }
 
+
         template<typename Field, typename Fn>
         void evalOnBox(Field& field, Fn&& fn) const
         {
-            auto indices = [&](auto const& centering, auto const direction) {
-                return this->physicalStartToEnd(centering, direction);
-            };
-
-            evalOnBox_(field, fn, indices);
+            evalOnAnyBox(domainBoxFor(field), fn);
         }
 
         template<typename Field, typename Fn>
         void evalOnBiggerBox(Field& field, Point<std::uint32_t, dimension> const& grow,
                              Fn&& fn) const
         {
-            auto indices = [&](auto const& centering, auto const direction) {
-                auto [start, end] = this->physicalStartToEnd(centering, direction);
-                return std::make_pair(start - grow[static_cast<std::size_t>(direction)],
-                                      end + grow[static_cast<std::size_t>(direction)]);
-            };
-
-            evalOnBox_(field, fn, indices);
+            evalOnAnyBox(core::grow(domainBoxFor(field), grow), fn);
         }
 
         template<typename Field, typename Fn>
         void evalOnShrinkedGhostBox(Field& field, Point<std::uint32_t, dimension> const& shrink,
                                     Fn&& fn) const
         {
-            auto indices = [&](auto const& centering, auto const direction) {
-                auto [start, end] = this->ghostStartToEnd(centering, direction);
-                return std::make_pair(start + shrink[static_cast<std::size_t>(direction)],
-                                      end - shrink[static_cast<std::size_t>(direction)]);
-            };
-
-            evalOnBox_(field, fn, indices);
+            evalOnAnyBox(core::shrink(ghostBoxFor(field), shrink), fn);
         }
 
         template<typename Field, typename Fn>
         void evalOnGhostBox(Field& field, Fn&& fn) const
         {
-            auto indices = [&](auto const& centering, auto const direction) {
-                return this->ghostStartToEnd(centering, direction);
-            };
-
-            evalOnBox_(field, fn, indices);
+            evalOnAnyBox(ghostBoxFor(field), fn);
         }
         auto levelNumber() const { return levelNumber_; }
 
 
-        auto amr_lcl_idx(auto const& box) const { return boxes_iterator{box, AMRToLocal(box)}; }
-        auto amr_lcl_idx() const { return amr_lcl_idx(AMRBox()); }
-        auto domain_amr_lcl_idx(auto const& field) const { return amr_lcl_idx(AMRBoxFor(field)); }
-        auto ghost_amr_lcl_idx(auto const& field) const
+        // call fn(amr_idx, lcl_idx) for each point of the AMR box
+        void amr_lcl_idx(auto const& box, auto&& fn) const
         {
-            return amr_lcl_idx(AMRGhostBoxFor(field));
+            for_each_point_zip(box, AMRToLocal(box), fn);
+        }
+        void amr_lcl_idx(auto&& fn) const { amr_lcl_idx(AMRBox(), fn); }
+        void domain_amr_lcl_idx(auto const& field, auto&& fn) const
+        {
+            amr_lcl_idx(AMRBoxFor(field), fn);
+        }
+        void ghost_amr_lcl_idx(auto const& field, auto&& fn) const
+        {
+            amr_lcl_idx(AMRGhostBoxFor(field), fn);
         }
 
     private:
-        template<typename Field, typename IndicesFn, typename Fn>
-        static void evalOnBox_(Field& field, Fn& fn, IndicesFn& startToEnd)
+        // calls fn(ix[, iy[, iz]]) once per point of box, walking it span by span
+        // (see for_each_point in core/utilities/box/box_spans.hpp)
+        void evalOnAnyBox(auto const& box, auto& fn) const
         {
-            auto const [ix0, ix1] = startToEnd(field, Direction::X);
-            for (auto ix = ix0; ix <= ix1; ++ix)
-            {
+            for_each_point(box, [&](auto& point) {
                 if constexpr (dimension == 1)
-                {
-                    fn(ix);
-                }
+                    fn(point[0]);
+                else if constexpr (dimension == 2)
+                    fn(point[0], point[1]);
                 else
-                {
-                    auto const [iy0, iy1] = startToEnd(field, Direction::Y);
-
-                    for (auto iy = iy0; iy <= iy1; ++iy)
-                    {
-                        if constexpr (dimension == 2)
-                        {
-                            fn(ix, iy);
-                        }
-                        else
-                        {
-                            auto const [iz0, iz1] = startToEnd(field, Direction::Z);
-
-                            for (auto iz = iz0; iz <= iz1; ++iz)
-                                fn(ix, iy, iz);
-                        }
-                    }
-                }
-            }
+                    fn(point[0], point[1], point[2]);
+            });
         }
 
 
         template<typename Field, typename Fn>
-        auto BoxFor(Field const& field, Fn startToEnd) const
+        auto boxFor(Field const& field, Fn const startToEnd) const
         {
             std::array<std::uint32_t, dimension> lower, upper;
 
@@ -1263,6 +1086,7 @@ namespace core
             std::array<QtyCentering, dimension> const& qtyCenterings) const
         {
             std::array<std::uint32_t, dimension> nodeNbr;
+
 
             for (std::size_t iDir = 0; iDir < dimension; ++iDir)
             {

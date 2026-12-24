@@ -19,7 +19,7 @@
 #include "gtest/gtest.h"
 
 
-#include "core/utilities/types.hpp"
+#include "core/utilities/array.hpp"
 
 using testing::Eq;
 
@@ -74,7 +74,7 @@ struct AParticlesData
             *sourceGeom, srcMask, fillBox, overwriteInterior, transformation))};
 
 
-    typename ParticleArray<dim>::Particle_t particle;
+    ParticleArray<dim>::Particle_t particle;
 
 
     AParticlesData()

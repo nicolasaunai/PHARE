@@ -83,14 +83,16 @@ def validate_timestamps(clazz, key, **kwargs):
     sim = global_vars.sim
 
     init_time = sim.start_time()
+    final_time = sim.time_stepper.final_time
 
-    timestamps = phare_utilities.np_array_ify(kwargs.get(key, []))
+    timestamps = phare_utilities.snap_to(
+        phare_utilities.np_array_ify(kwargs.get(key, [])), init_time, final_time
+    )
 
     if np.any(timestamps < init_time):
         timestamps = timestamps[timestamps >= init_time]
         print(f"Warning: some timestamps below ({init_time}) are filtered")
 
-    final_time = sim.time_stepper.final_time
     if np.any(timestamps > final_time):
         raise RuntimeError(
             f"Error: timestamp({timestamps[timestamps > final_time]}) "
@@ -102,16 +104,13 @@ def validate_timestamps(clazz, key, **kwargs):
     if (
         sim.time_stepper.mode == "constant"
         and sim.time_stepper.time_step_nbr > 0
-        and not np.all(
-            np.abs(
-                timestamps / sim.time_stepper.time_step
-                - np.rint(timestamps / sim.time_stepper.time_step)
-                < 1e-9
-            )
+        and not phare_utilities.on_step_grid(
+            timestamps, init_time, sim.time_stepper.time_step
         )
     ):
         raise RuntimeError(
             f"Error: {clazz}.{key} is inconsistent with simulation.time_step"
+            f" (steps of {sim.time_stepper.time_step} from start time {init_time})"
         )
 
     return timestamps
@@ -336,10 +335,13 @@ class ElectromagDiagnostics(Diagnostics):
         ph.ElectromagDiagnostics(quantity="E", write_timestamps=timestamps)
         ph.ElectromagDiagnostics(quantity="B", write_timestamps=timestamps)
 
-    **quantity**, one of: "E" (electric field), "B" (magnetic field).
+    **quantity**, one of: "E" (electric field), "B" (magnetic field),
+    "B0" (external magnetic field, requires a
+    :class:`~pyphare.pharein.DipoleExternalField` or a
+    :class:`~pyphare.pharein.UserDefinedExternalField`).
     """
 
-    em_quantities = ("E", "B")
+    em_quantities = ("E", "B", "B0")
     type = "electromag"
 
     def __init__(self, **kwargs):
@@ -355,8 +357,12 @@ class ElectromagDiagnostics(Diagnostics):
                 ElectromagDiagnostics.em_quantities
             )
             raise ValueError(error_msg.format(kwargs["quantity"]))
-        else:
-            self.quantity = "/EM_" + kwargs["quantity"]
+        if kwargs["quantity"] == "B0" and global_vars.sim.external_field is None:
+            raise RuntimeError(
+                "Error: 'B0' diagnostics require an external field "
+                "(DipoleExternalField or UserDefinedExternalField)"
+            )
+        self.quantity = "/EM_" + kwargs["quantity"]
 
     def to_dict(self):
         return super().to_dict(type(self).type)

@@ -2,7 +2,7 @@
 #define DIAGNOSTIC_DAO_HPP
 
 #include "core/def.hpp"
-#include "core/utilities/types.hpp"
+#include "core/utilities/meta/type_meta.hpp"
 
 #include <string>
 #include <type_traits>
@@ -54,6 +54,14 @@ void forward_to_file_attributes(cppdict::Dict<Ts0...>& dst, std::string const& k
 void DiagnosticProperties::forward_file_attribute(std::string const& key, auto& dict_node)
 {
     forward_to_file_attributes(fileAttributes, key, dict_node);
+}
+
+
+// the ion momentum tensors, which the time loop does not compute: their outputs compute them when
+// written, only when all levels are at the same time (amr::HybridLazyMoments)
+NO_DISCARD inline bool isLazyFluidQuantity(DiagnosticProperties const& diagnostic)
+{
+    return diagnostic.type == "fluid" and diagnostic.quantity.ends_with("/momentum_tensor");
 }
 
 

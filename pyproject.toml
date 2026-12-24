@@ -4,7 +4,7 @@ version = "0.0.0"
 requires-python = ">=3.11"
 dependencies = [
     "numpy",
-    "scipy",
+    "scipy>=1.15",
     "h5py",
     "matplotlib",
     "seaborn",
@@ -14,7 +14,7 @@ dependencies = [
 [dependency-groups]
 test = ["ddt"]
 vtk = ["vtk"]
-timing = ["phlop"]
+timing = ["phlop==0.0.45"]  # same release as PHARE_PHLOP_VERSION, res/cmake/dep/phlop.cmake
 docs = [
     "pandas",
     "appdirs",

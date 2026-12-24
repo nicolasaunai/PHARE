@@ -5,14 +5,18 @@
 #include "core/def.hpp"
 
 #include "core/utilities/span.hpp"
-#include "core/utilities/types.hpp"
+#include "core/utilities/logic.hpp"
+#include "core/utilities/array.hpp"
 #include "core/data/field/field.hpp"
 #include "core/data/field/recentered_field.hpp"
-#include "core/utilities/box/box.hpp"
+#include "core/utilities/box/box_spans.hpp"
+#include "core/utilities/meta/constexprifier.hpp"
 #include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/data/ndarray/ndarray_vector.hpp"
 #include "core/data/tensorfield/tensorfield.hpp"
 
+#include <array>
+#include <tuple>
 #include <string>
 #include <algorithm>
 #include <stdexcept>
@@ -44,7 +48,7 @@ namespace core
 
 
 
-    template<typename Container, typename ContainedT = typename Container::value_type>
+    template<typename Container, typename ContainedT = Container::value_type>
     NO_DISCARD bool notIn(ContainedT& obj, Container& list)
     {
         auto sameItem = std::find_if(std::begin(list), std::end(list), [&obj](auto& currentItem) {
@@ -90,26 +94,35 @@ auto& convert_to_fortran_primal(  // DOES NOT WORK ON GHOST BOX!
     auto const all_primal
         = all(layout.centering(src), [](auto const c) { return c == QtyCentering::primal; });
 
-    auto const lcl_box = layout.AMRToLocal(layout.AMRBoxFor(dst));
-    auto dst_view      = make_array_view<c_ordering>(dst.data(), *lcl_box.shape());
+    auto const lcl_src_box = layout.AMRToLocal(layout.AMRBoxFor(dst));
+    auto dst_view          = make_array_view<c_ordering>(dst.data(), *lcl_src_box.shape());
 
-    auto const lcl_zero_box = [&]() {
-        auto box = lcl_box;
-        box.lower -= lcl_box.lower; // 0
-        box.upper -= lcl_box.lower; // shift
+    auto const lcl_dst_box = [&]() {
+        auto box = lcl_src_box;
+        box.lower -= lcl_src_box.lower; // 0
+        box.upper -= lcl_src_box.lower; // shift
         return box;
     }();
 
     if (all_primal)
-        for (auto const [lix, lix0] : boxes_iterator(lcl_box, lcl_zero_box))
-            dst_view(lix0) = src(lix);
+        for_each_point_zip(lcl_src_box, lcl_dst_box,
+                           [&](auto const& lix, auto const& lix0) { dst_view(lix0) = src(lix); });
 
     else
     {
-        RecenteredField const primal_src{src, ConstArray<QtyCentering, dim>(QtyCentering::primal),
-                                         layout};
-        for (auto const [lix, lix0] : boxes_iterator(lcl_box, lcl_zero_box))
-            dst_view(lix0) = primal_src(*lix);
+        auto const isDual = std::apply(
+            [](auto... dual) { return Constexprifier{dual...}; },
+            generate_from([](auto c) { return c == QtyCentering::dual; }, layout.centering(src)));
+
+        isDual([&]<bool... dual>() {
+            constexpr std::array source{(dual ? QtyCentering::dual : QtyCentering::primal)...};
+            constexpr auto destination = ConstArray<QtyCentering, dim>(QtyCentering::primal);
+            CompileTimeRecenteredField<source, destination, Field<dim, Ts...>> const primal_src{
+                src, layout};
+            for_each_point_zip(lcl_src_box, lcl_dst_box, [&](auto const& lix, auto const& lix0) {
+                dst_view(lix0) = primal_src(*lix);
+            });
+        });
     }
 
     return dst;

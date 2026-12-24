@@ -13,13 +13,7 @@ def _simulator_id_parts(sim):
         parts += [str(sim.interp_order), str(sim.refined_particle_nbr)]
 
     if sim.mhd_timestepper:
-        hall_active = "true" if sim.hall else "false"
-        parts += [
-            sim.reconstruction,
-            sim.limiter,
-            sim.riemann,
-            hall_active,
-        ]
+        parts += [sim.reconstruction, sim.limiter, sim.riemann]
 
     return parts
 
@@ -111,6 +105,11 @@ def mpi_size():
 
 def mpi_barrier():
     return cpp_etc_lib().mpi_barrier()
+
+
+def mpi_abort(code=1):
+    """ends every rank, for errors where the other ranks may be blocked waiting on this one"""
+    return cpp_etc_lib().mpi_abort(code)
 
 
 def mpi_initialized():

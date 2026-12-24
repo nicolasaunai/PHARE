@@ -40,12 +40,18 @@ namespace amr
         std::string modelMagnetic;
         std::string modelElectric;
         std::string modelIonChargeFlux;
+        std::string modelIonChargeFluxE; // ion current on the E nodes, read by Ohm (#1577)
         std::string modelIonDensity;
 
         // store names of vector fields that need to be initialized by refinement
         // moments are initialized by particles so only EM fields need to be init.
         std::vector<std::string> initMagnetic;
         std::vector<std::string> initElectric;
+
+        // the ion moments, moved as they are when level 0 is rebalanced: it has no new cell to
+        // deposit particles on, and its total moments are the ones synchronized from level 1
+        std::vector<std::string> rebalancedMomentFields;
+        std::vector<std::string> rebalancedMomentVecFields;
 
         // below are the names of the populations that need to be communicated
         // this is for initialization
@@ -62,10 +68,8 @@ namespace amr
         std::vector<std::string> sumBorderFields;
         std::vector<std::string> ghostMagnetic;
         std::vector<std::string> ghostElectric;
-
-
-        std::vector<std::string> maxBorderFields;
-        std::vector<std::string> maxBorderVecFields;
+        // E-like, taken as it is on the coarser level, without time interpolation
+        std::vector<std::string> ghostElectricStatic;
 
         // below are the descriptions of the electric field that we use in the refluxing
         std::string refluxElectric;

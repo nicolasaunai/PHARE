@@ -35,8 +35,8 @@ private:
 public:
     using value_type     = Particle_t;
     using box_t          = Box<int, dim>;
-    using iterator       = typename Vector::iterator;
-    using const_iterator = typename Vector::const_iterator;
+    using iterator       = Vector::iterator;
+    using const_iterator = Vector::const_iterator;
 
 
 
@@ -256,8 +256,8 @@ namespace core
         template<typename T>
         using container_t = std::conditional_t<OwnedState, std::vector<T>, Span<T>>;
 
-        template<bool OS = OwnedState, typename = std::enable_if_t<OS>>
         ContiguousParticles(std::size_t s)
+            requires OwnedState
             : iCell(s * dim)
             , delta(s * dim)
             , weight(s)
