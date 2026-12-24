@@ -16,6 +16,8 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `redraw_noise.py`: how much one redraw of a real cell misses, random against pair.
 - `position_noise.py`: density and flux on the coarse nodes after a redraw, for several choices of position,
   orders 1 to 3. `repeated_pairing.py`: keeping one ion in 2, 4, 8.
+- `shape_exact_reduction.py`: generalization of `pair` that makes the density, flux and energy on the coarse
+  nodes exact by changing weights only (test on real cells, not in the prototype).
 - `identities.py`: sympy proofs of what the methods conserve. `unit.cpp`: the same, on particles.
 
 Environment variables of the prototype: `PHARE_ION_SYNC` (none, random, pair, merge2, merge4, cell,
