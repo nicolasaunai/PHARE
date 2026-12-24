@@ -19,6 +19,7 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `shape_exact_reduction.py`: generalization of `pair` that makes the density, flux and energy on the coarse
   nodes exact by changing weights only (test on real cells, not in the prototype).
 - `shock2d.py`, `ana2.py`: the shock in 2D and its measures. `unit_dim.cpp`: redraw of one cell in 1D, 2D, 3D.
+- 2D shock followed by the fine level: apply `tag_window.patch`, set `PHARE_TAG_WINDOW="50 66 2"`, run `runs_lists/moving_2d.txt`. `level_position.py` prints where the fine level is, `mv2.py` and `local2.py` measure the plasma it leaves behind, `page_data_moving_2d.py` makes the maps.
 - `allq.py` (A or T), `vdf.py`: all moments and the velocity distribution past the border. `page_data_quantities.py`
   puts them in the page data.
 - `three_levels.py`: errors past each border of the three level runs (`runs_lists/L3.txt`).

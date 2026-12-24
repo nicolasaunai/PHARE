@@ -147,6 +147,23 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <tr><td><code>pair</code>, keeps 1 in 2</td><td>+2.5%</td><td>−1.0%</td><td><b>654</b></td><td><b>27 min</b></td></tr></tbody></table>
 <p>The last row shows why the number kept must follow the dimension: with one in two, ions pile up on both levels and the run is four times slower than today's.</p>
 <p class="small">One value per seed, against two runs with fine cells everywhere, 2 to 20 d<sub>i</sub> past the border, t = 13 to 20. 50 ions per cell at the start. <code>pair</code> redraws at every step, <code>shape</code> every 10 steps. Run times are rough: four runs shared the machine.</p>
+<h3 style="margin-top:44px">When the fine level follows the shock</h3>
+<p>So far the fine level stayed in place. In real runs it moves with the shock, and the places it leaves go back to coarse cells. <b>The hidden coarse ions suddenly become the real plasma there.</b> If they were wrong, the mistake is now in the open.</p>
+<p>Same Mach 5 shock in 2D, now moving to the right at speed 2. The fine level (dashed frame) moves with it. Ion temperature at t = 24, same colours as above. Compare the plasma left of the frame, from x = 66 on.</p>
+<div class="ax" style="max-width:420px;align-items:center;gap:10px"><span>T = 0</span><span style="flex:1;height:16px;border:1px solid var(--ink2);background:linear-gradient(90deg,#e9f4f8,#8fc3d8,#2f7f9f,#0f4a63,#062430)"></span><span>10 or more</span></div>
+<div id="mv"></div>
+<p style="margin-top:18px"><b>Today, the plasma left behind is wrong in both directions.</b> The first part to come out is too cold: about 2.0 instead of 3.4 (x = 66 to 70, t = 12). What comes out later is far too hot: about 8.6 instead of 2.6 (x = 86 to 90, t = 22). That is the dark band. The shock itself also falls about 1.3 d<sub>i</sub> late by t = 25.</p>
+<p><b>Redrawn, it stays close to the reference</b>, and the shock is on time to within 0.5 d<sub>i</sub>.</p>
+<table class="t" style="margin-top:22px"><thead><tr><th>Coarse ions</th><th>Typical local error, temperature</th><th>Typical local error, density</th><th>Run time</th></tr></thead><tbody>
+<tr><td>Today</td><td><b>41%, 46%</b></td><td><b>18%, 20%</b></td><td>9 min</td></tr>
+<tr><td><code>pair</code>, every step</td><td>6.6%, 4.6%</td><td>3.8%, 2.4%</td><td>15 min</td></tr>
+<tr><td><code>pair</code>, every 10 steps</td><td>5.9%, 4.3%</td><td>2.9%, 3.0%</td><td>9 min</td></tr>
+<tr><td><code>shape</code>, every step</td><td>6.1%, 7.1%</td><td>3.7%, 3.7%</td><td><b>49 min</b></td></tr>
+<tr><td>Fine everywhere, one run against the other</td><td>2.6%</td><td>2.0%</td><td>25 min</td></tr></tbody></table>
+<p>The last row is the noise: two correct runs already differ by that much. The redrawn runs are about twice that, so they are close to the reference but not identical to it.</p>
+<p><b>Redrawing every 10 steps is as accurate here as every step, and costs nothing visible.</b></p>
+<p class="small">Typical local error: cut the plasma left behind into slices 4 d<sub>i</sub> wide, take the size of the error in each, ignore its sign, and average (t = 20 to 25). A plain average would let the cold and hot parts cancel. One value per seed, against the mean of two runs with fine cells everywhere, 50 ions per cell at the start. Run times are rough: four runs shared the machine.</p>
+<p class="small">Here the fine level follows a window that I set to move at the shock's speed. With PHARE's own tagging on the magnetic field, the waves behind the shock kept being tagged. The fine level then stretched far behind the shock and left too little plasma behind to compare.</p>
 <h3 style="margin-top:44px">With three levels: one floor at a time</h3>
 <p>Now cells of 1, 0.5 and 0.25 d<sub>i</sub>. A coarse step takes four middle steps, and each middle step takes four fine steps. The redraw follows the same rhythm, always from the finest level down:</p>
 <svg id="casc" height="250" class="pic" role="img" aria-label="Timeline of one coarse step: level 2 redraws level 1 four times, then level 1 redraws level 0 once"></svg>
@@ -180,8 +197,8 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <svg id="cool" height="290" role="img" aria-label="Ion temperature of a plasma at rest: falls 5.5 percent without resistive terms in the push, constant with them or without hyper-resistivity"></svg>
 <p style="margin-top:12px">My reading: hyper-resistivity damps the noise that the ions keep feeding, and nothing comes back to them. It has nothing to do with synchronization, which fails with those terms in or out.</p>
 <h3 style="margin-top:30px">Limits</h3>
-<ul><li>Most runs have two levels and are in 1D. The errors with three levels are only measured in 1D. When they follow a moving shock the run works, but I have not measured its error. The 2D shock is one case, with a fixed fine level and the field out of the plane. In 3D the redraw is only tested on single cells.</li>
-<li>Redrawing at every step costs time: 10 to 40% more in these small runs. In a small 2D test it is about 40%, on 1 processor as on 4, so the cost is the redraw itself, not sending the ions. The code is not optimized. Nothing was tested beyond 4 processors.</li>
+<ul><li>Most runs have two levels and are in 1D. The errors with three levels are only measured in 1D. When three levels follow a moving shock the run works, but I have not measured its error. The 2D shock is one case, Mach 5 with the field out of the plane, and its moving fine level follows a set window, not PHARE's tagging. In 3D the redraw is only tested on single cells.</li>
+<li>Redrawing at every step costs time: 10 to 60% more in these small runs with <code>pair</code>, and five times today's run time with <code>shape</code> in the moving 2D shock. Every 10 steps, <code>pair</code> costs nothing visible. In a small 2D test it is about 40%, on 1 processor as on 4, so the cost is the redraw itself, not sending the ions. The code is not optimized. Nothing was tested beyond 4 processors.</li>
 <li>Two seeds for most cases, one for some numerical ones. Trust the sizes, not the exact percentages.</li>
 <li>Only part of PHARE's own tests were run with the redraw on: restarts, patch layout, level ghosts, shared fields, regridding, load balancing. They pass, except one check that the number of coarse ions never changes, which a redraw changes by design. The prototype is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default.</li></ul></div></section></main>
 <script>{
