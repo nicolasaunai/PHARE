@@ -82,7 +82,8 @@ R0, around the dipole. For the magnetopause the rule comes from the formula, not
 **`bands`: levels that follow the fronts.** Tags where a field changes by more than a threshold per cell (`SHOCK_TAGS`,
 `MAGNETOPAUSE_TAGS` in `mercury_parameters.py`, with the numbers they come from). Bz makes level 1: it holds the bow shock **and the
 whole sheath**. Bx and By make every level, along the magnetopause. The planet is covered on every level, as `ph.Planet` asks. A regrid
-leaves 8 cells between the tags and the border, `regrid_margin` never less than 5: the rule above, kept while the fronts move.
+leaves 6 cells between the tags and the border, `regrid_margin` never less than 5: the rule above, kept while the fronts move. The
+shock of the start crosses the border of level 2 at 25 d_i, while it is fast; with 8 cells this border was at 29 and held it.
 
 *Why level 2 does not take the shock alone*: the plasma leaves it behind the shock, and is replaced there by the ions of level 1, which
 crossed the shock without its fine fields. 1D, Mach 5, 0.5 / 0.25: half as hot and a fifth denser, wherever the level ends (8, 12, 16
