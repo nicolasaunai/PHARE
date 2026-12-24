@@ -1,0 +1,8 @@
+T_uniform_s1 level=uniform dt=0.005 seed=1 tend=20 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+T_uniform_s2 level=uniform dt=0.005 seed=2 tend=20 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+T_none_s1 seed=1 parts=10.0 tend=20 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+T_pair_s1 mode=pair seed=1 parts=10.0 tend=20 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+T_none_s2 seed=2 tend=20 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+T_pair_s2 mode=pair seed=2 tend=20 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+T_half_s1 mode=pair rounds=1 seed=1 parts=10.0 tend=20 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+T_shape_s1 mode=shape every=10 seed=1 parts=10.0 tend=20 every_out=1.0 down=60 up=120 ramp=120 ppc=50

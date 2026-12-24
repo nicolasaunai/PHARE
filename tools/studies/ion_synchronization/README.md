@@ -18,8 +18,9 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
   orders 1 to 3. `repeated_pairing.py`: keeping one ion in 2, 4, 8.
 - `shape_exact_reduction.py`: generalization of `pair` that makes the density, flux and energy on the coarse
   nodes exact by changing weights only (test on real cells, not in the prototype).
+- `shock2d.py`, `ana2.py`: the shock in 2D and its measures. `unit_dim.cpp`: redraw of one cell in 1D, 2D, 3D.
 - `identities.py`: sympy proofs of what the methods conserve. `unit.cpp`: the same, on particles.
 
-Environment variables of the prototype: `PHARE_ION_SYNC` (none, random, pair, merge2, merge4, cell,
-node, exact, maxwell, copy), `PHARE_ION_SYNC_EVERY` (coarse steps), `PHARE_ION_SYNC_BAND` (coarse
+Environment variables of the prototype: `PHARE_ION_SYNC` (none, random, pair, shape, merge2, merge4, cell,
+node, exact, maxwell, copy), `PHARE_ION_SYNC_ROUNDS` (one ion kept in 2^n), `PHARE_ION_SYNC_EVERY` (coarse steps), `PHARE_ION_SYNC_BAND` (coarse
 cells from the border), `PHARE_ION_SYNC_SEED`, `PHARE_IONS_FEEL_RESISTIVE_E=1` (former ion push).

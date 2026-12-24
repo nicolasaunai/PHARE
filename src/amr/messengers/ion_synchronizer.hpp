@@ -7,8 +7,10 @@
 // from the fine ones, each time the fine level has caught up with the coarse one.
 //
 // Configured by environment variables, inactive by default:
-//   PHARE_ION_SYNC        none | random | pair | merge2 | merge4 | cell | node | exact | maxwell |
-//   copy PHARE_ION_SYNC_BAND   n > 0 : only the coarse cells within n cells of the level border
+//   PHARE_ION_SYNC        none | random | pair | shape | merge2 | merge4 | cell | node | exact |
+//                         maxwell | copy
+//   PHARE_ION_SYNC_ROUNDS n     : random, pair, shape keep one ion in 2^n (default: dimension)
+//   PHARE_ION_SYNC_BAND   n > 0 : only the coarse cells within n cells of the level border
 //   PHARE_ION_SYNC_EVERY  k     : once every k synchronizations
 //   PHARE_ION_SYNC_SEED
 
@@ -39,8 +41,10 @@ public:
     using Vec3       = std::array<double, 3>;
     using Cells      = std::map<Cell, Particles>;
 
-    IonCoarsener(std::string mode, std::size_t seed)
+    // rounds: a cell keeps one ion in 2^rounds. A coarse cell covers 2^dim fine cells
+    IonCoarsener(std::string mode, std::size_t seed, std::size_t rounds = dim)
         : mode_{std::move(mode)}
+        , rounds_{rounds}
         , rng_{seed}
     {
     }
@@ -71,7 +75,9 @@ public:
             if (mode_ == "random")
                 random_(ions);
             else if (mode_ == "pair" or mode_ == "node")
-                pair_(ions);
+                pairs_(ions);
+            else if (mode_ == "shape")
+                shape_(ions);
             else if (mode_ == "cell")
                 cell_(ions);
             else if (mode_ == "exact")
@@ -117,14 +123,15 @@ public:
 private:
     double uniform_() { return uniform01_(rng_); }
 
-    // keep one ion in two, twice as heavy. Moments are right on average only
+    // keep one ion in 2^rounds, that many times heavier. Moments are right on average only
     void random_(Particles& ions)
     {
+        double const ratio = std::size_t{1} << rounds_;
         Particles out;
         for (auto& p : ions)
-            if (uniform_() < 0.5)
+            if (uniform_() * ratio < 1)
             {
-                p.weight *= 2;
+                p.weight *= ratio;
                 out.push_back(p);
             }
         ions = std::move(out);
@@ -176,6 +183,131 @@ private:
         if (i < ions.size())
             out.push_back(ions[i]);
         ions = std::move(out);
+    }
+
+    void pairs_(Particles& ions)
+    {
+        for (std::size_t r = 0; r < rounds_; ++r)
+            pair_(ions);
+    }
+
+    // generalization of pair_: keep one ion in 2^rounds and change weights only, so that the
+    // density and the flux deposited on the coarse nodes (order 1 shape) and the energy are exact.
+    // All the rest is right on average. In groups of ions close in velocity, move the weights along
+    // a vector c that changes none of the K sums, by +tu or -td with probabilities td/(tu+td) and
+    // tu/(tu+td), until a weight is zero. With the mass alone and groups of two this is pair_
+    void shape_(Particles& ions)
+    {
+        std::size_t constexpr nodes = std::size_t{1} << dim;
+        std::size_t constexpr K     = 4 * nodes + 1;
+        std::size_t const usual     = K << rounds_;
+        std::size_t const total     = ions.size();
+        if (total <= K)
+            return;
+
+        order_(ions.begin(), ions.end());
+        Particles out;
+        for (std::size_t i = 0; i < total;)
+        {
+            // the last group takes what is left, a cell keeps K ions at least
+            std::size_t const group = total - i < 2 * usual ? total - i : usual;
+            std::size_t left        = group;
+            std::size_t const wanted = std::max(K, (group + (usual / K) / 2) >> rounds_);
+            auto* const p = &ions[i];
+            std::vector<std::array<double, K>> sums(group);
+            for (std::size_t g = 0; g < group; ++g)
+            {
+                for (std::size_t n = 0; n < nodes; ++n)
+                {
+                    double shape = 1;
+                    for (std::size_t d = 0; d < dim; ++d)
+                        shape *= (n >> d) & 1 ? p[g].delta[d] : 1 - p[g].delta[d];
+                    sums[g][4 * n] = shape;
+                    for (int v = 0; v < 3; ++v)
+                        sums[g][4 * n + 1 + v] = shape * p[g].v[v];
+                }
+                sums[g][K - 1]
+                    = p[g].v[0] * p[g].v[0] + p[g].v[1] * p[g].v[1] + p[g].v[2] * p[g].v[2];
+            }
+            std::array<std::size_t, K + 1> active;
+            for (std::size_t a = 0; a <= K; ++a)
+                active[a] = a;
+            for (std::size_t next = K + 1; next <= group and left > wanted; ++next, --left)
+            {
+                auto const c = nullVector_<K>(sums, active);
+                double up = 1e300, down = 1e300;
+                std::size_t kUp = 0, kDown = 0;
+                for (std::size_t a = 0; a <= K; ++a)
+                {
+                    double const w = p[active[a]].weight;
+                    if (c[a] < 0 and w < -c[a] * up)
+                        up = -w / c[a], kUp = a;
+                    if (c[a] > 0 and w < c[a] * down)
+                        down = w / c[a], kDown = a;
+                }
+                bool const goUp   = uniform_() * (up + down) < down;
+                double const step = goUp ? up : -down;
+                auto const gone   = goUp ? kUp : kDown;
+                for (std::size_t a = 0; a <= K; ++a)
+                    p[active[a]].weight = std::max(p[active[a]].weight + step * c[a], 0.);
+                p[active[gone]].weight = 0;
+                if (next < group)
+                    active[gone] = next;
+            }
+            for (std::size_t g = 0; g < group; ++g)
+                if (p[g].weight > 0)
+                    out.push_back(p[g]);
+            i += group;
+        }
+        ions = std::move(out);
+    }
+
+    // c such that sum_a c_a sums[active_a] = 0, largest entry 1. Gauss-Jordan, full pivoting
+    template<std::size_t K, typename Sums>
+    static std::array<double, K + 1> nullVector_(Sums const& sums,
+                                                 std::array<std::size_t, K + 1> const& active)
+    {
+        std::array<std::array<double, K + 1>, K> m;
+        for (std::size_t k = 0; k < K; ++k)
+        {
+            double top = 1e-300;
+            for (std::size_t a = 0; a <= K; ++a)
+                top = std::max(top, std::abs(m[k][a] = sums[active[a]][k]));
+            for (auto& x : m[k])
+                x /= top;
+        }
+        std::array<std::size_t, K + 1> col;
+        for (std::size_t a = 0; a <= K; ++a)
+            col[a] = a;
+        std::size_t rank = 0;
+        for (; rank < K; ++rank)
+        {
+            std::size_t br = rank, bc = rank;
+            for (std::size_t k = rank; k < K; ++k)
+                for (std::size_t a = rank; a <= K; ++a)
+                    if (std::abs(m[k][col[a]]) > std::abs(m[br][col[bc]]))
+                        br = k, bc = a;
+            if (std::abs(m[br][col[bc]]) < 1e-13)
+                break;
+            std::swap(m[rank], m[br]);
+            std::swap(col[rank], col[bc]);
+            double const pivot = m[rank][col[rank]];
+            for (std::size_t a = rank; a <= K; ++a)
+                m[rank][col[a]] /= pivot;
+            for (std::size_t k = 0; k < K; ++k)
+                if (k != rank)
+                    if (double const f = m[k][col[rank]]; f != 0)
+                        for (std::size_t a = rank; a <= K; ++a)
+                            m[k][col[a]] -= f * m[rank][col[a]];
+        }
+        std::array<double, K + 1> c{};
+        c[col[rank]] = 1;
+        double top   = 1;
+        for (std::size_t k = 0; k < rank; ++k)
+            top = std::max(top, std::abs(c[col[k]] = -m[k][col[rank]]));
+        for (auto& x : c)
+            x /= top;
+        return c;
     }
 
     static bool cholesky_(std::array<Vec3, 3> const& A, std::array<Vec3, 3>& L)
@@ -501,6 +633,7 @@ private:
     }
 
     std::string mode_;
+    std::size_t rounds_;
     std::mt19937_64 rng_;
     std::uniform_real_distribution<double> uniform01_{0, 1};
 };
@@ -608,7 +741,8 @@ private:
     int band_         = std::stoi(env_("PHARE_ION_SYNC_BAND", "0"));
     int every_        = std::stoi(env_("PHARE_ION_SYNC_EVERY", "1"));
     long count_       = 0;
-    Coarsener coarsen_{mode_, std::stoul(env_("PHARE_ION_SYNC_SEED", "1"))};
+    Coarsener coarsen_{mode_, std::stoul(env_("PHARE_ION_SYNC_SEED", "1")),
+                       std::stoul(env_("PHARE_ION_SYNC_ROUNDS", std::to_string(dim)))};
 };
 
 } // namespace PHARE::amr
