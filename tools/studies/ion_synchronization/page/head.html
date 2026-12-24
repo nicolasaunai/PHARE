@@ -21,6 +21,7 @@ button{font:600 16px "Source Sans 3",sans-serif;min-height:44px;padding:0 18px;b
 figure{margin:0}figure p{margin:8px 0 0}.pic{background:var(--ice);border-radius:8px}.ice .pic{background:var(--bg)}
 .st{position:relative}.st img{display:block;width:100%;height:270px;image-rendering:auto}.st s{position:absolute;top:0;bottom:0;left:69.3%;border-left:2px dashed var(--today)}.ax{display:flex;justify-content:space-between;font-size:14px;color:var(--ink2)}
 .bar{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;align-items:center;margin:7px 0}.bar i{display:block;height:24px;border-radius:0 4px 4px 0;min-width:3px}.bar div{display:flex;align-items:center;gap:8px}
+.stp{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px 40px;align-items:center;margin-top:34px}@media(max-width:760px){.stp{grid-template-columns:minmax(0,1fr)}.stp>div{order:-1}}svg .big{font:700 24px "Source Sans 3",sans-serif}svg .md{font-size:18px}
 .k{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}
 .grid{border-collapse:separate;border-spacing:3px;width:100%;table-layout:fixed;font-size:16px}.grid th{font-weight:600;font-size:14px;color:var(--ink2);padding:2px;text-align:center}.grid th:first-child{width:4.6em;text-align:left}.grid td{height:42px;text-align:center;font-variant-numeric:tabular-nums;border-radius:4px;padding:0}
 table.t{border-collapse:collapse;width:100%;margin:8px 0 16px}.t th{text-align:start;font-weight:600;color:var(--ink2);font-size:15px}.t th,.t td{padding:9px 12px 9px 0;border-bottom:1px solid var(--line);vertical-align:top;font-variant-numeric:tabular-nums}
@@ -63,30 +64,57 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <section class="band ice"><div class="in"><h2>Why not pick at random, merge, or draw a Maxwellian?</h2>
 <p>A pure random pick is fair on average, but noisier. Merging and a Maxwellian change the plasma itself. The same cell, all 517 ions; "result" is the temperature past the border in the Mach 5 runs.</p>
 <div class="g3" id="cmp"></div>
-<p class="small" style="margin-top:20px">I tried nine methods. Those that keep real ions (<code>pair</code>, <code>random</code>, <code>cell</code>, <code>node</code>, <code>exact</code>) all give the right temperature within 1 to 3%. <code>cell</code>, <code>node</code> and <code>exact</code> then nudge the kept ions to make more quantities exact in each cell, with no visible gain here. Merging four ions into two runs 7% hot. Keeping every fine ion was only tested before PRs 1644 and 1646: the number of ions ran away.</p></div></section>
-<section class="band"><div class="in"><h2>A stricter version: what the mesh sees stays exact</h2>
-<p><code>pair</code> keeps the mass of a cell exact. But the mesh does not see ions, only what they leave on its nodes, and that still moves a little at each redraw. A second method, <code>shape</code>, keeps this exact too. It never moves an ion. It only shifts weight from some ions to others.</p>
-<p class="small">Blue bars: what each node of the cell receives. Dots: ions, bigger when heavier.</p>
-<div class="g3" id="shp"></div>
-<h3 style="margin-top:34px">Try it on 12 real ions</h3>
-<p>Each stem is an ion of the shock cell: its place in the cell (across) and its weight (up). Orange arrows show the next shift. Press until six are left and watch the table: the five sums do not move.</p>
-<svg id="demo" height="300" class="pic" role="img" aria-label="Twelve ions as stems whose height is their weight; ions disappear one by one while the sums on the two nodes stay the same"></svg>
-<div class="ctl"><button id="rm1">Remove one ion</button><button id="rs" class="o">Start again</button><span class="small" id="dn"></span></div>
-<table class="t"><thead><tr><th>Kept exact</th><th>12 ions</th><th>Now</th><th>One draw of <code>pair</code></th></tr></thead><tbody id="dt"></tbody></table>
-<p>Which way to push is drawn at random, with the right odds, so everything that is not in the table is still right on average. With the mass as the only sum and two ions, the method becomes <code>pair</code>.</p>
-<h3 style="margin-top:34px">It works in 1D, 2D and 3D, at a price</h3>
-<table class="t"><thead><tr><th></th><th>Ions kept</th><th>Exact sums</th><th>Density miss</th><th>Time per fine ion</th></tr></thead><tbody>
-<tr><td>1D</td><td>1 in 2</td><td>9</td><td>4% → 0</td><td>0.1 → 0.7 µs</td></tr>
-<tr><td>2D</td><td>1 in 4</td><td>17</td><td>8% → 0</td><td>0.2 → 5 µs</td></tr>
-<tr><td>3D</td><td>1 in 8</td><td>33</td><td>11% → 0</td><td>0.2 → 23 µs</td></tr></tbody></table>
-<p class="small">One redraw of a made-up cell that looks like the shock foot: two groups, unequal weights, 100 ions per fine cell. The sums are the density and the three fluxes on each node of the cell, and the energy. The arrows go from <code>pair</code> to <code>shape</code>.</p>
-<h3 style="margin-top:26px">The weights become uneven</h3>
-<p>Ten ions of very different weights are worth fewer than ten equal ones, so noise goes up in everything that is not kept exact. What the kept ions are worth, compared with <code>pair</code>:</p>
-<div id="eff"></div>
-<ul style="margin-top:18px"><li><b>Use <code>pair</code> first.</b> In the 1D shocks, two other methods that make the density and flux on the nodes exact gave no better temperature than <code>pair</code>.</li>
-<li><b><code>shape</code> could help</b> with few ions per cell, or in quiet plasmas where noise dominates. In the one 2D shock I ran, it did as well as <code>pair</code>, not better.</li>
-<li><b>It is written for interpolation order 1.</b> At order 3 in 3D it would need 257 sums, more than a cell of 100 ions can hold.</li></ul>
-<p class="small">The idea is known: <a href="https://arxiv.org/abs/1607.03755" style="color:inherit">Gonoskov (2022)</a> proposed this kind of reduction for particle-in-cell codes.</p></div></section>
+<p class="small" style="margin-top:20px">I tried nine methods, plus <code>shape</code>, explained next. Those that keep real ions (<code>pair</code>, <code>random</code>, <code>cell</code>, <code>node</code>, <code>exact</code>) all give the right temperature within 1 to 3%. <code>cell</code>, <code>node</code> and <code>exact</code> then nudge the kept ions to make more quantities exact in each cell, with no visible gain here. Merging four ions into two runs 7% hot. Keeping every fine ion was only tested before PRs 1644 and 1646: the number of ions ran away.</p></div></section>
+<section class="band"><div class="in"><h2>The <code>shape</code> method: remove ions without the mesh noticing</h2>
+<p><code>pair</code> removes half the ions and keeps the mass of each cell exact. <code>shape</code> goes further: it also keeps exact <b>what the ions leave on the mesh</b> through their shape function. Here is how, one step at a time, with numbers you can check by hand.</p>
+
+<div class="stp"><figure id="k1"></figure><div><h3>Step 1. A cell is a plank on two scales</h3>
+<p>Lay a plank on two scales and put a ball on it. The nearer scale carries more.</p>
+<p>A coarse cell works exactly like this. The plank is the cell, the ball is an ion, the two scales are the two nodes. The rule that shares the ball between the scales is the shape function.</p>
+<p><b>The mesh never sees the ball. It only reads the two scales.</b></p>
+<label class="small" for="pos">Move the ion:</label><input id="pos" type="range" min="0" max="100" value="25" style="width:100%"></div></div>
+
+<div class="stp"><figure id="k2"></figure><div><h3>Step 2. The problem with <code>pair</code></h3>
+<p>Two ions of weight 1: both scales read 1.</p>
+<p>Now <code>pair</code> keeps the left one and gives it both weights. The total is still 2, so the mass is right. But the scales now read 1.5 and 0.5.</p>
+<p><b>The mesh sees a different plasma</b>, although no mass was lost.</p></div></div>
+
+<h3 style="margin-top:44px">Step 3. With three ions, there is a way out</h3>
+<p>Three ions of weight 1, at one quarter, half and three quarters of the plank. The scales read 1.5 and 1.5. There are two ways to remove ions without moving the scales:</p>
+<div class="g3" id="k3"></div>
+<p style="margin-top:16px">No ion has moved. Only weights have changed hands. <b>The mesh cannot tell the three pictures apart.</b></p>
+
+<h3 style="margin-top:40px">Step 4. Which way? Draw it, with fair odds</h3>
+<p>Always choosing A would empty the middle of every cell. Always choosing B would fill it. So the choice is drawn at random: A two times in three, B one time in three. Why these odds? Look at the average weight of each ion:</p>
+<table class="t" style="max-width:640px"><thead><tr><th>Ion</th><th>Before</th><th>A, 2 in 3</th><th>B, 1 in 3</th><th>Average</th></tr></thead><tbody>
+<tr><td>Left</td><td>1</td><td>1.5</td><td>0</td><td><b>1</b></td></tr><tr><td>Middle</td><td>1</td><td>0</td><td>3</td><td><b>1</b></td></tr><tr><td>Right</td><td>1</td><td>1.5</td><td>0</td><td><b>1</b></td></tr></tbody></table>
+<p>On average, every ion keeps the weight it had. So whatever the scales do not measure, such as the detailed velocities, is still right on average. This is the same fairness as the coin in <code>pair</code>.</p>
+
+<h3 style="margin-top:40px">Step 5. More things to keep, more scales</h3>
+<p>The mesh reads more than the density. Each node also receives the ion flux, which is weight times velocity, in three directions. That makes four readings per node. I add one for the energy of the cell.</p>
+<div class="g3" id="k5"></div>
+<p style="margin-top:16px"><b>The rule:</b> to hold some number of readings still, you need one more ion than readings. In step 3, two readings needed three ions. In 1D, nine readings need ten ions. The code finds which weights to raise and which to lower by solving a small set of equations.</p>
+<p>It takes ions with similar velocities together, as <code>pair</code> does, so that what is not measured changes little.</p>
+
+<h3 style="margin-top:40px">Step 6. Repeat until enough ions are gone</h3>
+<p>Try it on 12 real ions from the shock. Each blue bar is an ion: its place on the plank, and its weight as a height. The orange arrows show the next change: some weights go up, others go down, until one reaches zero and that ion is gone.</p>
+<svg id="demo" height="310" class="pic" role="img" aria-label="Twelve ions as bars whose height is their weight; ions disappear one by one while the readings stay the same"></svg>
+<div class="ctl"><button id="rm1">Remove one ion</button><button id="rs" class="o">Start again</button><span class="small" id="dn" aria-live="polite"></span></div>
+<table class="t"><thead><tr><th>Reading</th><th>At the start</th><th>Now</th><th>If <code>pair</code> had done it</th></tr></thead><tbody id="dt"></tbody></table>
+<p>To keep it readable, this demo holds five readings: density and flux along x on each node, and the energy. Six ions are left at the end, and the column "Now" has not moved.</p>
+
+<h3 style="margin-top:44px">So, <code>pair</code> or <code>shape</code>?</h3>
+<table class="t"><thead><tr><th></th><th><code>pair</code></th><th><code>shape</code></th></tr></thead><tbody>
+<tr><td>Always exact</td><td>Mass of the cell</td><td>Density and flux on every node, energy of the cell</td></tr>
+<tr><td>Right on average</td><td>Everything else</td><td>Everything else</td></tr>
+<tr><td>Density miss on the nodes, one redraw (1D, 2D, 3D)</td><td>4%, 8%, 11%</td><td>0, 0, 0</td></tr>
+<tr><td>Temperature error past the shock, 1D, seven seeds</td><td>+2.5% (0 to 4.9%)</td><td>+2.5% (0.8 to 5.4%)</td></tr>
+<tr><td>Same, 2D</td><td>+1.6% (two seeds)</td><td>+2.3% (one seed)</td></tr>
+<tr><td>What the kept ions are worth (1D, 2D, 3D)</td><td>100%</td><td>76%, 55%, 57%</td></tr>
+<tr><td>Time per fine ion (1D, 2D, 3D)</td><td>0.1, 0.2, 0.2 µs</td><td>0.7, 5, 23 µs</td></tr></tbody></table>
+<p><b>In the shocks they do equally well.</b> The error of today's code comes from hidden ions with wrong velocities, and any fair redraw from the fine ions cures that. What <code>shape</code> removes is the small noise that the redraw itself adds on the mesh.</p>
+<p>It has a price: the weights become very different from one ion to the next. Ten such ions are worth fewer than ten equal ones, so what is not kept exact gets noisier. I would use <code>pair</code>, and try <code>shape</code> with few ions per cell or in quiet plasmas, where noise matters most. Neither is tested yet.</p>
+<p class="small">Density miss, worth and time come from one redraw of a made-up cell that looks like the shock: two groups, unequal weights, 100 ions per fine cell. <code>shape</code> is written for interpolation order 1. At order 3 in 3D it would have 257 readings to hold, more than a cell of 100 ions allows. <a href="https://arxiv.org/abs/1607.03755" style="color:inherit">Gonoskov (2022)</a> proposed this kind of reduction for particle-in-cell codes.</p></div></section>
 <section class="band ice"><div class="in"><h2>Now and then is enough</h2>
 <p>Temperature error past the border at Mach 5, when the coarse ions are redrawn every…</p>
 <div id="cad"></div>
@@ -115,7 +143,7 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <table class="t" style="margin-top:22px"><thead><tr><th>Coarse ions</th><th>Temperature error</th><th>Density error</th><th>Coarse ions per hidden cell</th><th>Run time</th></tr></thead><tbody>
 <tr><td>Today</td><td><b>−32%, −34%</b></td><td><b>+13%, +16%</b></td><td>87</td><td>7 min</td></tr>
 <tr><td><code>pair</code>, keeps 1 in 4</td><td>+1.6%, +1.6%</td><td>−0.4%, +0.2%</td><td>81</td><td>10 min</td></tr>
-<tr><td><code>shape</code>, keeps 1 in 4</td><td>+2.3%</td><td>−1.3%</td><td>83</td><td>8 min</td></tr>
+<tr><td><code>shape</code>, keeps 1 in 4</td><td>+2.3% (one seed)</td><td>−1.3%</td><td>83</td><td>8 min</td></tr>
 <tr><td><code>pair</code>, keeps 1 in 2</td><td>+2.5%</td><td>−1.0%</td><td><b>654</b></td><td><b>27 min</b></td></tr></tbody></table>
 <p>The last row shows why the number kept must follow the dimension: with one in two, ions pile up on both levels and the run is four times slower than today's.</p>
 <p class="small">One value per seed, against two runs with fine cells everywhere, 2 to 20 d<sub>i</sub> past the border, t = 13 to 20. 50 ions per cell at the start. <code>pair</code> redraws at every step, <code>shape</code> every 10 steps. Run times are rough: four runs shared the machine.</p></div></section>

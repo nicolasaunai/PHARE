@@ -1,0 +1,7 @@
+A_shape_s1 mode=shape seed=1
+A_shape_s2 mode=shape seed=2
+A_shape_s3 mode=shape seed=3
+A_shape_s4 mode=shape seed=4
+A_shape_s5 mode=shape seed=5
+A_shape_s6 mode=shape seed=6
+A_shape_s7 mode=shape seed=7
