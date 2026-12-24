@@ -11,7 +11,8 @@
 //                         maxwell | copy
 //   PHARE_ION_SYNC_ROUNDS n     : random, pair, shape keep one ion in 2^n (default: dimension)
 //   PHARE_ION_SYNC_BAND   n > 0 : only the coarse cells within n cells of the level border
-//   PHARE_ION_SYNC_EVERY  k     : once every k synchronizations
+//   PHARE_ION_SYNC_EVERY  k     : once every k synchronizations of each level
+//   PHARE_ION_SYNC_LOG    1     : print the levels and the ion counts of each redraw
 //   PHARE_ION_SYNC_SEED
 
 #include "core/utilities/box/box.hpp"
@@ -26,6 +27,7 @@
 #include <string>
 #include <vector>
 #include <cstdlib>
+#include <iostream>
 #include <algorithm>
 #include <stdexcept>
 
@@ -657,7 +659,8 @@ public:
     template<typename Level>
     void operator()(HybridModel& model, Level& fine, Level& coarse)
     {
-        if (!active() or (++count_ % every_) != 0)
+        // one instance serves all levels, each of them has its own count
+        if (!active() or (++count_[coarse.getLevelNumber()] % every_) != 0)
             return;
         if (mpi::size() > 1)
             throw std::runtime_error("PHARE_ION_SYNC works on one MPI rank only");
@@ -709,8 +712,19 @@ public:
                 ++i;
             }
         }
+        auto count = [&]() {
+            std::size_t n = 0;
+            for (auto const& cells : drawn)
+                for (auto const& [_, inCell] : cells)
+                    n += inCell.size();
+            return n;
+        };
+        auto const nFine = log_ ? count() : 0;
         for (auto& cells : drawn)
             coarsen_(cells);
+        if (log_)
+            std::cout << "ION_SYNC L" << fine.getLevelNumber() << " to L"
+                      << coarse.getLevelNumber() << " ions " << nFine << " to " << count() << "\n";
 
         for (auto& patch : coarse)
         {
@@ -740,7 +754,8 @@ private:
     std::string mode_ = env_("PHARE_ION_SYNC", "none");
     int band_         = std::stoi(env_("PHARE_ION_SYNC_BAND", "0"));
     int every_        = std::stoi(env_("PHARE_ION_SYNC_EVERY", "1"));
-    long count_       = 0;
+    bool log_         = env_("PHARE_ION_SYNC_LOG", "0") == "1";
+    std::map<int, long> count_;
     Coarsener coarsen_{mode_, std::stoul(env_("PHARE_ION_SYNC_SEED", "1")),
                        std::stoul(env_("PHARE_ION_SYNC_ROUNDS", std::to_string(dim)))};
 };

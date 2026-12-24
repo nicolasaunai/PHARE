@@ -3,14 +3,14 @@ usage: shock.py name key=value ...   (values are python literals)"""
 import os, sys, json, ast, time
 P = dict(resE=0, mode="none", band=0, every=1, seed=1, mach=5.0, Ti=0.33, Te=0.2, theta=90.0, ppc=100,
          dx=0.5, dt=0.01, tend=30.0, behind=8.0, ahead=12.0, level="fine", order=1,
-         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0)
+         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0, behind1=18.0, ahead1=22.0, log=0, nlev=2)
 name = sys.argv[1]
 for a in sys.argv[2:]:
     k, v = a.split("=", 1)
     assert k in P, k
     try: P[k] = type(P[k])(ast.literal_eval(v)) if not isinstance(P[k], str) else v
     except ValueError: P[k] = v
-os.environ.update(PHARE_IONS_FEEL_RESISTIVE_E=str(P["resE"]), PHARE_ION_SYNC=P["mode"], PHARE_ION_SYNC_BAND=str(P["band"]),
+os.environ.update(PHARE_ION_SYNC_LOG=str(P["log"]), PHARE_IONS_FEEL_RESISTIVE_E=str(P["resE"]), PHARE_ION_SYNC=P["mode"], PHARE_ION_SYNC_BAND=str(P["band"]),
                   PHARE_ION_SYNC_EVERY=str(P["every"]), PHARE_ION_SYNC_SEED=str(P["seed"]))
 import numpy as np
 from scipy.optimize import brentq, fsolve
@@ -58,8 +58,11 @@ kw = {}
 if P["level"] == "fine":
     i0 = int(round((x0 - P["behind"])/dx)); i1 = int(round((x0 + P["ahead"])/dx)) - 1
     kw = dict(refinement_boxes={"L0": {"B0": [(i0,), (i1,)]}})
+if P["level"] == "three":  # level 1 from -behind1 to ahead1, level 2 from -behind to ahead
+    b = lambda lo, hi, h: [(int(round((x0 - lo)/h)),), (int(round((x0 + hi)/h)) - 1,)]
+    kw = dict(refinement_boxes={"L0": {"B0": b(P["behind1"], P["ahead1"], dx)}, "L1": {"B0": b(P["behind"], P["ahead"], dx/2)}})
 if P["level"] == "tagging":
-    kw = dict(refinement="tagging", max_nbr_levels=2, tagging_threshold=P["tag"], tag_buffer=8, clustering="tile")
+    kw = dict(refinement="tagging", max_nbr_levels=P["nlev"], tagging_threshold=P["tag"], tag_buffer=8, clustering="tile")
 out = f"runs/{name}"; os.makedirs(out, exist_ok=True)
 sim = ph.Simulation(time_step=P["dt"], final_time=P["tend"], cells=n, dl=dx, interp_order=P["order"],
     refined_particle_nbr=2, resistivity=P["eta"], hyper_resistivity=P["nu"], hyper_mode="constant",

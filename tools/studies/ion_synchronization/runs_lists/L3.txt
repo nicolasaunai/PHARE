@@ -1,0 +1,17 @@
+L3_none_s1 level=three mode=none seed=1 dx=1.0 dt=0.04 every_out=0.4
+L3_none_s2 level=three mode=none seed=2 dx=1.0 dt=0.04 every_out=0.4
+L3_none_s3 level=three mode=none seed=3 dx=1.0 dt=0.04 every_out=0.4
+L3_none_s4 level=three mode=none seed=4 dx=1.0 dt=0.04 every_out=0.4
+L3_pair_s1 level=three mode=pair seed=1 dx=1.0 dt=0.04 every_out=0.4
+L3_pair_s2 level=three mode=pair seed=2 dx=1.0 dt=0.04 every_out=0.4
+L3_pair_s3 level=three mode=pair seed=3 dx=1.0 dt=0.04 every_out=0.4
+L3_pair_s4 level=three mode=pair seed=4 dx=1.0 dt=0.04 every_out=0.4
+L3_pair_s5 level=three mode=pair seed=5 dx=1.0 dt=0.04 every_out=0.4
+L3_shape_s1 level=three mode=shape seed=1 dx=1.0 dt=0.04 every_out=0.4
+L3_shape_s2 level=three mode=shape seed=2 dx=1.0 dt=0.04 every_out=0.4
+L3_shape_s3 level=three mode=shape seed=3 dx=1.0 dt=0.04 every_out=0.4
+MV3_none level=tagging nlev=3 mode=none seed=1 dx=1.0 dt=0.04 every_out=0.4 shift=1.0
+MV3_pair level=tagging nlev=3 mode=pair seed=1 dx=1.0 dt=0.04 every_out=0.4 shift=1.0
+U1_s1 level=uniform seed=1 dx=2.0 dt=0.04 every_out=0.4
+U1_s2 level=uniform seed=2 dx=2.0 dt=0.04 every_out=0.4
+U1_s3 level=uniform seed=3 dx=2.0 dt=0.04 every_out=0.4
