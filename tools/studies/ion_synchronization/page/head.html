@@ -60,9 +60,9 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <table class="t"><thead><tr><th>In this cell</th><th>Before</th><th>This draw</th><th>Average of all draws</th></tr></thead><tbody id="score"></tbody></table>
 <p>The mass never moves. The others miss a little on each draw, in a random direction, so the misses cancel: press the second button and watch the last column return to the first.</p>
 <p class="small">48 of this cell's 517 fine ions, all of equal weight. The page runs the prototype's algorithm in two velocity directions; the code uses all three. If two ions have weights a and b, the first is kept with probability a/(a+b), and whichever is kept gets the weight a+b. The average is then right for any quantity.</p></div></section>
-<section class="band ice"><div class="in"><h2>Why not merge them, or draw a Maxwellian?</h2>
-<p>Because a shocked plasma is not a blob. The same cell, all 517 ions, treated four ways:</p>
-<div class="g2" id="cmp"></div>
+<section class="band ice"><div class="in"><h2>Why not pick at random, merge, or draw a Maxwellian?</h2>
+<p>A pure random pick is fair on average, but noisier. Merging and a Maxwellian change the plasma itself. The same cell, all 517 ions; "result" is the temperature past the border in the Mach 5 runs.</p>
+<div class="g3" id="cmp"></div>
 <p class="small" style="margin-top:20px">I tried nine methods. Those that keep real ions (<code>pair</code>, <code>random</code>, <code>cell</code>, <code>node</code>, <code>exact</code>) all give the right temperature within 1 to 3%. <code>cell</code>, <code>node</code> and <code>exact</code> then nudge the kept ions to make more quantities exact in each cell, with no visible gain here. Merging four ions into two runs 7% hot. Keeping every fine ion was only tested before PRs 1644 and 1646: the number of ions ran away.</p></div></section>
 <section class="band"><div class="in"><h2>Now and then is enough</h2>
 <p>Temperature error past the border at Mach 5, when the coarse ions are redrawn every…</p>

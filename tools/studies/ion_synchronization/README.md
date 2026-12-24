@@ -13,6 +13,7 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `page_data.py`, `page_data_charts.py`, then `page_data_maps.py` write `page/data2.json` for the web page, from two runs with
   `parts=1.0` (ion dumps, read by `particles.py`) named `PH_none` and `PH_pair`. The page is `page/head.html`,
   `const D=<data2.json>;` and `page/tail.html` put end to end.
+- `redraw_noise.py`: how much one redraw of a real cell misses, random against pair.
 - `identities.py`: sympy proofs of what the methods conserve. `unit.cpp`: the same, on particles.
 
 Environment variables of the prototype: `PHARE_ION_SYNC` (none, random, pair, merge2, merge4, cell,
