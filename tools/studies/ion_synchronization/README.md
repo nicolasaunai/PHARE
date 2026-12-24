@@ -10,7 +10,7 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
   `SCRIPT=smooth.py` for the lists S, SR and SE.
 - `digest.py` summarizes the shock runs, `tabB.py`, `tabS.py`, `rest.py`, `friction.py` print the
   tables, `data.py` writes the data of the parameter map in `page/data.json`.
-- `page_data.py` then `page_data_charts.py` write `page/data2.json` for the web page, from two runs with
+- `page_data.py`, `page_data_charts.py`, then `page_data_maps.py` write `page/data2.json` for the web page, from two runs with
   `parts=1.0` (ion dumps, read by `particles.py`) named `PH_none` and `PH_pair`. The page is `page/head.html`,
   `const D=<data2.json>;` and `page/tail.html` put end to end.
 - `identities.py`: sympy proofs of what the methods conserve. `unit.cpp`: the same, on particles.
