@@ -25,6 +25,7 @@
 #include <SAMRAI/hier/CoarsenOperator.h>
 
 #include <map>
+#include <span>
 #include <cmath>
 #include <array>
 #include <tuple>
@@ -95,6 +96,22 @@ public:
     {
         if (mode_ == "copy")
             return;
+        if (mode_ == "pair")
+        {
+            for (auto& [cell, ions] : cells)
+            {
+                std::vector<Light> light;
+                for (auto const& p : ions)
+                    light.push_back(lightOf(p, light.size()));
+                Particles out;
+                drawGroups(light, ions, rounds_, seedOf(cell), [&](auto index, double weight) {
+                    out.push_back(ions[index]);
+                    out.back().weight = weight;
+                });
+                ions = std::move(out);
+            }
+            return;
+        }
         Cells const fine = mode_ == "node" ? cells : Cells{};
 
         for (auto& [cell, ions] : cells)
@@ -106,7 +123,7 @@ public:
             });
             if (mode_ == "random")
                 random_(ions);
-            else if (mode_ == "pair" or mode_ == "node")
+            else if (mode_ == "node")
                 pairs_(ions);
             else if (mode_ == "shape")
                 shape_(ions);
@@ -127,41 +144,46 @@ public:
             node_(fine, cells);
     }
 
-    // what the pairs need of an ion, small because it is moved around a lot
+    // what the cuts need of an ion, small because it is moved around a lot
     struct Light
     {
-        Vec3 v;
+        std::array<float, 3> v;
+        std::uint32_t index; // in the array of ions
         double weight;
-        std::size_t index; // in the array of ions
     };
 
-    // `pair` for the ions of one cell. Same rule as pairs_, but the ions are not sorted first: the
-    // cuts do not depend on the order of the ions in memory, and neither does the order given to
-    // the two ions of a pair
-    static void drawPairs(std::vector<Light>& ions, auto const& all, std::size_t const rounds,
-                          std::uint64_t const seed)
+    static Light lightOf(Particle_t const& p, std::size_t const index)
+    {
+        return {
+            {static_cast<float>(p.v[0]), static_cast<float>(p.v[1]), static_cast<float>(p.v[2])},
+            static_cast<std::uint32_t>(index),
+            p.weight};
+    }
+
+    // `pair` for the ions of one cell, in one go: cut them into groups of 2^rounds ions close in
+    // velocity, keep one ion of each group with a probability proportional to its weight, and give
+    // it the weight of the group. This has the same probabilities as drawing in pairs `rounds`
+    // times. The result does not depend on the order of the ions in memory.
+    // Calls keep(index, weight) for each ion kept
+    static void drawGroups(std::span<Light> const ions, auto const& all, std::size_t const rounds,
+                           std::uint64_t const seed, auto&& keep)
     {
         SplitMix64 rng{seed};
-        std::uniform_real_distribution<double> uniform{0, 1};
-
-        for (std::size_t r = 0; r < rounds; ++r)
-        {
-            cut_(ions.begin(), ions.end(), all);
-            std::size_t kept = 0, i = 0;
-            for (; i + 1 < ions.size(); i += 2)
-            {
-                bool const swapped = before_(ions[i + 1], ions[i], 0, all);
-                auto const& p      = ions[i + swapped];
-                auto const& q      = ions[i + !swapped];
-                double const w     = p.weight + q.weight;
-                auto one           = uniform(rng) * w < p.weight ? p : q;
-                one.weight         = w;
-                ions[kept++]       = one;
-            }
-            if (i < ions.size())
-                ions[kept++] = ions[i];
-            ions.resize(kept);
-        }
+        auto const draw = [&](auto const b, auto const e) {
+            for (auto it = b + 1; it < e; ++it) // a few ions at most
+                for (auto k = it; k != b and before_(*k, *(k - 1), 0, all); --k)
+                    std::iter_swap(k, k - 1);
+            double weight = 0;
+            for (auto it = b; it != e; ++it)
+                weight += it->weight;
+            double x = std::uniform_real_distribution<double>{0, weight}(rng);
+            auto one = b;
+            while (one + 1 != e and x >= one->weight)
+                x -= (one++)->weight;
+            keep(one->index, weight);
+        };
+        if (!ions.empty())
+            cut_(ions.begin(), ions.end(), std::ptrdiff_t{1} << rounds, all, draw);
     }
 
     struct Moments
@@ -241,16 +263,19 @@ private:
         if (p.v[axis] != q.v[axis])
             return p.v[axis] < q.v[axis];
         auto const &a = all[p.index], &b = all[q.index];
-        return std::tie(a.v, a.iCell, a.delta, p.weight) < std::tie(b.v, b.iCell, b.delta, q.weight);
+        return std::tie(a.v, a.iCell, a.delta, a.weight)
+               < std::tie(b.v, b.iCell, b.delta, b.weight);
     }
 
-    // order_ for light ions
-    static void cut_(auto const b, auto const e, auto const& all)
+    // recursive median cuts along the axis of largest spread, as in order_, down to groups of
+    // `size` ions, the last one may be smaller
+    static void cut_(auto const b, auto const e, std::ptrdiff_t const size, auto const& all,
+                     auto const& group)
     {
         auto const n = std::distance(b, e);
-        if (n <= 2)
-            return;
-        Vec3 lo = b->v, hi = b->v;
+        if (n <= size)
+            return group(b, e);
+        auto lo = b->v, hi = b->v;
         for (auto it = b + 1; it != e; ++it)
             for (int i = 0; i < 3; ++i)
             {
@@ -261,13 +286,13 @@ private:
         for (int i = 1; i < 3; ++i)
             if (hi[i] - lo[i] > hi[axis] - lo[axis])
                 axis = i;
-        auto const mid = b + 2 * ((n / 2 + 1) / 2);
-        if (mid == e)
-            return;
-        std::nth_element(b, mid, e,
-                         [&](auto const& p, auto const& q) { return before_(p, q, axis, all); });
-        cut_(b, mid, all);
-        cut_(mid, e, all);
+        auto const groups = (n + size - 1) / size;
+        auto const mid    = b + size * ((groups + 1) / 2);
+        if (mid < e)
+            std::nth_element(
+                b, mid, e, [&](auto const& p, auto const& q) { return before_(p, q, axis, all); });
+        cut_(b, mid, size, all, group);
+        cut_(mid, e, size, all, group);
     }
 
     // of two ions close in velocity keep one, drawn with a probability proportional to its
@@ -902,31 +927,29 @@ private:
             ++start[cellOf(p.iCell) + 1];
         for (std::size_t c = 0; c < nCells; ++c)
             start[c + 1] += start[c];
-        std::vector<std::size_t> sorted(from.size()), next(start.begin(), start.end() - 1);
+        // one pass over the ions, which are large and in no particular order
+        std::vector<typename Coarsener::Light> sorted(from.size());
+        std::vector<std::size_t> next(start.begin(), start.end() - 1);
         for (std::size_t i = 0; i < from.size(); ++i)
-            sorted[next[cellOf(from[i].iCell)]++] = i;
+            sorted[next[cellOf(from[i].iCell)]++] = Coarsener::lightOf(from[i], i);
 
         std::size_t nFine = 0;
         to.reserve((from.size() >> state_->rounds) + nCells);
-        std::vector<typename Coarsener::Light> ions;
         for (std::size_t c = 0; c < nCells; ++c)
         {
-            if (start[c] == start[c + 1])
+            std::span const ions{sorted.data() + start[c], start[c + 1] - start[c]};
+            if (ions.empty())
                 continue;
-            auto const cell = Coarsener::toCoarseMesh(from[sorted[start[c]]]).iCell;
+            auto const cell = Coarsener::toCoarseMesh(from[ions[0].index]).iCell;
             if (!replaced(cell))
                 continue;
-            ions.clear();
-            for (auto k = start[c]; k < start[c + 1]; ++k)
-                ions.push_back({from[sorted[k]].v, from[sorted[k]].weight, sorted[k]});
             nFine += ions.size();
-            Coarsener::drawPairs(ions, from, state_->rounds, seedOf(cell));
-            for (auto const& ion : ions)
-            {
-                auto p   = from[ion.index];
-                p.weight = ion.weight;
-                to.push_back(Coarsener::toCoarseMesh(p));
-            }
+            Coarsener::drawGroups(ions, from, state_->rounds, seedOf(cell),
+                                  [&](auto const index, double const weight) {
+                                      auto p   = from[index];
+                                      p.weight = weight;
+                                      to.push_back(Coarsener::toCoarseMesh(p));
+                                  });
         }
         return nFine;
     }
