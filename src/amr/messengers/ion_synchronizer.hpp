@@ -127,6 +127,43 @@ public:
             node_(fine, cells);
     }
 
+    // what the pairs need of an ion, small because it is moved around a lot
+    struct Light
+    {
+        Vec3 v;
+        double weight;
+        std::size_t index; // in the array of ions
+    };
+
+    // `pair` for the ions of one cell. Same rule as pairs_, but the ions are not sorted first: the
+    // cuts do not depend on the order of the ions in memory, and neither does the order given to
+    // the two ions of a pair
+    static void drawPairs(std::vector<Light>& ions, auto const& all, std::size_t const rounds,
+                          std::uint64_t const seed)
+    {
+        SplitMix64 rng{seed};
+        std::uniform_real_distribution<double> uniform{0, 1};
+
+        for (std::size_t r = 0; r < rounds; ++r)
+        {
+            cut_(ions.begin(), ions.end(), all);
+            std::size_t kept = 0, i = 0;
+            for (; i + 1 < ions.size(); i += 2)
+            {
+                bool const swapped = before_(ions[i + 1], ions[i], 0, all);
+                auto const& p      = ions[i + swapped];
+                auto const& q      = ions[i + !swapped];
+                double const w     = p.weight + q.weight;
+                auto one           = uniform(rng) * w < p.weight ? p : q;
+                one.weight         = w;
+                ions[kept++]       = one;
+            }
+            if (i < ions.size())
+                ions[kept++] = ions[i];
+            ions.resize(kept);
+        }
+    }
+
     struct Moments
     {
         double w = 0;
@@ -196,6 +233,41 @@ private:
                          [&](auto const& p, auto const& q) { return p.v[axis] < q.v[axis]; });
         order_(b, mid);
         order_(mid, e);
+    }
+
+    // total order along an axis. Ions split from the same one have the same velocity
+    static bool before_(Light const& p, Light const& q, int const axis, auto const& all)
+    {
+        if (p.v[axis] != q.v[axis])
+            return p.v[axis] < q.v[axis];
+        auto const &a = all[p.index], &b = all[q.index];
+        return std::tie(a.v, a.iCell, a.delta, p.weight) < std::tie(b.v, b.iCell, b.delta, q.weight);
+    }
+
+    // order_ for light ions
+    static void cut_(auto const b, auto const e, auto const& all)
+    {
+        auto const n = std::distance(b, e);
+        if (n <= 2)
+            return;
+        Vec3 lo = b->v, hi = b->v;
+        for (auto it = b + 1; it != e; ++it)
+            for (int i = 0; i < 3; ++i)
+            {
+                lo[i] = std::min(lo[i], it->v[i]);
+                hi[i] = std::max(hi[i], it->v[i]);
+            }
+        int axis = 0;
+        for (int i = 1; i < 3; ++i)
+            if (hi[i] - lo[i] > hi[axis] - lo[axis])
+                axis = i;
+        auto const mid = b + 2 * ((n / 2 + 1) / 2);
+        if (mid == e)
+            return;
+        std::nth_element(b, mid, e,
+                         [&](auto const& p, auto const& q) { return before_(p, q, axis, all); });
+        cut_(b, mid, all);
+        cut_(mid, e, all);
     }
 
     // of two ions close in velocity keep one, drawn with a probability proportional to its
@@ -771,19 +843,10 @@ public:
             if (fineBox.lower[d] != 2 * box.lower[d] or fineBox.upper[d] != 2 * box.upper[d] + 1)
                 throw std::runtime_error("PHARE_ION_SYNC: a fine patch cuts a coarse cell");
 
+        auto const level    = fine.getPatchLevelNumber();
         auto const replaced = state_->replacedIn(box);
-        typename Coarsener::Cells cells;
-        std::size_t nFine = 0;
-        for (auto const& p : from)
-            if (auto const c = Coarsener::toCoarseMesh(p); replaced(c.iCell))
-            {
-                cells[c.iCell].push_back(c);
-                ++nFine;
-            }
-
-        auto const level = fine.getPatchLevelNumber();
-        Coarsener{state_->mode, state_->rounds}(cells, [&](auto const& cell) {
-            // the draw of a cell depends neither on the patches nor on the ranks
+        // the draw of a cell depends neither on the patches nor on the ranks
+        auto const seedOf = [&](auto const& cell) {
             std::uint64_t h = state_->seed;
             auto mix        = [&](std::uint64_t v) { h = SplitMix64{h ^ v}(); };
             mix(population_);
@@ -792,12 +855,26 @@ public:
             for (auto const c : cell)
                 mix(static_cast<std::uint64_t>(static_cast<std::int64_t>(c)));
             return h;
-        });
+        };
 
         to.clear();
-        for (auto const& [_, ions] : cells)
-            for (auto const& p : ions)
-                to.push_back(p);
+        std::size_t nFine = 0;
+        if (state_->mode == "pair")
+            nFine = pairs_(from, to, box, replaced, seedOf);
+        else
+        {
+            typename Coarsener::Cells cells;
+            for (auto const& p : from)
+                if (auto const c = Coarsener::toCoarseMesh(p); replaced(c.iCell))
+                {
+                    cells[c.iCell].push_back(c);
+                    ++nFine;
+                }
+            Coarsener{state_->mode, state_->rounds}(cells, seedOf);
+            for (auto const& [_, ions] : cells)
+                for (auto const& p : ions)
+                    to.push_back(p);
+        }
 
         if (state_->log)
             std::cout << "ION_SYNC L" << level << " to L" << level - 1 << " ions " << nFine
@@ -805,6 +882,55 @@ public:
     }
 
 private:
+    // groups the fine ions by coarse cell, then draws in each. Returns the number of ions read
+    std::size_t pairs_(auto const& from, auto& to, auto const& box, auto const& replaced,
+                       auto const& seedOf) const
+    {
+        std::size_t nCells = 1;
+        std::array<std::size_t, dim> shape;
+        for (std::size_t d = 0; d < dim; ++d)
+            nCells *= shape[d] = box.upper[d] - box.lower[d] + 1;
+        auto const cellOf = [&](auto const& fineCell) {
+            std::size_t c = 0;
+            for (std::size_t d = 0; d < dim; ++d) // fine patches start on a coarse cell
+                c = c * shape[d] + (fineCell[d] - 2 * box.lower[d]) / 2;
+            return c;
+        };
+
+        std::vector<std::size_t> start(nCells + 1, 0);
+        for (auto const& p : from)
+            ++start[cellOf(p.iCell) + 1];
+        for (std::size_t c = 0; c < nCells; ++c)
+            start[c + 1] += start[c];
+        std::vector<std::size_t> sorted(from.size()), next(start.begin(), start.end() - 1);
+        for (std::size_t i = 0; i < from.size(); ++i)
+            sorted[next[cellOf(from[i].iCell)]++] = i;
+
+        std::size_t nFine = 0;
+        to.reserve((from.size() >> state_->rounds) + nCells);
+        std::vector<typename Coarsener::Light> ions;
+        for (std::size_t c = 0; c < nCells; ++c)
+        {
+            if (start[c] == start[c + 1])
+                continue;
+            auto const cell = Coarsener::toCoarseMesh(from[sorted[start[c]]]).iCell;
+            if (!replaced(cell))
+                continue;
+            ions.clear();
+            for (auto k = start[c]; k < start[c + 1]; ++k)
+                ions.push_back({from[sorted[k]].v, from[sorted[k]].weight, sorted[k]});
+            nFine += ions.size();
+            Coarsener::drawPairs(ions, from, state_->rounds, seedOf(cell));
+            for (auto const& ion : ions)
+            {
+                auto p   = from[ion.index];
+                p.weight = ion.weight;
+                to.push_back(Coarsener::toCoarseMesh(p));
+            }
+        }
+        return nFine;
+    }
+
     std::shared_ptr<State const> state_;
     std::size_t population_;
 };
@@ -866,16 +992,25 @@ public:
         auto& ions = model.state.ions;
         for (auto& patch : coarse)
         {
-            auto _              = model.resourcesManager->setOnPatch(*patch, ions);
-            auto const replaced = state_->replacedIn(phare_box_from<dim>(patch->getBox()));
+            auto const box      = phare_box_from<dim>(patch->getBox());
+            auto const replaced = state_->replacedIn(box);
+            std::size_t covered = 0, all = 0;
+            visit_(box, [&](auto const& cell) {
+                covered += replaced(cell);
+                ++all;
+            });
+            if (covered == 0)
+                continue;
+
+            auto _ = model.resourcesManager->setOnPatch(*patch, ions);
             for (auto& pop : ions)
             {
                 auto& domain = pop.domainParticles();
                 std::vector<core::Particle<dim>> kept;
-                kept.reserve(domain.size());
-                for (auto const& p : domain)
-                    if (!replaced(p.iCell))
-                        kept.push_back(p);
+                if (covered < all)
+                    for (auto const& p : domain)
+                        if (!replaced(p.iCell))
+                            kept.push_back(p);
                 domain.clear();
                 for (auto const& p : kept)
                     domain.push_back(p);
@@ -886,6 +1021,15 @@ public:
     }
 
 private:
+    static void visit_(auto const& box, auto&& fn, std::array<int, dim> cell = {},
+                       std::size_t const d = 0)
+    {
+        if (d == dim)
+            return fn(cell);
+        for (cell[d] = box.lower[d]; cell[d] <= box.upper[d]; ++cell[d])
+            visit_(box, fn, cell, d + 1);
+    }
+
     std::shared_ptr<IonSyncState<dim>> state_ = std::make_shared<IonSyncState<dim>>();
     SynchronizerPool<ResourcesManagerT> synchronizers_;
 };
