@@ -135,7 +135,7 @@ BAND_ENDS = 40.0
 # Cells of the coarser level between the tags and the border: after a regrid, and always. mercury_level_edges.py asks for 5
 # from a slow front. Not more than 6 after a regrid: the bow shock of the start crosses the border of level 2, ahead of the
 # magnetopause, and must do it while it is fast, within 27 d_i of the dipole. With 6 and the tiles of the clustering level 2
-# begins at 25; with 8 it began at 29, and held the shock at 30 from t = 9 on
+# begins at 25; with 8 it began at 29, and held the shock at 30 from t = 13 on
 TAG_BUFFER = 6
 REGRID_MARGIN = level_edges.NEAREST_BORDER_CELLS
 # Of level 1, 2, 3, in d_i^2, planet included, and their mean density. Estimate from dumps of showcase, t = 6 to 150
