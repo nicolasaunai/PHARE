@@ -1,0 +1,6 @@
+PH_uniform level=uniform seed=1 parts=5.0
+PH_uniform2 level=uniform seed=2 parts=5.0
+PH_shape mode=shape seed=1 parts=5.0
+CC_coarse_s1 level=uniform dx=1.0 seed=1
+CC_coarse_s2 level=uniform dx=1.0 seed=2
+CC_coarse_s3 level=uniform dx=1.0 seed=3

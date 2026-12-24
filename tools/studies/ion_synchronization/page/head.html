@@ -23,14 +23,14 @@ figure{margin:0}figure p{margin:8px 0 0}.pic{background:var(--ice);border-radius
 .bar{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;align-items:center;margin:7px 0}.bar i{display:block;height:24px;border-radius:0 4px 4px 0;min-width:3px}.bar div{display:flex;align-items:center;gap:8px}
 .stp{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px 40px;align-items:center;margin-top:34px}@media(max-width:760px){.stp{grid-template-columns:minmax(0,1fr)}.stp>div{order:-1}}svg .big{font:700 24px "Source Sans 3",sans-serif}svg .md{font-size:18px}
 .k{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}
-.grid{border-collapse:separate;border-spacing:3px;width:100%;table-layout:fixed;font-size:16px}.grid th{font-weight:600;font-size:14px;color:var(--ink2);padding:2px;text-align:center}.grid th:first-child{width:4.6em;text-align:left}.grid td{height:42px;text-align:center;font-variant-numeric:tabular-nums;border-radius:4px;padding:0}
+.grid{border-collapse:separate;border-spacing:3px;width:100%;table-layout:fixed;font-size:16px}.grid th{font-weight:600;font-size:14px;color:var(--ink2);padding:2px;text-align:center}.grid th:first-child{width:4.6em;text-align:left}#qt th:first-child{width:9.5em}.grid td{height:42px;text-align:center;font-variant-numeric:tabular-nums;border-radius:4px;padding:0}
 table.t{border-collapse:collapse;width:100%;margin:8px 0 16px}.t th{text-align:start;font-weight:600;color:var(--ink2);font-size:15px}.t th,.t td{padding:9px 12px 9px 0;border-bottom:1px solid var(--line);vertical-align:top;font-variant-numeric:tabular-nums}
 .row{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) 104px 104px;gap:0 14px;align-items:center;min-height:30px}.row.g{margin-top:20px}.row.g b{grid-column:1/-1}
 .tr{position:relative;height:30px;background:linear-gradient(var(--line),var(--line)) center/100% 1px no-repeat}.tr s{position:absolute;top:0;bottom:0;width:1px;background:var(--ink2)}.tr i{position:absolute;width:11px;height:11px;border-radius:50%;margin-left:-5.5px;box-shadow:0 0 0 2px var(--bg)}.a{background:var(--today);top:4px}.b{background:var(--new);top:15px}
 .v{font-size:15px;color:var(--ink2)}.v.p{color:var(--ink);font-weight:700}
 summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-size:.92em;overflow-wrap:anywhere}
 @media(max-width:900px) and (min-width:641px){.row{grid-template-columns:150px minmax(0,1fr) 98px 98px}}
-@media(max-width:640px){.row{grid-template-columns:1fr 1fr}.row .n,.row .tr{grid-column:1/-1}.bar{grid-template-columns:104px minmax(0,1fr)}.t{font-size:15px}.grid td{height:36px;font-size:15px}}
+@media(max-width:640px){#qt th:first-child{width:6.4em}#qt th{font-size:13px;padding:0}#qt td{font-size:14px}.row{grid-template-columns:1fr 1fr}.row .n,.row .tr{grid-column:1/-1}.bar{grid-template-columns:104px minmax(0,1fr)}.t{font-size:15px}.grid td{height:36px;font-size:15px}}
 </style></head><body>
 <header class="band ice"><div class="in">
 <h1>Same place, same time, two different plasmas</h1>
@@ -146,9 +146,21 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <tr><td><code>shape</code>, keeps 1 in 4</td><td>+2.3% (one seed)</td><td>−1.3%</td><td>83</td><td>8 min</td></tr>
 <tr><td><code>pair</code>, keeps 1 in 2</td><td>+2.5%</td><td>−1.0%</td><td><b>654</b></td><td><b>27 min</b></td></tr></tbody></table>
 <p>The last row shows why the number kept must follow the dimension: with one in two, ions pile up on both levels and the run is four times slower than today's.</p>
-<p class="small">One value per seed, against two runs with fine cells everywhere, 2 to 20 d<sub>i</sub> past the border, t = 13 to 20. 50 ions per cell at the start. <code>pair</code> redraws at every step, <code>shape</code> every 10 steps. Run times are rough: four runs shared the machine.</p></div></section>
+<p class="small">One value per seed, against two runs with fine cells everywhere, 2 to 20 d<sub>i</sub> past the border, t = 13 to 20. 50 ions per cell at the start. <code>pair</code> redraws at every step, <code>shape</code> every 10 steps. Run times are rough: four runs shared the machine.</p>
+<h3 style="margin-top:44px">Not only the temperature</h3>
+<p>Almost everything else goes wrong too in today's code. The worst surprise: the plasma that comes out slides sideways, along y, at about one Alfvén speed. It should not move that way at all. Errors past the border at Mach 5, in %:</p>
+<table class="grid" id="qt"></table>
+<p class="small" style="margin-top:8px">Same measure and same colours as the grid above. Average over seeds, with sign: 1D has 12 seeds for today, 7 for each redraw; 2D has 2, 2 and 1. Sideways flow is in % of the flow speed along x. Wave strength is how much the magnetic field varies behind the shock.</p>
+<h3 style="margin-top:34px">Are the ions at the right velocities?</h3>
+<p>A temperature can be right for the wrong reason, so here is how many ions move at each speed, past the border.</p>
+<div class="g2" id="vd" style="margin-top:14px"></div>
+<div class="ctl small" id="vl"></div>
+<p>In today's code, about <b>32%</b> of the ions have the wrong velocity. With <code>pair</code> or <code>shape</code> it is <b>9 to 10%</b>. Two runs with fine cells everywhere already differ by about 4%, only from noise.</p>
+<p class="small">Share of ions that would have to change place in the vx, vy plane to match the reference. 1D, Mach 5, one seed, t = 20, 25 and 30 together. The reference is the average of two runs with fine cells everywhere.</p>
+<p><b>One thing the redraw does not fix:</b> the waves behind the shock are 5 to 11% too strong with both methods. With coarse cells everywhere they are too weak instead, so the coarse cells alone do not explain it. I suspect the border between the levels.</p></div></section>
 <section class="band ice"><div class="in"><h2>What is still open</h2>
 <ul><li><b>6 to 13% too hot</b> remains when the border sits close to some shocks, whatever the redraw method. It disappears with a far border (tested at Mach 4), so the border itself causes it. I don't know how.</li>
+<li><b>Waves behind the shock are 5 to 11% too strong</b> in the redrawn Mach 5 runs, with both methods.</li>
 <li><b>After t ≈ 75 at Mach 5</b>, redrawn runs are about 10% too hot. Unexplained.</li></ul>
 <h3 style="margin-top:30px">A side effect to check: a plasma at rest now cools</h3>
 <p>These runs push the ions without the resistive and hyper-resistive parts of E, on top of master and PRs 1644 and 1646. With hyper-resistivity 0.005 on the fine mesh, a plasma at rest then loses 5.5% of its ion temperature in 60 time units:</p>

@@ -19,6 +19,8 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `shape_exact_reduction.py`: generalization of `pair` that makes the density, flux and energy on the coarse
   nodes exact by changing weights only (test on real cells, not in the prototype).
 - `shock2d.py`, `ana2.py`: the shock in 2D and its measures. `unit_dim.cpp`: redraw of one cell in 1D, 2D, 3D.
+- `allq.py` (A or T), `vdf.py`: all moments and the velocity distribution past the border. `page_data_quantities.py`
+  puts them in the page data.
 - `identities.py`: sympy proofs of what the methods conserve. `unit.cpp`: the same, on particles.
 
 Environment variables of the prototype: `PHARE_ION_SYNC` (none, random, pair, shape, merge2, merge4, cell,
