@@ -5,7 +5,7 @@ from concurrent.futures import ProcessPoolExecutor
 X0=60.; LO=66.
 def lev(r,fn,t,l,comp=None):
     """field of level l on cells of that level averaged in y -> dict x: mean, for the domain nodes"""
-    P=json.load(open('V_par.json')) ; h=(.25 if 'uniform' in r else .5)/2**l; acc={}
+    h=(.25 if 'uniform' in r else .5)/2**l; acc={}
     with h5py.File(f'runs/{r}/{fn}.h5') as f:
         k=min(f['t'],key=lambda k:abs(float(k)-t)); g=f['t'][k]
         for p in (g[f'pl{l}'].values() if f'pl{l}' in g else []):
