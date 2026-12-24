@@ -779,6 +779,15 @@ class SimulationTest(unittest.TestCase):
         self.assertEqual(sim.tagging.finest_levels, {"Bz": 1})
         self.assertEqual(self.declare(variant(BANDS, nbr_band_levels=3))[0].max_nbr_levels, 4)
 
+    def test_shock_of_the_start_leaves_level_2_while_it_is_fast(self):
+        """Ahead of the dipole the last tag of the magnetopause is 22 d_i away at most, and the shock is fast as far as 27."""
+        last_tag, fast_within, cells_of_a_tile = 22.0, 27.0, 8
+        level_1_mesh = BANDS.mesh_size_of(1)
+        tile = cells_of_a_tile * level_1_mesh
+        dipole = BANDS.dipole.position[0]
+        level_2_begins = tile * np.floor((dipole - last_tag - TAG_BUFFER * level_1_mesh) / tile)
+        self.assertLess(dipole - level_2_begins, fast_within)
+
     def test_boxes_and_bands_do_not_mix(self):
         with self.assertRaisesRegex(ValueError, "boxes or bands"):
             variant(SHOWCASE, nbr_band_levels=1)
