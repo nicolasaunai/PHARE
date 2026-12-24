@@ -1,0 +1,46 @@
+diff --git a/src/amr/multiphysics_integrator.hpp b/src/amr/multiphysics_integrator.hpp
+index f0df030..5a1af57 100644
+--- a/src/amr/multiphysics_integrator.hpp
++++ b/src/amr/multiphysics_integrator.hpp
+@@ -27,7 +27,11 @@
+ #include "SAMRAI/mesh/StandardTagAndInitStrategy.h"
+ #include "SAMRAI/tbox/RestartManager.h"
+ 
++#include "SAMRAI/geom/CartesianPatchGeometry.h"
++#include "SAMRAI/pdat/CellData.h"
++
+ #include <algorithm>
++#include <cstdlib>
+ #include <map>
+ #include <iomanip>
+ #include <limits>
+@@ -487,6 +491,29 @@ namespace solver
+             if (auto const minTaggedAround = getTagger_(levelNumber).minTaggedAround();
+                 minTaggedAround > 0)
+                 tagFilter_(hierarchy, levelNumber, tag_index, error_data_time, minTaggedAround);
++
++            // study only: PHARE_TAG_WINDOW="start end speed" replaces the tags of level 0 with
++            // the cells whose x is in [start, end] + speed * time
++            if (auto const* window = std::getenv("PHARE_TAG_WINDOW"); window and levelNumber == 0)
++            {
++                double start = 0, end = 0, speed = 0;
++                std::istringstream{window} >> start >> end >> speed;
++                for (auto& patch : *level)
++                {
++                    auto const geom
++                        = std::dynamic_pointer_cast<SAMRAI::geom::CartesianPatchGeometry>(
++                            patch->getPatchGeometry());
++                    auto& tags = dynamic_cast<SAMRAI::pdat::CellData<int>&>(
++                        *patch->getPatchData(tag_index));
++                    for (auto const& cell : patch->getBox())
++                    {
++                        auto const x = geom->getXLower()[0]
++                                       + (cell(0) - patch->getBox().lower(0) + .5) * geom->getDx()[0]
++                                       - speed * error_data_time;
++                        tags(SAMRAI::pdat::CellIndex{cell}, 0) = x > start and x < end;
++                    }
++                }
++            }
+         }
+ 
+ 

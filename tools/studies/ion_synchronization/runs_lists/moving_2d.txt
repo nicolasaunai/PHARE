@@ -1,0 +1,10 @@
+N_none_s1 mode=none seed=1 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50 level=tagging buf=2
+N_pair_s1 mode=pair seed=1 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50 level=tagging buf=2
+N_none_s2 mode=none seed=2 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50 level=tagging buf=2
+N_pair_s2 mode=pair seed=2 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50 level=tagging buf=2
+N_pairev10_s1 mode=pair every=10 seed=1 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50 level=tagging buf=2
+N_shape_s1 mode=shape seed=1 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50 level=tagging buf=2
+N_pairev10_s2 mode=pair every=10 seed=2 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50 level=tagging buf=2
+N_shape_s2 mode=shape seed=2 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50 level=tagging buf=2
+V_uniform_s1 level=uniform dt=0.005 seed=1 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+V_uniform_s2 level=uniform dt=0.005 seed=2 shift=2.0 tend=25 every_out=1.0 down=60 up=120 ramp=120 ppc=50

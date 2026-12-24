@@ -3,7 +3,7 @@ usage: shock.py name key=value ...   (values are python literals)"""
 import os, sys, json, ast, time
 P = dict(resE=0, mode="none", band=0, every=1, seed=1, mach=5.0, Ti=0.33, Te=0.2, theta=90.0, ppc=100,
          dx=0.5, dt=0.01, tend=30.0, behind=8.0, ahead=12.0, level="fine", order=1,
-         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0, ny=16, rounds=2, log=0, parts0=0)
+         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0, ny=16, rounds=2, log=0, parts0=0, buf=8)
 name = sys.argv[1]; RANK = int(os.environ.get("OMPI_COMM_WORLD_RANK", 0))
 for a in sys.argv[2:]:
     k, v = a.split("=", 1)
@@ -63,7 +63,7 @@ if P["level"] == "fine":
     i0 = int(round((x0 - P["behind"])/dx)); i1 = int(round((x0 + P["ahead"])/dx)) - 1
     kw = dict(refinement_boxes={"L0": {"B0": [(i0, 0), (i1, ny - 1)]}})
 if P["level"] == "tagging":
-    kw = dict(refinement="tagging", max_nbr_levels=2, tagging_threshold=P["tag"], tag_buffer=8, clustering="tile")
+    kw = dict(refinement="tagging", max_nbr_levels=2, tagging_threshold=P["tag"], tag_buffer=P["buf"], clustering="tile")
 out = f"runs/{name}"; os.makedirs(out, exist_ok=True)
 sim = ph.Simulation(time_step=P["dt"], final_time=P["tend"], cells=(n, ny), dl=(dx, dx), interp_order=P["order"],
     refined_particle_nbr=4, resistivity=P["eta"], hyper_resistivity=P["nu"], hyper_mode="constant",
