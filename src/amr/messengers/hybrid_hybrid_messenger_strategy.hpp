@@ -10,6 +10,7 @@
 
 #include "refiner_pool.hpp"
 #include "synchronizer_pool.hpp"
+#include "ion_synchronizer.hpp"
 
 #include "amr/data/field/coarsening/moments_coarsener.hpp"
 #include "amr/types/amr_types.hpp"
@@ -211,8 +212,7 @@ namespace amr
         void registerLevel(hierarchy_ptr const& hierarchy, int const levelNumber) override
         {
             auto const level = hierarchy->getPatchLevel(levelNumber);
-
-
+            hierarchy_       = hierarchy;
 
             magPatchGhostsRefineSchedules[levelNumber]
                 = BalgoPatchGhost.createSchedule(level, &magneticRefinePatchStrategy_);
@@ -675,6 +675,9 @@ namespace amr
             elecGhostsRefiners_.fill(hybridModel.state.electromag.E, levelNumber, time);
 
             chargeDensityPatchGhostsRefiners_.fill(levelNumber, time);
+
+            if (ionSynchronizer_.active())
+                ionSynchronizer_(hybridModel, *hierarchy_->getPatchLevel(levelNumber + 1), level);
         }
 
     private:
@@ -938,6 +941,9 @@ namespace amr
         std::shared_ptr<ResourcesManagerT> resourcesManager_;
         std::shared_ptr<BoundaryManagerT> boundaryManager_;
 
+
+        hierarchy_ptr hierarchy_; // study prototype, for the ion synchronizer
+        IonSynchronizer<HybridModel, dimension> ionSynchronizer_;
 
         int const firstLevel_;
         std::unordered_map<std::size_t, double> beforePushCoarseTime_;
