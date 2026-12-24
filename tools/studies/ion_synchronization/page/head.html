@@ -158,7 +158,7 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <p>In a large run, a coarse patch and the fine patch above it often sit on two different processors. The redraw then works in three moves:</p>
 <div class="g3" id="mp"></div>
 <p style="margin-top:16px">Each cell is redrawn on its own, so the processors have nothing to discuss during the draw. And only the few redrawn ions travel, not all the fine ones.</p>
-<p><b>It gives the same result on any number of processors.</b> I ran the same short case on 1, 2 and 4, and compared the ions one by one: they agree to the last digits, in 1D with three levels and in 2D. The mass of every hidden cell is exact.</p>
+<p><b>It gives the same result on 1, 2 and 4 processors.</b> I ran the same short case on each and compared the ions one by one: they agree to the last digits, in 1D with three levels and in 2D. The mass of every hidden cell is exact.</p>
 <p class="small">One exception among 128,263 ions: two near-twins, split from the same coarse ion, where rounding decided which one was kept. The full 1D Mach 5 shock on 2 processors gives the same temperature error as on one, +2.5% over seven seeds. A 2D case with three levels that move also runs on 1, 2 and 4 processors, with exact mass.</p>
 <h3 style="margin-top:44px">Not only the temperature</h3>
 <p>Almost everything else goes wrong too in today's code. The worst surprise: the plasma that comes out slides sideways, along y, at about one Alfvén speed. It should not move that way at all. Errors past the border at Mach 5, in %:</p>
