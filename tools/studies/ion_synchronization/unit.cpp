@@ -1,4 +1,3 @@
-#include "mpi/mpi_utils.hpp"
 #include "amr/messengers/ion_synchronizer.hpp"
 #include <cstdio>
 using C = PHARE::amr::IonCoarsener<1>;
@@ -10,7 +9,7 @@ int main(){
   printf("%-8s %5s %9s %9s %9s %9s %9s %9s %9s\n","mode","N/N0","mass","momentum","energy","Pxx cell","q (heat)","node rho","node flux");
   for(std::string m: {"copy","random","pair","merge2","merge4","cell","node","exact","maxwell"}){
     double em=0,ep=0,ee=0,ex=0,eq=0,er=0,ef=0,N0=0,N=0; int R=20; int cnt=0;
-    for(int s=0;s<R;++s){ auto cells=fine; C op{m,(size_t)s+1}; op(cells);
+    for(int s=0;s<R;++s){ auto cells=fine; C op{m}; op(cells,[&](auto const&c){return PHARE::amr::SplitMix64{std::uint64_t(s+1)*1000003u^std::uint64_t(c[0])}();});
       std::map<int,double> r0,r1,f0,f1;
       auto dep=[](C::Cells&a,std::map<int,double>&r,std::map<int,double>&f){for(auto&[c,i]:a)for(auto&p:i){r[c[0]]+=p.weight*(1-p.delta[0]);r[c[0]+1]+=p.weight*p.delta[0];f[c[0]]+=p.weight*p.v[0]*(1-p.delta[0]);f[c[0]+1]+=p.weight*p.v[0]*p.delta[0];}};
       dep(fine,r0,f0);dep(cells,r1,f1);

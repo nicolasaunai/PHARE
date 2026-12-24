@@ -93,6 +93,19 @@ $('st2').innerHTML=[['uniform','Fine cells everywhere'],['today','Two levels, to
 const gq=(id,heads,rows,get)=>{$(id).innerHTML=`<tr><th></th>${heads.map(h=>`<th colspan="3">${h}</th>`).join('')}</tr><tr><th></th>`+['today','pair','shape','today','pair','shape'].map(h=>`<th>${h}</th>`).join('')+'</tr>'+rows.map((l,i)=>`<tr><th>${l}</th>${get(i).map(v=>{const e=Math.abs(v),p=e<=5?0:Math.min(100,22+e*1.1);return `<td style="background:color-mix(in srgb,var(--today) ${p}%,var(${p?'--bg':'--ice'}));${e>15?'font-weight:700;color:'+(p>75?'#0b2530':'var(--ink)'):''}">${v>0?'+':v<0?'−':''}${e}</td>`}).join('')}</tr>`).join('')};
 gq('qt',['1D','2D'],['Density','Magnetic field','Flow along x','Sideways flow','Temperature across B','Temperature along B','Ion pressure','Wave strength'],i=>['A','T'].flatMap(c=>['none','pair','shape'].map(m=>D.q[c][m][i])));
 gq('l3t',['past the level 2 border','past the level 1 border'],['Temperature','Density','Magnetic field','Flow along x','Sideways flow'],i=>D.l3[i]);
+/* several processors */
+{const box=(x,y,w,h,c,t)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="6 5"/><text x="${x+w/2}" y="${y+22}" text-anchor="middle" style="font-weight:700">${t}</text>`,
+cells=(x,y,n,w)=>`<path d="M${x} ${y}H${x+n*w}${Array.from({length:n+1},(_,i)=>`M${x+i*w} ${y-26}V${y}`).join('')}" stroke="var(--ink)" stroke-width="2.5" fill="none"/>`,
+dots=(x,y,w,n,r,c,o='')=>Array.from({length:n},(_,i)=>`<circle cx="${x+w*(i+.5)/n}" cy="${y-13+(i%2?5:-5)}" r="${r}" fill="${c}" ${o}/>`).join(''),
+A=16,B=196,W=148,H=196,Y1=88,Y2=164,ink='var(--ink)',nw='var(--new)',od='var(--today)',
+base=box(A,14,W,H,'','Processor A')+box(B,14,W,H,'','Processor B')+cells(A+14,Y1,8,15)+dots(A+14,Y1,120,16,3.2,ink)+cells(B+14,Y2,4,30),
+arr=(x1,y1,x2,y2)=>{const a=Math.atan2(y2-y1,x2-x1),p=(d)=>`${x2-11*Math.cos(a+d)} ${y2-11*Math.sin(a+d)}`;return `<path d="M${x1} ${y1}L${x2} ${y2}M${p(.5)}L${x2} ${y2}L${p(-.5)}" fill="none" stroke="var(--new)" stroke-width="3.5" stroke-linecap="round"/>`},
+lab=(x,y,t)=>`<text x="${x}" y="${y}" text-anchor="middle" class="m">${t}</text>`,
+gone='stroke="var(--today)" stroke-width="1.5" stroke-dasharray="2 2"',
+S=[['1. Empty the coarse patch','Processor B deletes its old hidden ions. Otherwise the mass would double.',base+dots(B+14,Y2,120,8,4.5,'none',gone)],
+['2. Redraw where the fine ions are','Processor A redraws them into a temporary coarse patch, a copy of the empty cells.',base+cells(A+14,Y2,4,30)+dots(A+14,Y2,120,8,4.5,nw)+arr(A+74,Y1+8,A+74,Y2-32)+lab(A+74,Y2+24,'temporary')],
+['3. Send','The redrawn ions go to processor B. The temporary patch is thrown away.',base+dots(B+14,Y2,120,8,4.5,nw)+arr(A+W-10,Y2-14,B+8,Y2-14)]];
+$('mp').innerHTML=S.map((q,i)=>`<figure><svg class="pic" viewBox="0 0 360 224" role="img" aria-label="${q[0]}">${q[2]}${i==1?'':lab(A+74,Y1+22,'fine ions')}${lab(B+74,Y2+24,'coarse ions')}</svg><h3 style="margin-top:12px">${q[0]}</h3><p>${q[1]}</p></figure>`).join('')}
 /* three levels: one coarse step */
 {const s=$('casc'),f=()=>{const W=s.clientWidth,sm=W<600,x0=sm?66:150,x1=W-(sm?26:44),X=v=>x0+(x1-x0)*v,Y=[206,130,54],N=[1,4,16],nm=sm?['Level 0','Level 1','Level 2']:['Level 0, coarse','Level 1, middle','Level 2, fine'];let h='';
 Y.forEach((y,l)=>{h+=tx(10,y+5,nm[l],'','start')+`<path d="M${X(0)} ${y}H${X(1)}" stroke="var(--ink)" stroke-width="3"/>`;for(let i=0;i<=N[l];i++)h+=`<circle cx="${X(i/N[l])}" cy="${y}" r="${[7,6,3.5][l]}" fill="var(--ink)"/>`});

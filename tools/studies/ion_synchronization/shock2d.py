@@ -3,14 +3,14 @@ usage: shock.py name key=value ...   (values are python literals)"""
 import os, sys, json, ast, time
 P = dict(resE=0, mode="none", band=0, every=1, seed=1, mach=5.0, Ti=0.33, Te=0.2, theta=90.0, ppc=100,
          dx=0.5, dt=0.01, tend=30.0, behind=8.0, ahead=12.0, level="fine", order=1,
-         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0, ny=16, rounds=2)
-name = sys.argv[1]
+         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0, ny=16, rounds=2, log=0, parts0=0)
+name = sys.argv[1]; RANK = int(os.environ.get("OMPI_COMM_WORLD_RANK", 0))
 for a in sys.argv[2:]:
     k, v = a.split("=", 1)
     assert k in P, k
     try: P[k] = type(P[k])(ast.literal_eval(v)) if not isinstance(P[k], str) else v
     except ValueError: P[k] = v
-os.environ.update(PHARE_IONS_FEEL_RESISTIVE_E=str(P["resE"]), PHARE_ION_SYNC=P["mode"], PHARE_ION_SYNC_BAND=str(P["band"]),
+os.environ.update(PHARE_ION_SYNC_LOG=str(P["log"]), PHARE_IONS_FEEL_RESISTIVE_E=str(P["resE"]), PHARE_ION_SYNC=P["mode"], PHARE_ION_SYNC_BAND=str(P["band"]),
                   PHARE_ION_SYNC_EVERY=str(P["every"]), PHARE_ION_SYNC_SEED=str(P["seed"]), PHARE_ION_SYNC_ROUNDS=str(P["rounds"]))
 import numpy as np
 from scipy.optimize import brentq, fsolve
@@ -81,9 +81,11 @@ ph.ElectromagDiagnostics(quantity="E", write_timestamps=ts)
 ph.FluidDiagnostics(quantity="charge_density", write_timestamps=ts)
 for q in ("density", "flux", "momentum_tensor"):
     ph.FluidDiagnostics(quantity=q, write_timestamps=ts, population_name="protons")
+if P["parts0"]:  # ions at the first steps
+    ph.ParticleDiagnostics(quantity="domain", write_timestamps=np.arange(P["parts0"] + 1)*P["dt"], population_name="protons")
 if P["parts"]:
     ph.ParticleDiagnostics(quantity="domain", write_timestamps=np.arange(0, P["tend"] + 1e-9, P["parts"]), population_name="protons")
 t0 = time.time(); Simulator(sim, print_one_line=False).run()
 P.update(r=r, V2=V2, T2=T2, B2=B2, x0=x0, L=L, wall=time.time() - t0)
-json.dump(P, open(f"{out}/params.json", "w"))
+if RANK == 0: json.dump(P, open(f"{out}/params.json", "w"))
 print("RH", r, V2, T2, B2, "wall", P["wall"])

@@ -22,6 +22,8 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `allq.py` (A or T), `vdf.py`: all moments and the velocity distribution past the border. `page_data_quantities.py`
   puts them in the page data.
 - `three_levels.py`: errors past each border of the three level runs (`runs_lists/L3.txt`).
+- `run_ranks.sh`, `compare_ranks.py`, `compare_ranks_nearest.py`: the same case on 1, 2 and 4 ranks, ions compared one by
+  one. Patches must be the same on all ranks (`pmax=20 pmin=20`), `parts0=n` writes the ions of the first n steps.
 - `identities.py`: sympy proofs of what the methods conserve. `unit.cpp`: the same, on particles.
 
 Environment variables of the prototype: `PHARE_ION_SYNC` (none, random, pair, shape, merge2, merge4, cell,

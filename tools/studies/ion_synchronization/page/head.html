@@ -154,6 +154,12 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <p>The same 1D Mach 5 shock, errors in % past each of the two borders:</p>
 <table class="grid" id="l3t"></table>
 <p class="small" style="margin-top:8px">Average over seeds (4 for today, 5 for <code>pair</code>, 3 for <code>shape</code>), t = 20 to 30, against fine cells everywhere. Level 2 border: 8 d<sub>i</sub> behind the shock, measured from 9 to 17. Level 1 border: 18 d<sub>i</sub> behind, measured from 20 to 38. The first zone is narrow, so it is noisy: today's temperature error there goes from −44 to +18% from one seed to the next. Cells of 1 d<sub>i</sub> everywhere already give −8% and −5% on the temperature.</p>
+<h3 style="margin-top:44px">On several processors: redraw first, send after</h3>
+<p>In a large run, a coarse patch and the fine patch above it often sit on two different processors. The redraw then works in three moves:</p>
+<div class="g3" id="mp"></div>
+<p style="margin-top:16px">Each cell is redrawn on its own, so the processors have nothing to discuss during the draw. And only the few redrawn ions travel, not all the fine ones.</p>
+<p><b>It gives the same result on any number of processors.</b> I ran the same short case on 1, 2 and 4, and compared the ions one by one: they agree to the last digits, in 1D with three levels and in 2D. The mass of every hidden cell is exact.</p>
+<p class="small">One exception among 128,263 ions: two near-twins, split from the same coarse ion, where rounding decided which one was kept. The full 1D Mach 5 shock on 2 processors gives the same temperature error as on one, +2.5% over seven seeds. A 2D case with three levels that move also runs on 1, 2 and 4 processors, with exact mass.</p>
 <h3 style="margin-top:44px">Not only the temperature</h3>
 <p>Almost everything else goes wrong too in today's code. The worst surprise: the plasma that comes out slides sideways, along y, at about one Alfvén speed. It should not move that way at all. Errors past the border at Mach 5, in %:</p>
 <table class="grid" id="qt"></table>
@@ -174,8 +180,8 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <svg id="cool" height="290" role="img" aria-label="Ion temperature of a plasma at rest: falls 5.5 percent without resistive terms in the push, constant with them or without hyper-resistivity"></svg>
 <p style="margin-top:12px">My reading: hyper-resistivity damps the noise that the ions keep feeding, and nothing comes back to them. It has nothing to do with synchronization, which fails with those terms in or out.</p>
 <h3 style="margin-top:30px">Limits</h3>
-<ul><li>Most runs have two levels and are in 1D. Three levels are only tested in 1D. When they follow a moving shock the run works, but I have not measured its error. The 2D shock is one case, with a fixed fine level and the field out of the plane. In 3D the redraw is only tested on single cells.</li>
-<li>One processor only. The fine ions and the coarse cell they redraw can sit on two different processors, and the prototype does not send them across yet. In these small runs, redrawing at every step added roughly 10 to 40% to the run time. The cost of moving ions between processors is not measured.</li>
+<ul><li>Most runs have two levels and are in 1D. The errors with three levels are only measured in 1D. When they follow a moving shock the run works, but I have not measured its error. The 2D shock is one case, with a fixed fine level and the field out of the plane. In 3D the redraw is only tested on single cells.</li>
+<li>Redrawing at every step costs time: 10 to 40% more in these small runs. In a small 2D test it is about 40%, on 1 processor as on 4, so the cost is the redraw itself, not sending the ions. The code is not optimized. Nothing was tested beyond 4 processors.</li>
 <li>Two seeds for most cases, one for some numerical ones. Trust the sizes, not the exact percentages.</li>
-<li>PHARE's own test suite has not been run on the prototype, which is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default.</li></ul></div></section></main>
+<li>Only part of PHARE's own tests were run with the redraw on: restarts, patch layout, level ghosts, shared fields, regridding, load balancing. They pass, except one check that the number of coarse ions never changes, which a redraw changes by design. The prototype is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default.</li></ul></div></section></main>
 <script>{

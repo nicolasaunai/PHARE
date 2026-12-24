@@ -1,0 +1,11 @@
+A2r_pair_s1 mode=pair seed=1
+A2r_pair_s2 mode=pair seed=2
+A2r_pair_s3 mode=pair seed=3
+A2r_pair_s4 mode=pair seed=4
+A2r_pair_s5 mode=pair seed=5
+A2r_pair_s6 mode=pair seed=6
+A2r_pair_s7 mode=pair seed=7
+L2r_pair_s1 level=three mode=pair seed=1 dx=1.0 dt=0.04 every_out=0.4
+L2r_pair_s2 level=three mode=pair seed=2 dx=1.0 dt=0.04 every_out=0.4
+MV2r_pair level=tagging nlev=3 mode=pair seed=1 dx=1.0 dt=0.04 every_out=0.4 shift=1.0
+MV2r_pair2 level=tagging mode=pair seed=1 shift=1.0 pmax=40

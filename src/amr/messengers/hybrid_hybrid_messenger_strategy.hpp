@@ -711,7 +711,8 @@ namespace amr
             chargeFluxEPatchGhostsRefiners_.fill(levelNumber, time);
 
             if (ionSynchronizer_.active())
-                ionSynchronizer_(hybridModel, *hierarchy_->getPatchLevel(levelNumber + 1), level);
+                ionSynchronizer_(hybridModel, *hierarchy_->getPatchLevel(levelNumber + 1), level,
+                                 time);
         }
 
     private:
@@ -777,6 +778,7 @@ namespace amr
             electroSynchronizers_.registerLevel(hierarchy, level);
             chargeDensitySynchronizers_.registerLevel(hierarchy, level);
             ionChargeFluxSynchronizers_.registerLevel(hierarchy, level);
+            ionSynchronizer_.registerLevel(hierarchy, level);
         }
 
 
@@ -812,6 +814,7 @@ namespace amr
             electroSynchronizers_.removeLevel(levelNumber);
             chargeDensitySynchronizers_.removeLevel(levelNumber);
             ionChargeFluxSynchronizers_.removeLevel(levelNumber);
+            ionSynchronizer_.removeLevel(levelNumber);
             refluxSchedules.erase(levelNumber);
         }
 
@@ -1017,6 +1020,8 @@ namespace amr
 
             chargeDensitySynchronizers_.add(info->modelIonDensity, fieldMomentsCoarseningOp_,
                                             info->modelIonDensity);
+
+            ionSynchronizer_.registerPopulations(info->interiorParticles);
         }
 
 
@@ -1160,7 +1165,7 @@ namespace amr
 
 
         hierarchy_ptr hierarchy_; // study prototype, for the ion synchronizer
-        IonSynchronizer<HybridModel, dimension> ionSynchronizer_;
+        IonSynchronizer<HybridModel, dimension> ionSynchronizer_{resourcesManager_};
 
         int const firstLevel_;
         std::unordered_map<std::size_t, double> beforePushCoarseTime_;
