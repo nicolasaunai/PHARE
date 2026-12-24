@@ -1,0 +1,6 @@
+S_rest_pair_s1 mode=pair seed=1 prob=rest
+S_rest_random_s1 mode=random seed=1 prob=rest
+S_rest_cell_s1 mode=cell seed=1 prob=rest
+S_rest_pair_s2 mode=pair seed=2 prob=rest
+S_rest_random_s2 mode=random seed=2 prob=rest
+S_rest_cell_s2 mode=cell seed=2 prob=rest

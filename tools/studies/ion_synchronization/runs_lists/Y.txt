@@ -1,0 +1,14 @@
+WM1.6_none_s1 mode=none level=fine behind=32 tend=70 up=230 seed=1 mach=1.6
+WM1.6_exact_s1 mode=exact level=fine behind=32 tend=70 up=230 seed=1 mach=1.6
+WM1.6_uniform_s1 mode=none level=uniform behind=32 tend=70 up=230 seed=1 mach=1.6
+TAG_pair_s1 mode=pair level=tagging shift=2.0 seed=1
+TAG_pairband2_s1 mode=pair band=2 level=tagging shift=2.0 seed=1
+WM2.5_pairband2_s1 mode=pair band=2 behind=32 tend=70 up=250 seed=1 mach=2.5
+BANDP2_s1 mode=pair band=2 seed=1
+WM1.6_none_s2 mode=none level=fine behind=32 tend=70 up=230 seed=2 mach=1.6
+WM1.6_exact_s2 mode=exact level=fine behind=32 tend=70 up=230 seed=2 mach=1.6
+WM1.6_uniform_s2 mode=none level=uniform behind=32 tend=70 up=230 seed=2 mach=1.6
+TAG_pair_s2 mode=pair level=tagging shift=2.0 seed=2
+TAG_pairband2_s2 mode=pair band=2 level=tagging shift=2.0 seed=2
+WM2.5_pairband2_s2 mode=pair band=2 behind=32 tend=70 up=250 seed=2 mach=2.5
+BANDP2_s2 mode=pair band=2 seed=2

@@ -1,0 +1,148 @@
+M1.6_none_s1 mode=none seed=1 mach=1.6
+M1.6_exact_s1 mode=exact seed=1 mach=1.6
+M1.6_uniform_s1 level=uniform seed=1 mach=1.6
+M1.6_none_s2 mode=none seed=2 mach=1.6
+M1.6_exact_s2 mode=exact seed=2 mach=1.6
+M1.6_uniform_s2 level=uniform seed=2 mach=1.6
+M2_none_s1 mode=none seed=1 mach=2
+M2_exact_s1 mode=exact seed=1 mach=2
+M2_uniform_s1 level=uniform seed=1 mach=2
+M2_none_s2 mode=none seed=2 mach=2
+M2_exact_s2 mode=exact seed=2 mach=2
+M2_uniform_s2 level=uniform seed=2 mach=2
+M2.5_none_s1 mode=none seed=1 mach=2.5
+M2.5_exact_s1 mode=exact seed=1 mach=2.5
+M2.5_uniform_s1 level=uniform seed=1 mach=2.5
+M2.5_none_s2 mode=none seed=2 mach=2.5
+M2.5_exact_s2 mode=exact seed=2 mach=2.5
+M2.5_uniform_s2 level=uniform seed=2 mach=2.5
+M3_none_s1 mode=none seed=1 mach=3
+M3_exact_s1 mode=exact seed=1 mach=3
+M3_uniform_s1 level=uniform seed=1 mach=3
+M3_none_s2 mode=none seed=2 mach=3
+M3_exact_s2 mode=exact seed=2 mach=3
+M3_uniform_s2 level=uniform seed=2 mach=3
+M4_none_s1 mode=none seed=1 mach=4
+M4_exact_s1 mode=exact seed=1 mach=4
+M4_uniform_s1 level=uniform seed=1 mach=4
+M4_none_s2 mode=none seed=2 mach=4
+M4_exact_s2 mode=exact seed=2 mach=4
+M4_uniform_s2 level=uniform seed=2 mach=4
+M6.5_none_s1 mode=none seed=1 mach=6.5
+M6.5_exact_s1 mode=exact seed=1 mach=6.5
+M6.5_uniform_s1 level=uniform seed=1 mach=6.5
+M6.5_none_s2 mode=none seed=2 mach=6.5
+M6.5_exact_s2 mode=exact seed=2 mach=6.5
+M6.5_uniform_s2 level=uniform seed=2 mach=6.5
+M8_none_s1 mode=none seed=1 mach=8
+M8_exact_s1 mode=exact seed=1 mach=8
+M8_uniform_s1 level=uniform seed=1 mach=8
+M8_none_s2 mode=none seed=2 mach=8
+M8_exact_s2 mode=exact seed=2 mach=8
+M8_uniform_s2 level=uniform seed=2 mach=8
+D2_none_s1 mode=none seed=1 behind=2
+D2_exact_s1 mode=exact seed=1 behind=2
+D2_none_s2 mode=none seed=2 behind=2
+D2_exact_s2 mode=exact seed=2 behind=2
+D2M3_none_s1 mode=none seed=1 behind=2 mach=3
+D2M3_exact_s1 mode=exact seed=1 behind=2 mach=3
+D2M3_none_s2 mode=none seed=2 behind=2 mach=3
+D2M3_exact_s2 mode=exact seed=2 behind=2 mach=3
+D4_none_s1 mode=none seed=1 behind=4
+D4_exact_s1 mode=exact seed=1 behind=4
+D4_none_s2 mode=none seed=2 behind=4
+D4_exact_s2 mode=exact seed=2 behind=4
+D4M3_none_s1 mode=none seed=1 behind=4 mach=3
+D4M3_exact_s1 mode=exact seed=1 behind=4 mach=3
+D4M3_none_s2 mode=none seed=2 behind=4 mach=3
+D4M3_exact_s2 mode=exact seed=2 behind=4 mach=3
+D16_none_s1 mode=none seed=1 behind=16
+D16_exact_s1 mode=exact seed=1 behind=16
+D16_none_s2 mode=none seed=2 behind=16
+D16_exact_s2 mode=exact seed=2 behind=16
+D16M3_none_s1 mode=none seed=1 behind=16 mach=3
+D16M3_exact_s1 mode=exact seed=1 behind=16 mach=3
+D16M3_none_s2 mode=none seed=2 behind=16 mach=3
+D16M3_exact_s2 mode=exact seed=2 behind=16 mach=3
+D32_none_s1 mode=none seed=1 behind=32
+D32_exact_s1 mode=exact seed=1 behind=32
+D32_none_s2 mode=none seed=2 behind=32
+D32_exact_s2 mode=exact seed=2 behind=32
+D32M3_none_s1 mode=none seed=1 behind=32 mach=3
+D32M3_exact_s1 mode=exact seed=1 behind=32 mach=3
+D32M3_none_s2 mode=none seed=2 behind=32 mach=3
+D32M3_exact_s2 mode=exact seed=2 behind=32 mach=3
+Ti0.05_none_s1 mode=none seed=1 Ti=0.05
+Ti0.05_exact_s1 mode=exact seed=1 Ti=0.05
+Ti0.05_uniform_s1 level=uniform seed=1 Ti=0.05
+Ti0.05_none_s2 mode=none seed=2 Ti=0.05
+Ti0.05_exact_s2 mode=exact seed=2 Ti=0.05
+Ti0.05_uniform_s2 level=uniform seed=2 Ti=0.05
+Ti1.0_none_s1 mode=none seed=1 Ti=1.0
+Ti1.0_exact_s1 mode=exact seed=1 Ti=1.0
+Ti1.0_uniform_s1 level=uniform seed=1 Ti=1.0
+Ti1.0_none_s2 mode=none seed=2 Ti=1.0
+Ti1.0_exact_s2 mode=exact seed=2 Ti=1.0
+Ti1.0_uniform_s2 level=uniform seed=2 Ti=1.0
+Ti3.0_none_s1 mode=none seed=1 Ti=3.0
+Ti3.0_exact_s1 mode=exact seed=1 Ti=3.0
+Ti3.0_uniform_s1 level=uniform seed=1 Ti=3.0
+Ti3.0_none_s2 mode=none seed=2 Ti=3.0
+Ti3.0_exact_s2 mode=exact seed=2 Ti=3.0
+Ti3.0_uniform_s2 level=uniform seed=2 Ti=3.0
+TH75_none_s1 mode=none seed=1 theta=75
+TH75_exact_s1 mode=exact seed=1 theta=75
+TH75_uniform_s1 level=uniform seed=1 theta=75
+TH75_none_s2 mode=none seed=2 theta=75
+TH75_exact_s2 mode=exact seed=2 theta=75
+TH75_uniform_s2 level=uniform seed=2 theta=75
+TH60_none_s1 mode=none seed=1 theta=60
+TH60_exact_s1 mode=exact seed=1 theta=60
+TH60_uniform_s1 level=uniform seed=1 theta=60
+TH60_none_s2 mode=none seed=2 theta=60
+TH60_exact_s2 mode=exact seed=2 theta=60
+TH60_uniform_s2 level=uniform seed=2 theta=60
+TH45_none_s1 mode=none seed=1 theta=45
+TH45_exact_s1 mode=exact seed=1 theta=45
+TH45_uniform_s1 level=uniform seed=1 theta=45
+TH45_none_s2 mode=none seed=2 theta=45
+TH45_exact_s2 mode=exact seed=2 theta=45
+TH45_uniform_s2 level=uniform seed=2 theta=45
+P25_none_s1 mode=none seed=1 ppc=25
+P25_exact_s1 mode=exact seed=1 ppc=25
+P25_uniform_s1 level=uniform seed=1 ppc=25
+P400_none_s1 mode=none seed=1 ppc=400
+P400_exact_s1 mode=exact seed=1 ppc=400
+P400_uniform_s1 level=uniform seed=1 ppc=400
+dt005_none_s1 mode=none seed=1 dt=0.005
+dt005_exact_s1 mode=exact seed=1 dt=0.005
+dt005_uniform_s1 level=uniform seed=1 dt=0.005
+dx025_none_s1 mode=none seed=1 dx=0.25 dt=0.0025
+dx025_exact_s1 mode=exact seed=1 dx=0.25 dt=0.0025
+dx025_uniform_s1 level=uniform seed=1 dx=0.25 dt=0.0025
+dx1_none_s1 mode=none seed=1 dx=1.0 dt=0.02
+dx1_exact_s1 mode=exact seed=1 dx=1.0 dt=0.02
+dx1_uniform_s1 level=uniform seed=1 dx=1.0 dt=0.02
+dx1_none_s2 mode=none seed=2 dx=1.0 dt=0.02
+dx1_exact_s2 mode=exact seed=2 dx=1.0 dt=0.02
+dx1_uniform_s2 level=uniform seed=2 dx=1.0 dt=0.02
+nu02_none_s1 mode=none seed=1 nu=0.02
+nu02_exact_s1 mode=exact seed=1 nu=0.02
+nu02_uniform_s1 level=uniform seed=1 nu=0.02
+nu02_none_s2 mode=none seed=2 nu=0.02
+nu02_exact_s2 mode=exact seed=2 nu=0.02
+nu02_uniform_s2 level=uniform seed=2 nu=0.02
+nu001_none_s1 mode=none seed=1 nu=0.001
+nu001_exact_s1 mode=exact seed=1 nu=0.001
+nu001_uniform_s1 level=uniform seed=1 nu=0.001
+nu001_none_s2 mode=none seed=2 nu=0.001
+nu001_exact_s2 mode=exact seed=2 nu=0.001
+nu001_uniform_s2 level=uniform seed=2 nu=0.001
+O2_none_s1 mode=none seed=1 order=2
+O2_exact_s1 mode=exact seed=1 order=2
+O2_cell_s1 mode=cell seed=1 order=2
+O2_uniform_s1 level=uniform seed=1 order=2
+O2_none_s2 mode=none seed=2 order=2
+O2_exact_s2 mode=exact seed=2 order=2
+O2_cell_s2 mode=cell seed=2 order=2
+O2_uniform_s2 level=uniform seed=2 order=2

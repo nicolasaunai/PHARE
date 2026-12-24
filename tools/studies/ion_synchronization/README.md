@@ -1,0 +1,17 @@
+# Ion synchronization study (1D, two levels)
+
+Do the coarse ions under a fine level stay in step with the fine ones, and how can they be redrawn?
+Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a test suite.
+
+- `shock.py name key=value ...`: shock at rest on the mesh. `smooth.py`: problems without a shock.
+  Parameters are the dictionary `P` at the top of each file, `mode` is the redraw method.
+- `run_list.sh runs_lists/A.txt`: runs a list, 4 at a time, skipping finished runs. It sources an
+  `env.sh` (to be written) that sets PYTHONPATH to PHARE's python and build directories. Set
+  `SCRIPT=smooth.py` for the lists S, SR and SE.
+- `digest.py` summarizes the shock runs, `tabB.py`, `tabS.py`, `rest.py`, `friction.py` print the
+  tables, `data.py` writes the data of the parameter map in `page/data.json`.
+- `identities.py`: sympy proofs of what the methods conserve. `unit.cpp`: the same, on particles.
+
+Environment variables of the prototype: `PHARE_ION_SYNC` (none, random, pair, merge2, merge4, cell,
+node, exact, maxwell, copy), `PHARE_ION_SYNC_EVERY` (coarse steps), `PHARE_ION_SYNC_BAND` (coarse
+cells from the border), `PHARE_ION_SYNC_SEED`, `PHARE_IONS_FEEL_RESISTIVE_E=1` (former ion push).

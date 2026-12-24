@@ -1,0 +1,30 @@
+BAND1_s1 mode=exact band=1 seed=1
+BAND2_s1 mode=exact band=2 seed=1
+BAND4_s1 mode=exact band=4 seed=1
+BAND8_s1 mode=exact band=8 seed=1
+EV4_s1 mode=exact every=4 seed=1
+EV10_s1 mode=exact every=10 seed=1
+EV30_s1 mode=exact every=30 seed=1
+EV100_s1 mode=exact every=100 seed=1
+EV300_s1 mode=exact every=300 seed=1
+EV1000_s1 mode=exact every=1000 seed=1
+MOV_none_s1 mode=none level=fine shift=2.0 behind=2 ahead=30 seed=1
+MOV_exact_s1 mode=exact level=fine shift=2.0 behind=2 ahead=30 seed=1
+MOV_uniform_s1 mode=none level=uniform shift=2.0 behind=2 ahead=30 seed=1
+TAG_none_s1 mode=none level=tagging shift=2.0 seed=1
+TAG_exact_s1 mode=exact level=tagging shift=2.0 seed=1
+BAND1_s2 mode=exact band=1 seed=2
+BAND2_s2 mode=exact band=2 seed=2
+BAND4_s2 mode=exact band=4 seed=2
+BAND8_s2 mode=exact band=8 seed=2
+EV4_s2 mode=exact every=4 seed=2
+EV10_s2 mode=exact every=10 seed=2
+EV30_s2 mode=exact every=30 seed=2
+EV100_s2 mode=exact every=100 seed=2
+EV300_s2 mode=exact every=300 seed=2
+EV1000_s2 mode=exact every=1000 seed=2
+MOV_none_s2 mode=none level=fine shift=2.0 behind=2 ahead=30 seed=2
+MOV_exact_s2 mode=exact level=fine shift=2.0 behind=2 ahead=30 seed=2
+MOV_uniform_s2 mode=none level=uniform shift=2.0 behind=2 ahead=30 seed=2
+TAG_none_s2 mode=none level=tagging shift=2.0 seed=2
+TAG_exact_s2 mode=exact level=tagging shift=2.0 seed=2

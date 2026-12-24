@@ -1,0 +1,10 @@
+LONG_none_s1 mode=none seed=1 tend=90 up=520 every_out=1.0
+LONG_exact_s1 mode=exact seed=1 tend=90 up=520 every_out=1.0
+LONG_pair_s1 mode=pair seed=1 tend=90 up=520 every_out=1.0
+LONG_random_s1 mode=random seed=1 tend=90 up=520 every_out=1.0
+LONG_uniform_s1 level=uniform seed=1 tend=90 up=520 every_out=1.0
+LONG_none_s2 mode=none seed=2 tend=90 up=520 every_out=1.0
+LONG_exact_s2 mode=exact seed=2 tend=90 up=520 every_out=1.0
+LONG_pair_s2 mode=pair seed=2 tend=90 up=520 every_out=1.0
+LONG_random_s2 mode=random seed=2 tend=90 up=520 every_out=1.0
+LONG_uniform_s2 level=uniform seed=2 tend=90 up=520 every_out=1.0

@@ -1,0 +1,28 @@
+LD8_none_s1 mode=none behind=8 seed=1 mach=5 tend=70 up=420
+LD8_exact_s1 mode=exact behind=8 seed=1 mach=5 tend=70 up=420
+LD16_none_s1 mode=none behind=16 seed=1 mach=5 tend=70 up=420
+LD16_exact_s1 mode=exact behind=16 seed=1 mach=5 tend=70 up=420
+LD32_none_s1 mode=none behind=32 seed=1 mach=5 tend=70 up=420
+LD32_exact_s1 mode=exact behind=32 seed=1 mach=5 tend=70 up=420
+LDM5_uniform_s1 level=uniform seed=1 mach=5 tend=70 up=420
+LD8_none_s2 mode=none behind=8 seed=2 mach=5 tend=70 up=420
+LD8_exact_s2 mode=exact behind=8 seed=2 mach=5 tend=70 up=420
+LD16_none_s2 mode=none behind=16 seed=2 mach=5 tend=70 up=420
+LD16_exact_s2 mode=exact behind=16 seed=2 mach=5 tend=70 up=420
+LD32_none_s2 mode=none behind=32 seed=2 mach=5 tend=70 up=420
+LD32_exact_s2 mode=exact behind=32 seed=2 mach=5 tend=70 up=420
+LDM5_uniform_s2 level=uniform seed=2 mach=5 tend=70 up=420
+LD8M3_none_s1 mode=none behind=8 seed=1 mach=3 tend=70 up=260
+LD8M3_exact_s1 mode=exact behind=8 seed=1 mach=3 tend=70 up=260
+LD16M3_none_s1 mode=none behind=16 seed=1 mach=3 tend=70 up=260
+LD16M3_exact_s1 mode=exact behind=16 seed=1 mach=3 tend=70 up=260
+LD32M3_none_s1 mode=none behind=32 seed=1 mach=3 tend=70 up=260
+LD32M3_exact_s1 mode=exact behind=32 seed=1 mach=3 tend=70 up=260
+LDM3_uniform_s1 level=uniform seed=1 mach=3 tend=70 up=260
+LD8M3_none_s2 mode=none behind=8 seed=2 mach=3 tend=70 up=260
+LD8M3_exact_s2 mode=exact behind=8 seed=2 mach=3 tend=70 up=260
+LD16M3_none_s2 mode=none behind=16 seed=2 mach=3 tend=70 up=260
+LD16M3_exact_s2 mode=exact behind=16 seed=2 mach=3 tend=70 up=260
+LD32M3_none_s2 mode=none behind=32 seed=2 mach=3 tend=70 up=260
+LD32M3_exact_s2 mode=exact behind=32 seed=2 mach=3 tend=70 up=260
+LDM3_uniform_s2 level=uniform seed=2 mach=3 tend=70 up=260

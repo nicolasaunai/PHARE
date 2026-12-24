@@ -1,0 +1,96 @@
+S_rest_none_s1 mode=none seed=1 prob=rest
+S_rest_exact_s1 mode=exact seed=1 prob=rest
+S_rest_uniform_s1 level=uniform seed=1 prob=rest
+S_rest_none_s2 mode=none seed=2 prob=rest
+S_rest_exact_s2 mode=exact seed=2 prob=rest
+S_rest_uniform_s2 level=uniform seed=2 prob=rest
+S_drift_none_s1 mode=none seed=1 prob=rest V=2.0
+S_drift_exact_s1 mode=exact seed=1 prob=rest V=2.0
+S_drift_uniform_s1 level=uniform seed=1 prob=rest V=2.0
+S_drift_none_s2 mode=none seed=2 prob=rest V=2.0
+S_drift_exact_s2 mode=exact seed=2 prob=rest V=2.0
+S_drift_uniform_s2 level=uniform seed=2 prob=rest V=2.0
+S_ent1_none_s1 mode=none seed=1 prob=entropy amp=1.0 w=1 V=2.0
+S_ent1_exact_s1 mode=exact seed=1 prob=entropy amp=1.0 w=1 V=2.0
+S_ent1_uniform_s1 level=uniform seed=1 prob=entropy amp=1.0 w=1 V=2.0
+S_ent1_none_s2 mode=none seed=2 prob=entropy amp=1.0 w=1 V=2.0
+S_ent1_exact_s2 mode=exact seed=2 prob=entropy amp=1.0 w=1 V=2.0
+S_ent1_uniform_s2 level=uniform seed=2 prob=entropy amp=1.0 w=1 V=2.0
+S_ent2_none_s1 mode=none seed=1 prob=entropy amp=1.0 w=2 V=2.0
+S_ent2_exact_s1 mode=exact seed=1 prob=entropy amp=1.0 w=2 V=2.0
+S_ent2_uniform_s1 level=uniform seed=1 prob=entropy amp=1.0 w=2 V=2.0
+S_ent2_none_s2 mode=none seed=2 prob=entropy amp=1.0 w=2 V=2.0
+S_ent2_exact_s2 mode=exact seed=2 prob=entropy amp=1.0 w=2 V=2.0
+S_ent2_uniform_s2 level=uniform seed=2 prob=entropy amp=1.0 w=2 V=2.0
+S_ent4_none_s1 mode=none seed=1 prob=entropy amp=1.0 w=4 V=2.0
+S_ent4_exact_s1 mode=exact seed=1 prob=entropy amp=1.0 w=4 V=2.0
+S_ent4_uniform_s1 level=uniform seed=1 prob=entropy amp=1.0 w=4 V=2.0
+S_ent4_none_s2 mode=none seed=2 prob=entropy amp=1.0 w=4 V=2.0
+S_ent4_exact_s2 mode=exact seed=2 prob=entropy amp=1.0 w=4 V=2.0
+S_ent4_uniform_s2 level=uniform seed=2 prob=entropy amp=1.0 w=4 V=2.0
+S_alf0.1_none_s1 mode=none seed=1 prob=alfven amp=0.1 w=25
+S_alf0.1_exact_s1 mode=exact seed=1 prob=alfven amp=0.1 w=25
+S_alf0.1_uniform_s1 level=uniform seed=1 prob=alfven amp=0.1 w=25
+S_alf0.1_none_s2 mode=none seed=2 prob=alfven amp=0.1 w=25
+S_alf0.1_exact_s2 mode=exact seed=2 prob=alfven amp=0.1 w=25
+S_alf0.1_uniform_s2 level=uniform seed=2 prob=alfven amp=0.1 w=25
+S_alf0.5_none_s1 mode=none seed=1 prob=alfven amp=0.5 w=25
+S_alf0.5_exact_s1 mode=exact seed=1 prob=alfven amp=0.5 w=25
+S_alf0.5_uniform_s1 level=uniform seed=1 prob=alfven amp=0.5 w=25
+S_alf0.5_none_s2 mode=none seed=2 prob=alfven amp=0.5 w=25
+S_alf0.5_exact_s2 mode=exact seed=2 prob=alfven amp=0.5 w=25
+S_alf0.5_uniform_s2 level=uniform seed=2 prob=alfven amp=0.5 w=25
+S_alfshort_none_s1 mode=none seed=1 prob=alfven amp=0.2 w=8 
+S_alfshort_exact_s1 mode=exact seed=1 prob=alfven amp=0.2 w=8 
+S_alfshort_uniform_s1 level=uniform seed=1 prob=alfven amp=0.2 w=8 
+S_alfshort_none_s2 mode=none seed=2 prob=alfven amp=0.2 w=8 
+S_alfshort_exact_s2 mode=exact seed=2 prob=alfven amp=0.2 w=8 
+S_alfshort_uniform_s2 level=uniform seed=2 prob=alfven amp=0.2 w=8 
+S_fast0.05_none_s1 mode=none seed=1 prob=fast amp=0.05 w=50
+S_fast0.05_exact_s1 mode=exact seed=1 prob=fast amp=0.05 w=50
+S_fast0.05_uniform_s1 level=uniform seed=1 prob=fast amp=0.05 w=50
+S_fast0.05_none_s2 mode=none seed=2 prob=fast amp=0.05 w=50
+S_fast0.05_exact_s2 mode=exact seed=2 prob=fast amp=0.05 w=50
+S_fast0.05_uniform_s2 level=uniform seed=2 prob=fast amp=0.05 w=50
+S_fast0.15_none_s1 mode=none seed=1 prob=fast amp=0.15 w=50
+S_fast0.15_exact_s1 mode=exact seed=1 prob=fast amp=0.15 w=50
+S_fast0.15_uniform_s1 level=uniform seed=1 prob=fast amp=0.15 w=50
+S_fast0.15_none_s2 mode=none seed=2 prob=fast amp=0.15 w=50
+S_fast0.15_exact_s2 mode=exact seed=2 prob=fast amp=0.15 w=50
+S_fast0.15_uniform_s2 level=uniform seed=2 prob=fast amp=0.15 w=50
+S_fast0.3_none_s1 mode=none seed=1 prob=fast amp=0.3 w=50
+S_fast0.3_exact_s1 mode=exact seed=1 prob=fast amp=0.3 w=50
+S_fast0.3_uniform_s1 level=uniform seed=1 prob=fast amp=0.3 w=50
+S_fast0.3_none_s2 mode=none seed=2 prob=fast amp=0.3 w=50
+S_fast0.3_exact_s2 mode=exact seed=2 prob=fast amp=0.3 w=50
+S_fast0.3_uniform_s2 level=uniform seed=2 prob=fast amp=0.3 w=50
+S_fast0.5_none_s1 mode=none seed=1 prob=fast amp=0.5 w=50
+S_fast0.5_exact_s1 mode=exact seed=1 prob=fast amp=0.5 w=50
+S_fast0.5_uniform_s1 level=uniform seed=1 prob=fast amp=0.5 w=50
+S_fast0.5_none_s2 mode=none seed=2 prob=fast amp=0.5 w=50
+S_fast0.5_exact_s2 mode=exact seed=2 prob=fast amp=0.5 w=50
+S_fast0.5_uniform_s2 level=uniform seed=2 prob=fast amp=0.5 w=50
+S_fast0.8_none_s1 mode=none seed=1 prob=fast amp=0.8 w=50
+S_fast0.8_exact_s1 mode=exact seed=1 prob=fast amp=0.8 w=50
+S_fast0.8_uniform_s1 level=uniform seed=1 prob=fast amp=0.8 w=50
+S_fast0.8_none_s2 mode=none seed=2 prob=fast amp=0.8 w=50
+S_fast0.8_exact_s2 mode=exact seed=2 prob=fast amp=0.8 w=50
+S_fast0.8_uniform_s2 level=uniform seed=2 prob=fast amp=0.8 w=50
+S_beam2_none_s1 mode=none seed=1 prob=beam amp=2
+S_beam2_exact_s1 mode=exact seed=1 prob=beam amp=2
+S_beam2_uniform_s1 level=uniform seed=1 prob=beam amp=2
+S_beam2_none_s2 mode=none seed=2 prob=beam amp=2
+S_beam2_exact_s2 mode=exact seed=2 prob=beam amp=2
+S_beam2_uniform_s2 level=uniform seed=2 prob=beam amp=2
+S_beam5_none_s1 mode=none seed=1 prob=beam amp=5
+S_beam5_exact_s1 mode=exact seed=1 prob=beam amp=5
+S_beam5_uniform_s1 level=uniform seed=1 prob=beam amp=5
+S_beam5_none_s2 mode=none seed=2 prob=beam amp=5
+S_beam5_exact_s2 mode=exact seed=2 prob=beam amp=5
+S_beam5_uniform_s2 level=uniform seed=2 prob=beam amp=5
+S_beam8_none_s1 mode=none seed=1 prob=beam amp=8
+S_beam8_exact_s1 mode=exact seed=1 prob=beam amp=8
+S_beam8_uniform_s1 level=uniform seed=1 prob=beam amp=8
+S_beam8_none_s2 mode=none seed=2 prob=beam amp=8
+S_beam8_exact_s2 mode=exact seed=2 prob=beam amp=8
+S_beam8_uniform_s2 level=uniform seed=2 prob=beam amp=8

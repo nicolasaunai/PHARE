@@ -1,0 +1,30 @@
+M3_coarse_s1 level=none seed=1 mach=3
+M3_pair_s1 mode=pair seed=1 mach=3
+M3_random_s1 mode=random seed=1 mach=3
+M4_coarse_s1 level=none seed=1 mach=4
+M4_pair_s1 mode=pair seed=1 mach=4
+M4_random_s1 mode=random seed=1 mach=4
+D2_pair_s1 mode=pair seed=1 behind=2
+D2_random_s1 mode=random seed=1 behind=2
+Ti0.05_coarse_s1 level=none seed=1 Ti=0.05
+Ti0.05_pair_s1 mode=pair seed=1 Ti=0.05
+Ti0.05_random_s1 mode=random seed=1 Ti=0.05
+dx1_coarse_s1 level=none seed=1 dx=1.0 dt=0.02
+dx1_pair_s1 mode=pair seed=1 dx=1.0 dt=0.02
+dx1_random_s1 mode=random seed=1 dx=1.0 dt=0.02
+M4b32_exact_s1 mode=exact mach=4 behind=60 seed=1
+M3_coarse_s2 level=none seed=2 mach=3
+M3_pair_s2 mode=pair seed=2 mach=3
+M3_random_s2 mode=random seed=2 mach=3
+M4_coarse_s2 level=none seed=2 mach=4
+M4_pair_s2 mode=pair seed=2 mach=4
+M4_random_s2 mode=random seed=2 mach=4
+D2_pair_s2 mode=pair seed=2 behind=2
+D2_random_s2 mode=random seed=2 behind=2
+Ti0.05_coarse_s2 level=none seed=2 Ti=0.05
+Ti0.05_pair_s2 mode=pair seed=2 Ti=0.05
+Ti0.05_random_s2 mode=random seed=2 Ti=0.05
+dx1_coarse_s2 level=none seed=2 dx=1.0 dt=0.02
+dx1_pair_s2 mode=pair seed=2 dx=1.0 dt=0.02
+dx1_random_s2 mode=random seed=2 dx=1.0 dt=0.02
+M4b32_exact_s2 mode=exact mach=4 behind=60 seed=2

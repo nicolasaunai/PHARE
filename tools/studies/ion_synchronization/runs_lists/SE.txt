@@ -1,0 +1,4 @@
+S_rest_uresE_s1 level=uniform resE=1 seed=1 prob=rest
+S_rest_unu0_s1 level=uniform nu=0 seed=1 prob=rest
+S_rest_uresE_s2 level=uniform resE=1 seed=2 prob=rest
+S_rest_unu0_s2 level=uniform nu=0 seed=2 prob=rest

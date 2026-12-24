@@ -1,0 +1,6 @@
+TAG_pairev10_s1 mode=pair every=10 level=tagging shift=2.0 seed=1
+TAG_pairev30_s1 mode=pair every=30 level=tagging shift=2.0 seed=1
+TAG_pairev100_s1 mode=pair every=100 level=tagging shift=2.0 seed=1
+TAG_pairev10_s2 mode=pair every=10 level=tagging shift=2.0 seed=2
+TAG_pairev30_s2 mode=pair every=30 level=tagging shift=2.0 seed=2
+TAG_pairev100_s2 mode=pair every=100 level=tagging shift=2.0 seed=2
