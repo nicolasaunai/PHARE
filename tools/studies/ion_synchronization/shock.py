@@ -3,7 +3,7 @@ usage: shock.py name key=value ...   (values are python literals)"""
 import os, sys, json, ast, time
 P = dict(resE=0, mode="none", band=0, every=1, seed=1, mach=5.0, Ti=0.33, Te=0.2, theta=90.0, ppc=100,
          dx=0.5, dt=0.01, tend=30.0, behind=8.0, ahead=12.0, level="fine", order=1,
-         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1)
+         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0)
 name = sys.argv[1]
 for a in sys.argv[2:]:
     k, v = a.split("=", 1)
@@ -77,6 +77,8 @@ ph.ElectromagDiagnostics(quantity="E", write_timestamps=ts)
 ph.FluidDiagnostics(quantity="charge_density", write_timestamps=ts)
 for q in ("density", "flux", "momentum_tensor"):
     ph.FluidDiagnostics(quantity=q, write_timestamps=ts, population_name="protons")
+if P["parts"]:
+    ph.ParticleDiagnostics(quantity="domain", write_timestamps=np.arange(0, P["tend"] + 1e-9, P["parts"]), population_name="protons")
 t0 = time.time(); Simulator(sim, print_one_line=False).run()
 P.update(r=r, V2=V2, T2=T2, B2=B2, x0=x0, L=L, wall=time.time() - t0)
 json.dump(P, open(f"{out}/params.json", "w"))

@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coarse ions out of sync</title>
+<meta name="claude:search" content="Visual explainer and numerical study of a hybrid particle-in-cell code with mesh refinement (PHARE). Shows with real simulated ions, a time slider and drawings how coarse ions hidden under a fine level drift away at shocks, then runs the pair method that redraws them step by step on one real cell. Includes error grids and a recommendation.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Source+Sans+3:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c171d);--ink:light-dark(#0b2530,#e9f1f4);--ink2:light-dark(#4a626d,#a3b6be);--line:light-dark(#d5dfe3,#2a3c45);--ice:light-dark(#dff1f7,#06222e);--cov:light-dark(#c5e4ee,#0d3a4c);--today:light-dark(#f47230,#e76624);--new:light-dark(#257de0,#338ced)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Source Sans 3",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(30px,4.5vw,60px);padding-inline:max(5vw,16px)}.in{max-width:1080px;margin:auto}.ice{background:var(--ice)}
+h1,h2,h3{font-family:Archivo,"Source Sans 3",sans-serif;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,50px);font-weight:800;max-width:20ch}h2{font-size:clamp(25px,3.2vw,34px);font-weight:700;margin-bottom:14px}h3{font-size:19px;margin:0 0 6px}
+p,ul,ol{max-width:68ch;margin:0 0 14px}li{margin-bottom:7px}.lead{font-size:20px;margin-top:16px}.small{font-size:15px;color:var(--ink2)}
+canvas,svg{display:block;width:100%}svg text{font:15px "Source Sans 3",sans-serif;fill:var(--ink)}svg .m{fill:var(--ink2)}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin:14px 0 8px}
+button{font:600 16px "Source Sans 3",sans-serif;min-height:44px;padding:0 18px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);cursor:pointer}button.o{background:none;color:var(--ink);box-shadow:inset 0 0 0 1.5px var(--ink)}
+:focus-visible{outline:3px solid var(--new);outline-offset:2px}input[type=range]{flex:1 1 200px;height:44px;accent-color:var(--ink)}#tl{font-weight:700;min-width:5.5em;font-variant-numeric:tabular-nums}
+#say{min-height:3.2em}
+.g2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:34px 40px;margin-top:22px}.g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:28px;margin-top:20px}
+figure{margin:0}figure p{margin:8px 0 0}.pic{background:var(--ice);border-radius:8px}.ice .pic{background:var(--bg)}
+.st{position:relative}.st img{display:block;width:100%;height:270px;image-rendering:auto}.st s{position:absolute;top:0;bottom:0;left:69.3%;border-left:2px dashed var(--today)}.ax{display:flex;justify-content:space-between;font-size:14px;color:var(--ink2)}
+.bar{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;align-items:center;margin:7px 0}.bar i{display:block;height:24px;border-radius:0 4px 4px 0;min-width:3px}.bar div{display:flex;align-items:center;gap:8px}
+.k{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}
+.grid{border-collapse:separate;border-spacing:3px;width:100%;table-layout:fixed;font-size:16px}.grid th{font-weight:600;font-size:14px;color:var(--ink2);padding:2px;text-align:center}.grid th:first-child{width:4.6em;text-align:left}.grid td{height:42px;text-align:center;font-variant-numeric:tabular-nums;border-radius:4px;padding:0}
+table.t{border-collapse:collapse;width:100%;margin:8px 0 16px}.t th{text-align:start;font-weight:600;color:var(--ink2);font-size:15px}.t th,.t td{padding:9px 12px 9px 0;border-bottom:1px solid var(--line);vertical-align:top;font-variant-numeric:tabular-nums}
+.row{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) 104px 104px;gap:0 14px;align-items:center;min-height:30px}.row.g{margin-top:20px}.row.g b{grid-column:1/-1}
+.tr{position:relative;height:30px;background:linear-gradient(var(--line),var(--line)) center/100% 1px no-repeat}.tr s{position:absolute;top:0;bottom:0;width:1px;background:var(--ink2)}.tr i{position:absolute;width:11px;height:11px;border-radius:50%;margin-left:-5.5px;box-shadow:0 0 0 2px var(--bg)}.a{background:var(--today);top:4px}.b{background:var(--new);top:15px}
+.v{font-size:15px;color:var(--ink2)}.v.p{color:var(--ink);font-weight:700}
+summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-size:.92em;overflow-wrap:anywhere}
+@media(max-width:900px) and (min-width:641px){.row{grid-template-columns:150px minmax(0,1fr) 98px 98px}}
+@media(max-width:640px){.row{grid-template-columns:1fr 1fr}.row .n,.row .tr{grid-column:1/-1}.bar{grid-template-columns:104px minmax(0,1fr)}.t{font-size:15px}.grid td{height:36px;font-size:15px}}
+</style></head><body>
+<header class="band ice"><div class="in">
+<h1>Same place, same time, two different plasmas</h1>
+<p class="lead">Under a fine level, PHARE carries two sets of ions: the fine ones, and coarse ones nobody looks at. Behind a shock they stop agreeing. Each dot below is a real ion from a Mach 5 run. Move the time.</p>
+<div class="ctl"><button id="play">Play</button><input id="time" type="range" min="0" max="10" value="6" aria-label="Time"><span id="tl"></span></div>
+<canvas id="ph" role="img" aria-label="Ion velocity against position for the fine ions, today's coarse ions and redrawn coarse ions"></canvas>
+<p id="say" style="margin-top:12px"></p>
+<p class="small">The wind arrives from the right at speed 5. Shaded: the region the fine level covers. Up is velocity along x. Each panel shows a random sample of ions. Time is in inverse ion gyrofrequencies, distance in ion inertial lengths (d<sub>i</sub>).</p>
+</div></header><main>
+<section class="band"><div class="in"><h2>How the two sets get out of step</h2>
+<div class="g2" id="comic"></div></div></section>
+<section class="band ice"><div class="in"><h2>What comes out is not the plasma that went through the shock</h2>
+<p>Ion temperature, darker is hotter. Time runs upward and the plasma flows to the left. The dashed line is where the fine level ends: left of it, only coarse ions exist.</p>
+<div class="g3" id="st"></div>
+<div style="display:flex;align-items:center;gap:10px;margin:14px 0 26px" class="small">0 <span style="width:180px;height:12px;background:linear-gradient(90deg,#e9f4f8,#8fc3d8,#2f7f9f,#0f4a63,#062430)"></span> 10 or more</div>
+<h3>The same thing as a curve, 2 to 20 d<sub>i</sub> past the border</h3>
+<svg id="ts" height="330" role="img" aria-label="Temperature past the border: steady near 3 for fine everywhere and redrawn, swinging between 1.6 and 7 today"></svg>
+<p class="small" style="margin-top:8px">Today's error swings: too cold, then too hot. When it swings depends on the random seed.</p></div></section>
+<section class="band"><div class="in"><h2>The fix, step by step, on one real cell</h2>
+<p>The idea: throw the hidden coarse ions away, and rebuild them from the fine ions at the same place. A coarse cell should hold about half as many ions as the two fine cells it covers, so we must keep one ion in two without spoiling the plasma.</p>
+<p>Here is one coarse cell inside the shock. It holds two groups: the cold wind, and ions the shock has turned back. Each picture shows velocity along x (across) and along y (up).</p>
+<div class="g3" id="steps"></div>
+<div class="ctl"><button id="again">Draw again</button><button id="many" class="o">Draw 100 more times</button><span class="small" id="nd"></span></div>
+<table class="t"><thead><tr><th>In this cell</th><th>Before</th><th>This draw</th><th>Average of all draws</th></tr></thead><tbody id="score"></tbody></table>
+<p>The mass never moves. The others miss a little on each draw, in a random direction, so the misses cancel: press the second button and watch the last column return to the first.</p>
+<p class="small">48 of this cell's 517 fine ions, all of equal weight. The page runs the prototype's algorithm in two velocity directions; the code uses all three. If two ions have weights a and b, the first is kept with probability a/(a+b), and whichever is kept gets the weight a+b. The average is then right for any quantity.</p></div></section>
+<section class="band ice"><div class="in"><h2>Why not merge them, or draw a Maxwellian?</h2>
+<p>Because a shocked plasma is not a blob. The same cell, all 517 ions, treated four ways:</p>
+<div class="g2" id="cmp"></div>
+<p class="small" style="margin-top:20px">I tried nine methods. Those that keep real ions (<code>pair</code>, <code>random</code>, <code>cell</code>, <code>node</code>, <code>exact</code>) all give the right temperature within 1 to 3%. <code>cell</code>, <code>node</code> and <code>exact</code> then nudge the kept ions to make more quantities exact in each cell, with no visible gain here. Merging four ions into two runs 7% hot. Keeping every fine ion was only tested before PRs 1644 and 1646: the number of ions ran away.</p></div></section>
+<section class="band"><div class="in"><h2>Now and then is enough</h2>
+<p>Temperature error past the border at Mach 5, when the coarse ions are redrawn every…</p>
+<div id="cad"></div>
+<p style="margin-top:16px">Hidden ions need time to go wrong. 100 coarse steps is one time unit here; by three, the error shows.</p>
+<p class="small">Average error with the fine level fixed: 12 seeds for "never", two seeds for most others. These runs used <code>exact</code>. With a level that follows the shock, <code>pair</code> worked at every 1, 10, 30 and 100 steps.</p>
+<h3 style="margin-top:28px">What I recommend</h3>
+<ol><li>Redraw <b>all</b> the covered coarse ions with <code>pair</code>, every 10 to 30 coarse steps.</li>
+<li>Redraw also just before each regrid, when hidden ions can suddenly become the only ions. I have not tested that step on its own.</li>
+<li>Don't redraw only the cells next to the border. That is enough for a fixed level, but fails when the level follows the shock.</li></ol></div></section>
+<section class="band ice"><div class="in"><h2>When is today's code safe?</h2>
+<h3>No shock: safe</h3>
+<p>Plasma at rest or drifting, density structures, Alfvén waves and gentle magnetosonic waves stay in step. A stronger wave steepens into a shock as it travels, and the two sets part at that moment:</p>
+<svg id="wave" height="300" role="img" aria-label="Gap between hidden and fine ion temperature against time for four wave amplitudes"></svg>
+<p class="small" style="margin:8px 0 30px">Temperature gap between hidden and fine ions, average of two seeds.</p>
+<h3>With a shock: almost never</h3>
+<p>Largest error (%) in temperature, density or momentum flux past the border. Up to 5 is ok, above 15 is a problem. Blank cells were not run.</p>
+<div class="g2"><figure><h3><span class="k" style="background:var(--today)"></span>Today</h3><table class="grid" id="ga"></table></figure><figure><h3><span class="k" style="background:var(--new)"></span>Redrawn</h3><table class="grid" id="gb"></table></figure></div>
+<p class="small" style="margin-top:14px">Columns: distance from the shock to the border, in d<sub>i</sub>. The 16 and 32 columns ran to t = 70, the others to t = 30. One exception to "almost never": Mach 5 in a hot upstream plasma (Ti = 3) stays ok at both 8 and 32 d<sub>i</sub>.</p>
+<p><b>No numerical setting removes the error:</b> more ions per cell, smaller steps, smaller cells, a higher order and other hyper-resistivities all leave it.</p>
+<details><summary>All cases, one dot per run: temperature, field angle, numerics</summary><p><span class="k" style="background:var(--today)"></span>today &nbsp; <span class="k" style="background:var(--new)"></span>redrawn at every step (<code>exact</code>). Dots: temperature error, from −60% to +180%; the vertical line is zero.</p><div id="map"></div></details></div></section>
+<section class="band"><div class="in"><h2>What is still open</h2>
+<ul><li><b>6 to 13% too hot</b> remains when the border sits close to some shocks, whatever the redraw method. It disappears with a far border (tested at Mach 4), so the border itself causes it. I don't know how.</li>
+<li><b>After t ≈ 75 at Mach 5</b>, redrawn runs are about 10% too hot. Unexplained.</li></ul>
+<h3 style="margin-top:30px">A side effect to check: a plasma at rest now cools</h3>
+<p>These runs push the ions without the resistive and hyper-resistive parts of E, on top of master and PRs 1644 and 1646. With hyper-resistivity 0.005 on the fine mesh, a plasma at rest then loses 5.5% of its ion temperature in 60 time units:</p>
+<svg id="cool" height="260" role="img" aria-label="Ion temperature of a plasma at rest: falls 5.5 percent without resistive terms in the push, constant with them or without hyper-resistivity"></svg>
+<p style="margin-top:12px">My reading: hyper-resistivity damps the noise that the ions keep feeding, and nothing comes back to them. It has nothing to do with synchronization, which fails with those terms in or out.</p>
+<h3 style="margin-top:30px">Limits</h3>
+<ul><li>1D and two levels. In 2D and 3D one ion in four or eight should be kept; not tested.</li>
+<li>One processor. In these small runs, redrawing at every step added roughly 10 to 40% to the run time. The cost of moving ions between processors is not measured.</li>
+<li>Two seeds for most cases, one for some numerical ones. Trust the sizes, not the exact percentages.</li>
+<li>PHARE's own test suite has not been run on the prototype, which is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default.</li></ul></div></section></main>
+<script>{
