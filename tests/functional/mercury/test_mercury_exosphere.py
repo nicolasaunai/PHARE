@@ -81,6 +81,17 @@ class DeckTest(unittest.TestCase):
         np.testing.assert_allclose(rate, [expected, 0.0], rtol=1e-12)
         self.assertTrue(any("created" in quantity for quantity in quantities))
 
+    def test_ions_present_at_the_start(self):
+        """1.2 n_sw above the subsolar point, half of it at 60 deg from the Sun, none at the magnetopause nor behind."""
+        parameters = variant(SCAN, exosphere="sodium", exosphere_at_start=1.2)
+        model, _ = self.populations_of(parameters)
+        centre, magnetopause = parameters.centre, parameters.standoff
+        above = PLANET_RADIUS + 1.0
+        x = centre[0] + np.array([-above, -above / 2, -magnetopause, above])
+        y = centre[1] + np.array([0.0, above * np.sqrt(3) / 2, 0.0, 0.0])
+        density = model["sodium"]["density"](x, y)
+        np.testing.assert_allclose(density, [1.2, 0.6, 0.0, 0.0], rtol=1e-12)
+
     def test_the_command_line_knows_it(self):
         options = deck.parse_arguments(DECK, ["--case", "scan", "--exosphere", "sodium"])
         self.assertEqual(deck.parameters_from(DECK, options).name, "scan_exosphere-sodium")

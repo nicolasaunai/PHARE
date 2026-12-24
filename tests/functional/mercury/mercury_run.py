@@ -97,6 +97,7 @@ class MercuryRun:
     dump_particles: bool = False  # at the end of the run
     # the ions born around the planet: one of mercury_exosphere.EXOSPHERES. None: the wind brings all the ions
     exosphere: str | None = None
+    exosphere_at_start: float = 0.0  # density of these ions at the subsolar point, in n_sw
     max_core_hours: float = 50.0
 
     # ------------------------------------------------------------------------ planet and dipole

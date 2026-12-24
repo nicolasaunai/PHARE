@@ -153,6 +153,8 @@ a published number of ions per second (1e24, uncertain by a factor 4 each way at
   with the planet: nothing to say about dawn and dusk, nor about where the ions fall.
 * `--exosphere protons` creates as many protons. Mercury does not: its hydrogen gives 50 to 500 times fewer. It is a test
   of the source, steady 5 times sooner.
+* Sodium takes long to fill the day side: half of its density at 310 / Omega_ci, on paper. `--exosphere-at-start 1`
+  starts with 1 n_sw of it at the subsolar point, the density expected in the end. Two starts tell whether it is.
 * `smoke`, 4 ranks: mass created over the integral of the rate 0.985 (sodium, 558 macro-particles) and 0.999 (protons).
 
 ### The hyper-resistivity
