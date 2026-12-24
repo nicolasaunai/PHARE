@@ -247,14 +247,14 @@ class ImageDipoleStart:
 
     def magnetic_functions(self):
         """(bx, by, bz) of B1, functions of (x, y) or (x, y, z)."""
-        return tuple(_user_function(self.ndim, self._B1, component) for component in range(3))
+        return tuple(user_function(self.ndim, self._B1, component) for component in range(3))
 
     def velocity_functions(self):
         """(vx, vy, vz) of the ions."""
         return (
-            _user_function(self.ndim, lambda *at: self.wind.V * self._wind_weight(at)),
-            _user_function(self.ndim, lambda x, *_: 0.0 * x),
-            _user_function(self.ndim, lambda x, *_: 0.0 * x),
+            user_function(self.ndim, lambda *at: self.wind.V * self._wind_weight(at)),
+            user_function(self.ndim, lambda x, *_: 0.0 * x),
+            user_function(self.ndim, lambda x, *_: 0.0 * x),
         )
 
     def density_function(self):
@@ -262,7 +262,7 @@ class ImageDipoleStart:
             wind = self._wind_weight(coordinates)
             return self.wind.density * wind + self.density_at_rest * (1.0 - wind)
 
-        return _user_function(self.ndim, density)
+        return user_function(self.ndim, density)
 
     def inflow_face_functions(self, location):
         """The B of a prescribed-wind face ('xlower', 'ylower'...) in the evolved field B1.
@@ -274,7 +274,7 @@ class ImageDipoleStart:
         normal = "xyz".index(location[0])
         across, along = _remembered(self._B1), _remembered(self._wind_minus_B0)
         return tuple(
-            _user_function(self.ndim, across if component == normal else along, component)
+            user_function(self.ndim, across if component == normal else along, component)
             for component in range(3)
         )
 
@@ -471,7 +471,7 @@ def _cross(a, b):
     )
 
 
-def _user_function(ndim, field: Callable, component=None):
+def user_function(ndim, field: Callable, component=None):
     """A function with exactly the arguments pharein looks for: (x, y) or (x, y, z)."""
 
     def value(*coordinates):

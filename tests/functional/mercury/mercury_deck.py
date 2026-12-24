@@ -38,6 +38,7 @@ FIELD_OPTIONS = {
     "max_core_hours": {"type": float},
     "side_faces": {"choices": ("wind", "open")},
     "exosphere": {"choices": tuple(EXOSPHERES)},
+    "exosphere_at_start": {"type": float},
 }
 # {option: (field, value, help)}
 SWITCHES = {
@@ -183,7 +184,10 @@ def exospheric_ions(parameters):
     if parameters.exosphere is None:
         return {}
     exosphere = EXOSPHERES[parameters.exosphere]
-    return {exosphere.population: exosphere.population_arguments(parameters.planet, SEED)}
+    arguments = exosphere.population_arguments(
+        parameters.planet, parameters.standoff, parameters.exosphere_at_start, SEED
+    )
+    return {exosphere.population: arguments}
 
 
 def declare_diagnostics(parameters):

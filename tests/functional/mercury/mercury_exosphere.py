@@ -16,10 +16,12 @@ sphere: what is born over its subsolar point is right, its total has no meaning.
 """
 
 from dataclasses import dataclass
+from functools import partial
 from math import pi
 
 import mercury_units as units
 import numpy as np
+from mercury_fields import smooth_step, user_function
 
 WIND_IN_SI = units.AIZAWA_2021_CASE_A  # the wind of the runs before it is rounded
 MACRO_PARTICLES_PER_CELL = 50  # at the density expected ahead of the planet
@@ -31,6 +33,9 @@ SODIUM_HEIGHT_SCALE_KM = 232.0
 # 2 eV in units of m V_A^2, 5 to 20 times the temperature of the neutrals: a numerical choice. The electrons are 11 times
 # hotter; with 100 times the density of the ions alternates from node to node (test vacuum_expansion_1d)
 BIRTH_TEMPERATURE = 0.03
+# The ions present at the start fill the day side up to here and are gone there, in standoff distances: inside the
+# magnetopause, so that the wind does not find them on open field lines
+START_FULL_UP_TO, START_GONE_AT = 0.85, 0.95
 
 
 @dataclass(frozen=True)
@@ -63,25 +68,44 @@ class Exosphere:
         falling_off = np.exp(-height / self.height_scale(planet_radius))
         return self.surface_rate(planet_radius) * np.maximum(cos_from_sun, 0.0) * falling_off
 
-    def population_arguments(self, planet, seed):
-        """What ph.MaxwellianFluidModel needs for this population, absent at the start."""
-        rate_from_sun = {
-            2: lambda x, y: self.rate(planet.radius, x - planet.centre[0], y - planet.centre[1]),
-            3: lambda x, y, z: self.rate(
-                planet.radius, x - planet.centre[0], y - planet.centre[1], z - planet.centre[2]
-            ),
-        }[len(planet.centre)]
+    def population_arguments(self, planet, standoff, density_at_start, seed):
+        """What ph.MaxwellianFluidModel needs for this population. 'density_at_start': at the subsolar point."""
+        vth = (BIRTH_TEMPERATURE / self.mass) ** 0.5
+
+        def density(*from_centre):
+            return density_at_start * share_at_start(planet.radius, standoff, *from_centre)
+
         return {
             "charge": 1,
             "mass": self.mass,
-            "density": 0.0,
+            "density": _around(planet, density) if density_at_start else 0.0,
+            **dict.fromkeys(("vthx", "vthy", "vthz"), _around(planet, lambda *at: vth + 0.0 * at[0])),
+            "nbr_part_per_cell": MACRO_PARTICLES_PER_CELL,
             "init": {"seed": seed},
             "source": {
-                "rate": rate_from_sun,
-                "vth": (BIRTH_TEMPERATURE / self.mass) ** 0.5,
+                "rate": _around(planet, partial(self.rate, planet.radius)),
+                "vth": vth,
                 "weight": self.expected_density / MACRO_PARTICLES_PER_CELL,
             },
         }
+
+
+def share_at_start(planet_radius, standoff, *from_centre):
+    """Density over that of the subsolar point: like the rate from the Sun to the terminator, flat along the radius,
+    where the ions spread along the field lines, down to 0 before the magnetopause."""
+    distance = np.maximum(np.sqrt(sum(x**2 for x in from_centre)), planet_radius)
+    cos_from_sun = np.maximum(-from_centre[0] / distance, 0.0)
+    towards_magnetopause = (distance / standoff - START_FULL_UP_TO) / (START_GONE_AT - START_FULL_UP_TO)
+    return cos_from_sun * (1.0 - smooth_step(towards_magnetopause))
+
+
+def _around(planet, function):
+    """The function of the distances to the planet's centre, as the function of the coordinates that pharein wants."""
+
+    def at(*coordinates):
+        return function(*(x - centre for x, centre in zip(coordinates, planet.centre, strict=True)))
+
+    return user_function(planet.ndim, at)
 
 
 EXOSPHERES = {
