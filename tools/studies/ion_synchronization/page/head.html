@@ -23,14 +23,14 @@ figure{margin:0}figure p{margin:8px 0 0}.pic{background:var(--ice);border-radius
 .bar{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;align-items:center;margin:7px 0}.bar i{display:block;height:24px;border-radius:0 4px 4px 0;min-width:3px}.bar div{display:flex;align-items:center;gap:8px}
 .stp{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px 40px;align-items:center;margin-top:34px}@media(max-width:760px){.stp{grid-template-columns:minmax(0,1fr)}.stp>div{order:-1}}svg .big{font:700 24px "Source Sans 3",sans-serif}svg .md{font-size:18px}
 .k{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}
-.grid{border-collapse:separate;border-spacing:3px;width:100%;table-layout:fixed;font-size:16px}.grid th{font-weight:600;font-size:14px;color:var(--ink2);padding:2px;text-align:center}.grid th:first-child{width:4.6em;text-align:left}#qt th:first-child{width:9.5em}.grid td{height:42px;text-align:center;font-variant-numeric:tabular-nums;border-radius:4px;padding:0}
+.grid{border-collapse:separate;border-spacing:3px;width:100%;table-layout:fixed;font-size:16px}.grid th{font-weight:600;font-size:14px;color:var(--ink2);padding:2px;text-align:center}.grid th:first-child{width:4.6em;text-align:left}#qt th:first-child,#l3t th:first-child{width:9.5em}.grid td{height:42px;text-align:center;font-variant-numeric:tabular-nums;border-radius:4px;padding:0}
 table.t{border-collapse:collapse;width:100%;margin:8px 0 16px}.t th{text-align:start;font-weight:600;color:var(--ink2);font-size:15px}.t th,.t td{padding:9px 12px 9px 0;border-bottom:1px solid var(--line);vertical-align:top;font-variant-numeric:tabular-nums}
 .row{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) 104px 104px;gap:0 14px;align-items:center;min-height:30px}.row.g{margin-top:20px}.row.g b{grid-column:1/-1}
 .tr{position:relative;height:30px;background:linear-gradient(var(--line),var(--line)) center/100% 1px no-repeat}.tr s{position:absolute;top:0;bottom:0;width:1px;background:var(--ink2)}.tr i{position:absolute;width:11px;height:11px;border-radius:50%;margin-left:-5.5px;box-shadow:0 0 0 2px var(--bg)}.a{background:var(--today);top:4px}.b{background:var(--new);top:15px}
 .v{font-size:15px;color:var(--ink2)}.v.p{color:var(--ink);font-weight:700}
 summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-size:.92em;overflow-wrap:anywhere}
 @media(max-width:900px) and (min-width:641px){.row{grid-template-columns:150px minmax(0,1fr) 98px 98px}}
-@media(max-width:640px){#qt th:first-child{width:6.4em}#qt th{font-size:13px;padding:0}#qt td{font-size:14px}.row{grid-template-columns:1fr 1fr}.row .n,.row .tr{grid-column:1/-1}.bar{grid-template-columns:104px minmax(0,1fr)}.t{font-size:15px}.grid td{height:36px;font-size:15px}}
+@media(max-width:640px){#qt th:first-child,#l3t th:first-child{width:6.4em}#qt th,#l3t th{font-size:13px;padding:0}#qt td,#l3t td{font-size:14px}.row{grid-template-columns:1fr 1fr}.row .n,.row .tr{grid-column:1/-1}.bar{grid-template-columns:104px minmax(0,1fr)}.t{font-size:15px}.grid td{height:36px;font-size:15px}}
 </style></head><body>
 <header class="band ice"><div class="in">
 <h1>Same place, same time, two different plasmas</h1>
@@ -147,6 +147,13 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <tr><td><code>pair</code>, keeps 1 in 2</td><td>+2.5%</td><td>−1.0%</td><td><b>654</b></td><td><b>27 min</b></td></tr></tbody></table>
 <p>The last row shows why the number kept must follow the dimension: with one in two, ions pile up on both levels and the run is four times slower than today's.</p>
 <p class="small">One value per seed, against two runs with fine cells everywhere, 2 to 20 d<sub>i</sub> past the border, t = 13 to 20. 50 ions per cell at the start. <code>pair</code> redraws at every step, <code>shape</code> every 10 steps. Run times are rough: four runs shared the machine.</p>
+<h3 style="margin-top:44px">With three levels: one floor at a time</h3>
+<p>Now cells of 1, 0.5 and 0.25 d<sub>i</sub>. A coarse step takes four middle steps, and each middle step takes four fine steps. The redraw follows the same rhythm, always from the finest level down:</p>
+<svg id="casc" height="250" class="pic" role="img" aria-label="Timeline of one coarse step: level 2 redraws level 1 four times, then level 1 redraws level 0 once"></svg>
+<p style="margin-top:16px">So when level 0 is redrawn, the ions it receives from level 1 are already corrected. The log of the runs shows exactly this order.</p>
+<p>The same 1D Mach 5 shock, errors in % past each of the two borders:</p>
+<table class="grid" id="l3t"></table>
+<p class="small" style="margin-top:8px">Average over seeds (4 for today, 5 for <code>pair</code>, 3 for <code>shape</code>), t = 20 to 30, against fine cells everywhere. Level 2 border: 8 d<sub>i</sub> behind the shock, measured from 9 to 17. Level 1 border: 18 d<sub>i</sub> behind, measured from 20 to 38. The first zone is narrow, so it is noisy: today's temperature error there goes from −44 to +18% from one seed to the next. Cells of 1 d<sub>i</sub> everywhere already give −8% and −5% on the temperature.</p>
 <h3 style="margin-top:44px">Not only the temperature</h3>
 <p>Almost everything else goes wrong too in today's code. The worst surprise: the plasma that comes out slides sideways, along y, at about one Alfvén speed. It should not move that way at all. Errors past the border at Mach 5, in %:</p>
 <table class="grid" id="qt"></table>
@@ -167,8 +174,8 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <svg id="cool" height="290" role="img" aria-label="Ion temperature of a plasma at rest: falls 5.5 percent without resistive terms in the push, constant with them or without hyper-resistivity"></svg>
 <p style="margin-top:12px">My reading: hyper-resistivity damps the noise that the ions keep feeding, and nothing comes back to them. It has nothing to do with synchronization, which fails with those terms in or out.</p>
 <h3 style="margin-top:30px">Limits</h3>
-<ul><li>Two levels only. Most runs are in 1D. The 2D shock is one case, with a fixed fine level and the field out of the plane. In 3D the redraw is only tested on single cells.</li>
-<li>One processor. In these small runs, redrawing at every step added roughly 10 to 40% to the run time. The cost of moving ions between processors is not measured.</li>
+<ul><li>Most runs have two levels and are in 1D. Three levels are only tested in 1D. When they follow a moving shock the run works, but I have not measured its error. The 2D shock is one case, with a fixed fine level and the field out of the plane. In 3D the redraw is only tested on single cells.</li>
+<li>One processor only. The fine ions and the coarse cell they redraw can sit on two different processors, and the prototype does not send them across yet. In these small runs, redrawing at every step added roughly 10 to 40% to the run time. The cost of moving ions between processors is not measured.</li>
 <li>Two seeds for most cases, one for some numerical ones. Trust the sizes, not the exact percentages.</li>
 <li>PHARE's own test suite has not been run on the prototype, which is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default.</li></ul></div></section></main>
 <script>{
