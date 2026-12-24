@@ -84,7 +84,7 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <p>Ten ions of very different weights are worth fewer than ten equal ones, so noise goes up in everything that is not kept exact. What the kept ions are worth, compared with <code>pair</code>:</p>
 <div id="eff"></div>
 <ul style="margin-top:18px"><li><b>Use <code>pair</code> first.</b> In the 1D shocks, two other methods that make the density and flux on the nodes exact gave no better temperature than <code>pair</code>.</li>
-<li><b><code>shape</code> could help</b> with few ions per cell, or in quiet plasmas where noise dominates. It has not been run in a shock yet.</li>
+<li><b><code>shape</code> could help</b> with few ions per cell, or in quiet plasmas where noise dominates. In the one 2D shock I ran, it did as well as <code>pair</code>, not better.</li>
 <li><b>It is written for interpolation order 1.</b> At order 3 in 3D it would need 257 sums, more than a cell of 100 ions can hold.</li></ul>
 <p class="small">The idea is known: <a href="https://arxiv.org/abs/1607.03755" style="color:inherit">Gonoskov (2022)</a> proposed this kind of reduction for particle-in-cell codes.</p></div></section>
 <section class="band ice"><div class="in"><h2>Now and then is enough</h2>
@@ -107,7 +107,18 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <div class="g2"><figure><h3><span class="k" style="background:var(--today)"></span>Today</h3><table class="grid" id="ga"></table></figure><figure><h3><span class="k" style="background:var(--new)"></span>Redrawn</h3><table class="grid" id="gb"></table></figure></div>
 <p class="small" style="margin-top:14px">Columns: distance from the shock to the border, in d<sub>i</sub>. The 16 and 32 columns ran to t = 70, the others to t = 30. One exception to "almost never": Mach 5 in a hot upstream plasma (Ti = 3) stays ok at both 8 and 32 d<sub>i</sub>.</p>
 <p><b>No numerical setting removes the error:</b> more ions per cell, smaller steps, smaller cells, interpolation orders 2 and 3 and other hyper-resistivities all leave it.</p>
-<details><summary>All cases, one dot per run: temperature, field angle, numerics</summary><p><span class="k" style="background:var(--today)"></span>today &nbsp; <span class="k" style="background:var(--new)"></span>redrawn at every step (<code>exact</code>). Dots: temperature error, from −60% to +180%; the vertical line is zero.</p><div id="map"></div></details></div></section>
+<details><summary>All cases, one dot per run: temperature, field angle, numerics</summary><p><span class="k" style="background:var(--today)"></span>today &nbsp; <span class="k" style="background:var(--new)"></span>redrawn at every step (<code>exact</code>). Dots: temperature error, from −60% to +180%; the vertical line is zero.</p><div id="map"></div></details>
+<h3 style="margin-top:40px">In 2D: the same problem, the same fix</h3>
+<p>The Mach 5 shock again, now 8 d<sub>i</sub> wide. Ion temperature at t = 20, same colours as the first maps. Compare the plasma left of the dashed line.</p>
+<div class="ax" style="max-width:420px;align-items:center;gap:10px"><span>T = 0</span><span style="flex:1;height:16px;border:1px solid var(--ink2);background:linear-gradient(90deg,#e9f4f8,#8fc3d8,#2f7f9f,#0f4a63,#062430)"></span><span>10 or more</span></div>
+<div id="st2"></div>
+<table class="t" style="margin-top:22px"><thead><tr><th>Coarse ions</th><th>Temperature error</th><th>Density error</th><th>Coarse ions per hidden cell</th><th>Run time</th></tr></thead><tbody>
+<tr><td>Today</td><td><b>−32%, −34%</b></td><td><b>+13%, +16%</b></td><td>87</td><td>7 min</td></tr>
+<tr><td><code>pair</code>, keeps 1 in 4</td><td>+1.6%, +1.6%</td><td>−0.4%, +0.2%</td><td>81</td><td>10 min</td></tr>
+<tr><td><code>shape</code>, keeps 1 in 4</td><td>+2.3%</td><td>−1.3%</td><td>83</td><td>8 min</td></tr>
+<tr><td><code>pair</code>, keeps 1 in 2</td><td>+2.5%</td><td>−1.0%</td><td><b>654</b></td><td><b>27 min</b></td></tr></tbody></table>
+<p>The last row shows why the number kept must follow the dimension: with one in two, ions pile up on both levels and the run is four times slower than today's.</p>
+<p class="small">One value per seed, against two runs with fine cells everywhere, 2 to 20 d<sub>i</sub> past the border, t = 13 to 20. 50 ions per cell at the start. <code>pair</code> redraws at every step, <code>shape</code> every 10 steps. Run times are rough: four runs shared the machine.</p></div></section>
 <section class="band ice"><div class="in"><h2>What is still open</h2>
 <ul><li><b>6 to 13% too hot</b> remains when the border sits close to some shocks, whatever the redraw method. It disappears with a far border (tested at Mach 4), so the border itself causes it. I don't know how.</li>
 <li><b>After t ≈ 75 at Mach 5</b>, redrawn runs are about 10% too hot. Unexplained.</li></ul>
@@ -116,7 +127,7 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <svg id="cool" height="290" role="img" aria-label="Ion temperature of a plasma at rest: falls 5.5 percent without resistive terms in the push, constant with them or without hyper-resistivity"></svg>
 <p style="margin-top:12px">My reading: hyper-resistivity damps the noise that the ions keep feeding, and nothing comes back to them. It has nothing to do with synchronization, which fails with those terms in or out.</p>
 <h3 style="margin-top:30px">Limits</h3>
-<ul><li>All the shock runs on this page are in 1D with two levels. In 2D and 3D the redraw is written, but only tested on single cells.</li>
+<ul><li>Two levels only. Most runs are in 1D. The 2D shock is one case, with a fixed fine level and the field out of the plane. In 3D the redraw is only tested on single cells.</li>
 <li>One processor. In these small runs, redrawing at every step added roughly 10 to 40% to the run time. The cost of moving ions between processors is not measured.</li>
 <li>Two seeds for most cases, one for some numerical ones. Trust the sizes, not the exact percentages.</li>
 <li>PHARE's own test suite has not been run on the prototype, which is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default.</li></ul></div></section></main>
