@@ -874,10 +874,9 @@ GridLayout patchAwayFromDomainCorner(int levelNumber = 0)
 {
     using PHARE::core::ConstArray;
     using PHARE::core::Point;
-    return GridLayout{ConstArray<double, 2>(0.05), ConstArray<std::uint32_t, 2>(20),
-                      Point<double, 2>{5., 5.},
-                      PHARE::core::Box<int, 2>{Point<int, 2>{100, 100}, Point<int, 2>{119, 119}},
-                      levelNumber};
+    return GridLayout{
+        ConstArray<double, 2>(0.05), ConstArray<std::uint32_t, 2>(20), Point<double, 2>{5., 5.},
+        PHARE::core::Box<int, 2>{Point<int, 2>{100, 100}, Point<int, 2>{119, 119}}, levelNumber};
 }
 
 TEST(PerQuantity, TagsOnlyInItsRegion)
