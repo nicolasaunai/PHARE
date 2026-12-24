@@ -5,7 +5,7 @@ d=json.load(open('page/data2.json')); g=np.arange(-40,14,.25)+.125; gy=(np.arang
 def grid(name,l,dx):
     t,x,n,T=ana2.ions(name,l); a=box(T[-1],int(round(1.25/dx))//2*2+1); y=np.arange(a.shape[1])*dx; b=np.stack([np.interp(g,x,a[:,j]) for j in range(a.shape[1])]); b=np.vstack([b,b[:1]]); return np.stack([np.interp(gy,np.r_[y,8.],b[:,i]) for i in range(len(g))],1),t[-1]
 d['st2']={}
-for k,r in(('uniform','T_uniform_s1'),('today','T_none_s1'),('new','T_pair_s1')):
+for k,r in(('uniform','T_uniform_s1'),('today','T_none_s1'),('new','T_pair_s1'),('shape','T_shape_s1')):
     a,t=grid(r,0,.25 if k=='uniform' else .5)
     if k!='uniform': b,_=grid(r,1,.25); m=(g>-8)&(g<12); a[:,m]=b[:,m]
     print(k,t,a.shape,'mean T -28..-10',a[:,(g>-28)&(g<-10)].mean().round(2),'min/max',a.min().round(2),a.max().round(2))
