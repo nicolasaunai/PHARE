@@ -111,19 +111,38 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <tr><td>Temperature error past the shock, 1D, seven seeds</td><td>+2.5% (0 to 4.9%)</td><td>+2.5% (0.8 to 5.4%)</td></tr>
 <tr><td>Same, 2D</td><td>+1.6% (two seeds)</td><td>+2.3% (one seed)</td></tr>
 <tr><td>What the kept ions are worth (1D, 2D, 3D)</td><td>100%</td><td>76%, 55%, 57%</td></tr>
-<tr><td>Time per fine ion (1D, 2D, 3D)</td><td>0.1, 0.2, 0.2 µs</td><td>0.7, 5, 23 µs</td></tr></tbody></table>
+<tr><td>Time per fine ion (1D, 2D, 3D), first version</td><td>0.06, 0.05, 0.06 µs</td><td>0.7, 3.5, 25 µs</td></tr>
+<tr><td>Now (<code>draw</code> in place of <code>pair</code>, see below)</td><td>0.03, 0.02, 0.02 µs</td><td>0.1, 0.2, 0.4 µs</td></tr></tbody></table>
 <p><b>In the shocks they do equally well.</b> The error of today's code comes from hidden ions with wrong velocities, and any fair redraw from the fine ions cures that. What <code>shape</code> removes is the small noise that the redraw itself adds on the mesh.</p>
 <p>It has a price: the weights become very different from one ion to the next. Ten such ions are worth fewer than ten equal ones, so what is not kept exact gets noisier. I would use <code>pair</code>, and try <code>shape</code> with few ions per cell or in quiet plasmas, where noise matters most. Neither is tested yet.</p>
 <p class="small">Density miss, worth and time come from one redraw of a made-up cell that looks like the shock: two groups, unequal weights, 100 ions per fine cell. <code>shape</code> is written for interpolation order 1. At order 3 in 3D it would have 257 readings to hold, more than a cell of 100 ions allows. <a href="https://arxiv.org/abs/1607.03755" style="color:inherit">Gonoskov (2022)</a> proposed this kind of reduction for particle-in-cell codes.</p></div></section>
+<section class="band"><div class="in"><h2>The same redraw, almost free</h2>
+<p>Cutting the ions into pairs works, but it means sorting them many times. The new version, <code>draw</code>, gives the same result with one sort. And it only works where it matters.</p>
+<div class="g3" id="fast"></div>
+<p style="margin-top:24px"><b>Why is the comb fair?</b> Its position is drawn at random. A heavy ion takes more room on the line, so a tooth lands on it more often: exactly in proportion to its weight. All the kept ions then get the same weight, and the total mass does not change. And because neighbours on the line have similar velocities, every kind of ion is caught.</p>
+<p><b>Why is the edge enough?</b> In one coarse step, hidden ions deep under the fine level cannot reach the border, so nothing reads them. When the level moves, the cells it is about to uncover are redrawn first.</p>
+<h3 style="margin-top:28px">Is it as good?</h3>
+<p>Yes. Here the fine level follows the shock, and I look at the plasma it leaves behind:</p>
+<table class="t"><thead><tr><th>Hidden ions</th><th>Average temperature error</th><th>Typical local error</th></tr></thead><tbody>
+<tr><td>Today's code</td><td>+23%, +53%</td><td>49%, 85%</td></tr>
+<tr><td><code>draw</code>, all the hidden cells</td><td>+2.4%, +1.9%</td><td>12%, 13%</td></tr>
+<tr><td><b><code>draw</code>, only the edge</b></td><td>+2.8%, +2.0%</td><td>12%, 13%</td></tr>
+<tr><td><code>shape</code>, only the edge</td><td>+2.9%, +2.1%</td><td>11%, 12%</td></tr>
+<tr><td>Noise: fine cells everywhere</td><td>+0.1%, +0.2%</td><td>7%, 9%</td></tr></tbody></table>
+<p class="small">1D shock at Mach 5, four seeds each, error against runs with fine cells everywhere, in slices 2 d<sub>i</sub> wide. First number: up to 10 d<sub>i</sub> behind the start point and 26 ahead of it, t = 24 to 30. Second: from the start point to 40 d<sub>i</sub> ahead, t = 29 and 30. The averages are known to within 0.5% (today: 5 to 8%). The number of processors, 1, 2 or 4, does not change the result.</p>
+<h3 style="margin-top:28px">What it costs</h3>
+<div id="cost"></div>
+<p class="small" id="costn">Time added to the whole run, in 2D with 50 ions per cell, on one core. In 1D: +1% for <code>draw</code>, +2% for <code>shape</code>. Two identical runs differ by 5% or more, so this no longer shows on the clock; I timed the redraw from inside the code. The new algorithms alone bring the cost down to 5% and 22%; redrawing only the edge does the rest.</p>
+</div></section>
 <section class="band ice"><div class="in"><h2>Now and then is enough</h2>
 <p>Temperature error past the border at Mach 5, when the coarse ions are redrawn every…</p>
 <div id="cad"></div>
 <p style="margin-top:16px">Hidden ions need time to go wrong. 100 coarse steps is one time unit here; by three, the error shows.</p>
 <p class="small">Average error with the fine level fixed: 12 seeds for "never", two seeds for most others. These runs used <code>exact</code>. With a level that follows the shock, <code>pair</code> worked at every 1, 10, 30 and 100 steps.</p>
 <h3 style="margin-top:28px">What I recommend</h3>
-<ol><li>Redraw <b>all</b> the covered coarse ions with <code>pair</code>, at every coarse step. Less often works too, but every step is simplest: the hidden ions are always fresh when the fine level moves, and a restarted run gives the same result.</li>
+<ol><li>Redraw the hidden coarse ions with <code>draw</code> at every coarse step, <b>four cells deep along the border</b>, and refresh the cells a moving level is about to uncover. It costs about 1%.</li>
 <li>Keep the border about <b>30 d<sub>i</sub></b> behind a strong shock (tested at Mach 5). This removes most of what the redraw leaves.</li>
-<li>Don't redraw only the cells next to the border. That is enough for a fixed level, but fails when the level follows the shock.</li></ol></div></section>
+<li>Don't forget the refresh when the level moves. With the edge alone, the old ions deep under the level come out and the error is back.</li></ol></div></section>
 <section class="band"><div class="in"><h2>When is today's code safe?</h2>
 <h3>No shock: safe</h3>
 <p>Plasma at rest or drifting, density structures, Alfvén waves and gentle magnetosonic waves stay in step. A stronger wave steepens into a shock as it travels, and the two sets part at that moment:</p>
@@ -219,7 +238,7 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <section class="band"><div class="in"><h2>What is still open</h2>
 <ul><li><b>Why a close border disturbs the shock.</b> Keeping it far away avoids most of the problem, but the cause is not known. The 6 to 13% excess heat I saw at other Mach numbers with a close border is probably the same effect: at Mach 4 it goes away with a far border.</li>
 <li><b>A 3 to 4% excess temperature in long runs</b> (t above 75), even with a far border.</li>
-<li><b>Flatter temperature bumps inside the fine level</b>, in the 2D runs with a moving shock. The redraw and the border distance do not explain them. I am testing whether the number of ions does.</li>
+<li><b>Flatter temperature bumps inside the fine level</b>, in the 2D runs with a moving shock. They are 22% lower than with fine cells everywhere. The redraw and the border distance do not explain it. The number of ions explains part of it at most: with four times fewer ions and fine cells everywhere, the bumps are only 8% lower. A two-level run with four times more ions is under way.</li>
 <li><b>A shock 0.6 to 0.9 d<sub>i</sub> late</b> in the moving 2D runs with a far border.</li></ul>
 <h3 style="margin-top:30px">A side effect to check: a plasma at rest now cools</h3>
 <p>These runs push the ions without the resistive and hyper-resistive parts of E, on top of master and PRs 1644 and 1646. With hyper-resistivity 0.005 on the fine mesh, a plasma at rest then loses 5.5% of its ion temperature in 60 time units:</p>
@@ -227,7 +246,7 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <p style="margin-top:12px">My reading: hyper-resistivity damps the noise that the ions keep feeding, and nothing comes back to them. It has nothing to do with synchronization, which fails with those terms in or out.</p>
 <h3 style="margin-top:30px">Limits</h3>
 <ul><li>Most runs have two levels and are in 1D. The errors with three levels are only measured in 1D. When three levels follow a moving shock the run works, but I have not measured its error. The 2D shock is one case, Mach 5 with the field out of the plane, and its moving fine level follows a set window, not PHARE's tagging. In 3D the redraw is only tested on single cells.</li>
-<li>Redrawing at every step costs time. After a rewrite, <code>pair</code> adds about 23% in a small 2D test (40% before). The run times in the tables above are from before the rewrite, except in the section on the border. <code>shape</code> was not sped up and takes five times today's run time in the moving 2D shock. Nothing was tested beyond 4 processors.</li>
+<li>The run times in the tables above are from the first, slow versions. The costs of +1% and +2% are from small runs on one core. Nothing was tested beyond 4 processors.</li>
 <li>Two seeds for most cases, one for some numerical ones. Trust the sizes, not the exact percentages.</li>
 <li>Only part of PHARE's own tests were run with the redraw on: restarts, patch layout, level ghosts, shared fields, regridding, load balancing. They pass, except one check that the number of coarse ions never changes, which a redraw changes by design. The prototype is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default.</li></ul></div></section></main>
 <script>{

@@ -28,7 +28,20 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `run_ranks.sh`, `compare_ranks.py`, `compare_ranks_nearest.py`: the same case on 1, 2 and 4 ranks, ions compared one by
   one. Patches must be the same on all ranks (`pmax=20 pmin=20`), `parts0=n` writes the ions of the first n steps.
 - `identities.py`: sympy proofs of what the methods conserve. `unit.cpp`: the same, on particles.
+- `unit_redraw.cpp`: `draw` and `shape` on one coarse cell: time per ion, noise, bias, hard cases.
+- `moving_1d.py`, `runs_lists/moving_1d.txt`: a fine level that follows the shock, only the edge being redrawn or all
+  the covered cells: errors in the plasma left behind.
 
-Environment variables of the prototype: `PHARE_ION_SYNC` (none, random, pair, shape, merge2, merge4, cell,
-node, exact, maxwell, copy), `PHARE_ION_SYNC_ROUNDS` (one ion kept in 2^n), `PHARE_ION_SYNC_EVERY` (coarse steps), `PHARE_ION_SYNC_BAND` (coarse
-cells from the border), `PHARE_ION_SYNC_SEED`, `PHARE_IONS_FEEL_RESISTIVE_E=1` (former ion push).
+Environment variables of the prototype:
+
+- `PHARE_ION_SYNC`: `none` (default, nothing changes), `draw` or `shape`. To compare only, on a slow path: random, pair,
+  merge2, merge4, cell, node, exact, maxwell, copy.
+- `PHARE_ION_SYNC_BAND`: depth in coarse cells, from the border of the fine level, of what is redrawn at each step
+  (default 4, 0 for all the covered cells). The others are redrawn when a regrid uncovers them.
+- `PHARE_ION_SYNC_ROUNDS` (one ion kept in 2^n), `PHARE_ION_SYNC_EVERY` (coarse steps), `PHARE_ION_SYNC_SEED`,
+  `PHARE_IONS_FEEL_RESISTIVE_E=1` (former ion push).
+
+`draw` orders the fine ions of a coarse cell along a Hilbert curve in velocity, then keeps those under the teeth of a
+regular comb set at random on their cumulated weights. `shape` (interpolation order 1) also keeps the density and flux
+on the coarse nodes, and the energy. Time added to a run, one core: `draw` 0.8% in 2D, 1.1% in 1D; `shape` 2.4% and 2.0%
+(5 to 7% and 17 to 22% with band 0). Runs made before this version used `pair`, on all the covered cells.

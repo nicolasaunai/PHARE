@@ -1,0 +1,4 @@
+# needs tag_window.patch, read by slice_error.py
+YD_b30_s1 win=30,66,2 seed=1 level=tagging buf=2 mode=draw band=4 shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+YD_b30_s2 win=30,66,2 seed=2 level=tagging buf=2 mode=draw band=4 shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+YS_b30_s1 win=30,66,2 seed=1 level=tagging buf=2 mode=shape band=4 shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=50

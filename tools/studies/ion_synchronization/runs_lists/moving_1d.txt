@@ -1,0 +1,29 @@
+# PHARE_TAG_WINDOW="142 158 2" with tag_window.patch, read by moving_1d.py
+M1_draw0_s1 mode=draw band=0 level=tagging seed=1 shift=2.0 tend=30 every_out=1.0
+M1_draw0_s2 mode=draw band=0 level=tagging seed=2 shift=2.0 tend=30 every_out=1.0
+M1_draw0_s3 mode=draw band=0 level=tagging seed=3 shift=2.0 tend=30 every_out=1.0
+M1_draw0_s4 mode=draw band=0 level=tagging seed=4 shift=2.0 tend=30 every_out=1.0
+M1_draw2_s1 mode=draw band=2 level=tagging seed=1 shift=2.0 tend=30 every_out=1.0
+M1_draw2_s2 mode=draw band=2 level=tagging seed=2 shift=2.0 tend=30 every_out=1.0
+M1_draw2_s3 mode=draw band=2 level=tagging seed=3 shift=2.0 tend=30 every_out=1.0
+M1_draw2_s4 mode=draw band=2 level=tagging seed=4 shift=2.0 tend=30 every_out=1.0
+M1_draw4_s1 mode=draw band=4 level=tagging seed=1 shift=2.0 tend=30 every_out=1.0
+M1_draw4_s2 mode=draw band=4 level=tagging seed=2 shift=2.0 tend=30 every_out=1.0
+M1_draw4_s3 mode=draw band=4 level=tagging seed=3 shift=2.0 tend=30 every_out=1.0
+M1_draw4_s4 mode=draw band=4 level=tagging seed=4 shift=2.0 tend=30 every_out=1.0
+M1_draw8_s1 mode=draw band=8 level=tagging seed=1 shift=2.0 tend=30 every_out=1.0
+M1_draw8_s2 mode=draw band=8 level=tagging seed=2 shift=2.0 tend=30 every_out=1.0
+M1_draw8_s3 mode=draw band=8 level=tagging seed=3 shift=2.0 tend=30 every_out=1.0
+M1_draw8_s4 mode=draw band=8 level=tagging seed=4 shift=2.0 tend=30 every_out=1.0
+M1_none_s1 mode=none level=tagging seed=1 shift=2.0 tend=30 every_out=1.0
+M1_none_s2 mode=none level=tagging seed=2 shift=2.0 tend=30 every_out=1.0
+M1_none_s3 mode=none level=tagging seed=3 shift=2.0 tend=30 every_out=1.0
+M1_none_s4 mode=none level=tagging seed=4 shift=2.0 tend=30 every_out=1.0
+M1_shape4_s1 mode=shape band=4 level=tagging seed=1 shift=2.0 tend=30 every_out=1.0
+M1_shape4_s2 mode=shape band=4 level=tagging seed=2 shift=2.0 tend=30 every_out=1.0
+M1_shape4_s3 mode=shape band=4 level=tagging seed=3 shift=2.0 tend=30 every_out=1.0
+M1_shape4_s4 mode=shape band=4 level=tagging seed=4 shift=2.0 tend=30 every_out=1.0
+M1_uniform_s1 level=uniform dt=0.005 seed=1 shift=2.0 tend=30 every_out=1.0
+M1_uniform_s2 level=uniform dt=0.005 seed=2 shift=2.0 tend=30 every_out=1.0
+M1_uniform_s3 level=uniform dt=0.005 seed=3 shift=2.0 tend=30 every_out=1.0
+M1_uniform_s4 level=uniform dt=0.005 seed=4 shift=2.0 tend=30 every_out=1.0

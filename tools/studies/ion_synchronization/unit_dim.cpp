@@ -18,4 +18,4 @@ template<std::size_t dim> void test(int ppc, std::vector<std::string> modes){
         double w=0,w2=0;for(auto&p:o){w+=p.weight;w2+=p.weight*p.weight;minw=std::min(minw,p.weight);}double W=0,W2=0;for(auto&p:i){W+=p.weight;W2+=p.weight*p.weight;}eff+=w*w/w2/(W*W/W2);kept+=o.size();cnt++;}}
     printf("%zuD ppc %3d %-6s kept %.3f | density %.1e%% flux %.1e%% | T %.2f%% bias %+.3f+-%.3f%% | v^3 noise %.4f bias %+.4f+-%.4f | useful/fine %.3f | %.2f us/fine ion\n",dim,ppc,m.c_str(),kept/n0/R,100*sqrt(er/cnt),100*sqrt(ef/cnt),100*sqrt(eT/cnt),100*bT/cnt,100*sqrt(eT/cnt/cnt),sqrt(e3/cnt),b3/cnt,sqrt(e3)/cnt,eff/cnt,1e6*sec/n0/R);}
 }
-int main(int c,char**v){int d=atoi(v[1]);std::vector<std::string> m{"random","pair","shape"};for(int p:{25,50,100}){if(d==1)test<1>(p,m);if(d==2)test<2>(p,m);if(d==3)test<3>(p,m);}}
+int main(int c,char**v){int d=atoi(v[1]);std::vector<std::string> m{"random","pair"};for(int p:{25,50,100}){if(d==1)test<1>(p,m);if(d==2)test<2>(p,m);if(d==3)test<3>(p,m);}}
