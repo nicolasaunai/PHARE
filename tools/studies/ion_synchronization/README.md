@@ -28,6 +28,8 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `reconnection.py`: double Harris sheet, runs of `runs_lists/reconnection.txt`. `ran.py` reads them; `rdes.py t1,t2 runs` compares hidden and fine ions
   on small squares, `rvdf.py` their velocity distributions near the border, `rout.py` the outflow and `rflux.py` the reconnected flux against the
   references. No mismatch beyond noise, with or without the redraw. The runs with nb=0.1 (RF) stop between t = 26 and 30, with both codes.
+- `held_density_reach.py`: idea, not built: without ions deep under the fine level, the density and flux of t^n would be kept there. How many cells
+  does that spread in one PPC step (1D)? 1 cell for the E of the push, 1.5 for the last B, 3 for the last E.
 - `redraw_noise.py`: how much one redraw of a real cell misses, random against pair.
 - `position_noise.py`: density and flux on the coarse nodes after a redraw, for several choices of position,
   orders 1 to 3. `repeated_pairing.py`: keeping one ion in 2, 4, 8.

@@ -89,7 +89,22 @@
 <section class="band"><div class="in"><h2>How to use it</h2>
 <div class="g2" id="use"></div></div></section>
 
-<section class="band ice"><div class="in"><h2>What it does not solve</h2>
+<section class="band ice"><div class="in"><h2>An idea: could the deep ions simply go?</h2>
+<p>Deep under the fine level, the coarse ions are pushed at every step for nothing: nothing outside depends on them. So why not remove them? <b>This is an idea, not built and not tested in PHARE.</b> Here is how one coarse step, from t<sup>n</sup> to t<sup>n+1</sup>, would work without them.</p>
+<p>The deep ions do one useful thing: in the middle of the step, Ohm's law needs a density and an ion flux. Without ions there, <b>keep the ones the fine level gave at t<sup>n</sup></b>. Only these two are kept. B and E still advance everywhere. Follow the step:</p>
+<div class="ctl"><button id="sb" class="o">Back</button><button id="sf">Next</button><span id="sn" style="font-weight:700"></span></div>
+<p id="ss" style="min-height:6.4em;margin-top:6px"></p>
+<svg id="deep" height="342" role="img" aria-label="A row of coarse cells near the border of the fine level: outside, redrawn layer, deep. For each step, which values are at the old time, at the new time, or at the new time but made with the old density"></svg>
+<div class="g3" style="margin-top:26px">
+<div><h3>The ions that get out feel the right field</h3><p>An ion moves less than one cell per step, so those that get out start in the first cell. The old density changes the field that pushes them only one cell beyond where it is used, far from there.</p></div>
+<div><h3>The layer is a buffer</h3><p>At the end of the step, the old density has touched E up to three cells further out, and by very little. That is still inside the layer, where the ions are redrawn and the fields replaced.</p></div>
+<div><h3>Nothing builds up</h3><p>Deep inside, E is less accurate in time for a moment. Then the fine level overwrites it, and the next step starts again from fine values.</p></div></div>
+<h3 style="margin-top:30px">What would it save? A little time, more memory</h3>
+<table class="t" style="max-width:760px"><thead><tr><th>At most, for a very large fine level</th><th>Ion pushes</th><th>Ion memory</th></tr></thead><tbody><tr><td>1D</td><td>11%</td><td>33%</td></tr><tr><td>2D</td><td>6%</td><td>20%</td></tr><tr><td>3D</td><td>3%</td><td>11%</td></tr></tbody></table>
+<p class="small">Counted, not measured: same number of ions per cell on both levels, 4 fine steps per coarse step. The time saved is small because the fine ions are more numerous and move 4 times more often. How far the old density spreads was computed with PHARE's field equations in 1D, on one coarse step. The drawing uses a layer of 8 cells and interpolation order 1; at orders 2 and 3 the old density starts one cell closer to the border. A fine level less than 16 coarse cells wide would have no deep ions to remove.</p>
+</div></section>
+
+<section class="band"><div class="in"><h2>What it does not solve</h2>
 <ul id="lim"></ul>
 <p class="small">The prototype is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default: <code>PHARE_ION_SYNC=draw</code> turns it on. The scripts of the study are in <code>tools/studies/ion_synchronization</code>.</p>
 </div></section></main>
