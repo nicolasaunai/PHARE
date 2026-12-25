@@ -18,7 +18,7 @@ for m,k in(('none','none'),('draw','new')):
     d['q'][k]=[round(e(h('n'))),round(e(h('Bz'))),round(e(h('Vx'))),round(100*float(np.mean([v['Vy']-r['Vy'] for v in z]))/abs(r['Vx'])),round(e(lambda v:v['Txx']+v['Tyy'])),round(e(h('Tzz'))),round(e(h('Pi'))),round(e(h('B_waves')))]
 print(d['q'])
 # 2D
-t=32.; X=(60,146); gg=np.arange(*X,.5)+.25; R=dict(uniform='Y_uniform',new='YD_b30'); d['bd']={'x':X,'m':{}}; d['sl']={'bd':{'x':[float(gg[0]),.5]}}
+t=32.; X=(60,146); gg=np.arange(*X,.5)+.25; R=dict(uniform='Y_uniform',today='YN_b30',new='YD_b30'); d['bd']={'x':X,'m':{}}; d['sl']={'bd':{'x':[float(gg[0]),.5]}}
 for k,r in R.items():
     a,iv=my.map2(r+'_s1',t,k=='uniform',X); d['bd']['m'][k]=[png(a),iv]; d['sl']['bd'][k]=[[round(float(v),2) for v in slices.prof((f'{r}_s{i}',t,'mv',gg))] for i in(1,2)]; print(k,iv,a.max().round(1),max(max(z) for z in d['sl']['bd'][k]))
 json.dump(d,open('p3/now.json','w'),separators=(',',':'),default=float); print(os.path.getsize('p3/now.json'))
