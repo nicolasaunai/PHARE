@@ -46,14 +46,14 @@
 <canvas id="ph2" role="img" aria-label="Ion velocity against position, for the fine ions and for the redrawn coarse ions"></canvas>
 <h3 style="margin-top:40px">Average temperature behind the border</h3>
 <svg id="ts" height="340" role="img" aria-label="Temperature past the border: steady near 3 for fine cells everywhere and redrawn, swinging between 1.6 and 7 today"></svg>
-<p class="small" style="margin-top:8px">Between x = −28 and −10 d<sub>i</sub>, with the border at −8. Today's error swings from too cold to too hot, at a moment that depends on the random seed. <span class="ev">The blue curve comes from an earlier variant of the redraw, which treated every hidden cell and picked ions two by two; it is being redone.</span></p>
+<p class="small" style="margin-top:8px">Between x = −28 and −10 d<sub>i</sub>, with the border at −8. Today's error swings from too cold to too hot, at a moment that depends on the random seed. In the last third of the run the fix is 2 and 7% too hot (two seeds); a border further away does better.</p>
 <h3 style="margin-top:40px">Every quantity, not only the temperature</h3>
 <p>Error past the border, in %. The strangest effect of today's code is the sideways flow: the plasma slides along y, which it should not do.</p>
 <div id="qty"></div>
 <h3 style="margin-top:40px">For every Mach number and border distance</h3>
 <p>Largest error in temperature, density or momentum flux past the border, in %. Columns: distance from the shock to the border. Up to 5 is fine, above 15 is a problem. Blank: not run.</p>
 <div class="g2"><div><b>Today</b><table class="grid" id="gb"></table></div><div><b>With the fix</b><table class="grid" id="gc"></table></div></div>
-<p class="small ev">The table "with the fix" also comes from the earlier variant. At Mach 5 and 8 d<sub>i</sub>, where both were run, the two agree within 1% on temperature, density and field.</p>
+<p>It also holds when the field is tilted (45 to 90° to the shock direction) and when the wind is colder or hotter: today's code is up to 40% wrong, the fix 5% at most.</p>
 </div></section>
 
 <section class="band ice"><div class="in"><h2>In 2D, with a fine level that follows the shock</h2>
@@ -70,7 +70,7 @@
 </div></section>
 
 <section class="band ice"><div class="in"><h2>How to use it</h2>
-<div class="g2" id="use"></div><p class="small ev">The advice on border distance and number of ions was measured with the earlier variant.</p></div></section>
+<div class="g2" id="use"></div><p class="small ev">The advice on the number of ions was measured with an earlier variant of the redraw; it is being redone.</p></div></section>
 
 <section class="band"><div class="in"><h2>What it does not solve</h2>
 <ul id="lim"></ul>
