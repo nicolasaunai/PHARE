@@ -1,7 +1,7 @@
 """2D moving shock, border 10 or 30 di behind: same slices of plasma for both (left behind by both), t = 28 to 34"""
 import mv2,numpy as np
 from concurrent.futures import ProcessPoolExecutor
-U=['Y_uniform_s1','Y_uniform_s2']; R=U+[f'{m}_b30_s{s}' for m in('Y','YD') for s in(1,2)]; ts=[float(t) for t in range(28,35)]
+U=['Y_uniform_s1','Y_uniform_s2']; R=U+[f'{m}_b30_s{s}' for m in('Y','YD') for s in(1,2)]+['YS_b30_s1']; ts=[float(t) for t in range(28,35)]
 def job(a): return mv2.cells(a,66.)
 if __name__=='__main__':
     J=[(r,t) for r in R for t in ts]

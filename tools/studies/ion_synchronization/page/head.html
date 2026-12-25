@@ -113,7 +113,7 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <tr><td>What the kept ions are worth (1D, 2D, 3D)</td><td>100%</td><td>76%, 55%, 57%</td></tr>
 <tr><td>Time per fine ion (1D, 2D, 3D), first version</td><td>0.06, 0.05, 0.06 µs</td><td>0.7, 3.5, 25 µs</td></tr>
 <tr><td>Now (<code>draw</code> in place of <code>pair</code>, see below)</td><td>0.03, 0.02, 0.02 µs</td><td>0.1, 0.2, 0.4 µs</td></tr></tbody></table>
-<p><b>In the shocks they do equally well.</b> The error of today's code comes from hidden ions with wrong velocities, and any fair redraw from the fine ions cures that. What <code>shape</code> removes is the small noise that the redraw itself adds on the mesh.</p>
+<p><b>In these shocks they give the same average.</b> The error of today's code comes from hidden ions with wrong velocities, and any fair redraw from the fine ions cures that. What <code>shape</code> removes is the small noise that the redraw itself adds on the mesh.</p>
 <p>It has a price: the weights become very different from one ion to the next. Ten such ions are worth fewer than ten equal ones, so what is not kept exact gets noisier. I would use <code>pair</code>, and try <code>shape</code> with few ions per cell or in quiet plasmas, where noise matters most. Neither is tested yet.</p>
 <p class="small">Density miss, worth and time come from one redraw of a made-up cell that looks like the shock: two groups, unequal weights, 100 ions per fine cell. <code>shape</code> is written for interpolation order 1. At order 3 in 3D it would have 257 readings to hold, more than a cell of 100 ions allows. <a href="https://arxiv.org/abs/1607.03755" style="color:inherit">Gonoskov (2022)</a> proposed this kind of reduction for particle-in-cell codes.</p></div></section>
 <section class="band"><div class="in"><h2>The same redraw, almost free</h2>
@@ -136,8 +136,9 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <table class="t" style="margin-top:22px"><thead><tr><th>Hidden ions</th><th>Average temperature error</th><th>Typical local error, temperature</th><th>Typical local error, density</th></tr></thead><tbody>
 <tr><td><code>pair</code>, all the hidden cells</td><td>+0.5%, +0.3%</td><td>4.1%, 3.7%</td><td>2.3%, 2.3%</td></tr>
 <tr><td><b><code>draw</code>, only the edge</b></td><td>+1.0%, +1.1%</td><td>4.1%, 3.5%</td><td>2.6%, 2.2%</td></tr>
+<tr><td><code>shape</code>, only the edge (one seed)</td><td>+1.0%</td><td>6.7%</td><td>4.3%</td></tr>
 <tr><td>Noise: fine cells everywhere</td><td>under 1%</td><td>5.3%</td><td>3.8%</td></tr></tbody></table>
-<p>Redrawing only the edge does as well as redrawing everything, and both are within the noise in the plasma left behind.</p>
+<p>With <code>draw</code>, redrawing only the edge does as well as redrawing everything, and both are within the noise in the plasma left behind. <code>shape</code> has the same average but misses more locally, just above the noise. Its unequal weights are probably why: 100 of its ions are worth about 55 equal ones in 2D. With one seed this is a hint, not a proof, but it is one more reason to prefer <code>draw</code>.</p>
 <p class="small">One value per seed, in slices 4 d<sub>i</sub> wide that the fine level has left behind (x = 66 to 90, t = 28 to 34).</p>
 <h3 style="margin-top:28px">What it costs</h3>
 <div id="cost"></div>
