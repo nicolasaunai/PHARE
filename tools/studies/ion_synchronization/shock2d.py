@@ -3,7 +3,7 @@ usage: shock.py name key=value ...   (values are python literals)"""
 import os, sys, json, ast, time
 P = dict(resE=0, mode="none", band=0, every=1, seed=1, mach=5.0, Ti=0.33, Te=0.2, theta=90.0, ppc=100,
          dx=0.5, dt=0.01, tend=30.0, behind=8.0, ahead=12.0, level="fine", order=1,
-         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0, ny=16, rounds=2, log=0, parts0=0, buf=8)
+         eta=0.0, nu=0.005, every_out=0.5, down=150.0, up=220.0, ramp=250.0, shift=0.0, tag=0.1, parts=0.0, ny=16, rounds=2, log=0, parts0=0, buf=8, win="")
 name = sys.argv[1]; RANK = int(os.environ.get("OMPI_COMM_WORLD_RANK", 0))
 for a in sys.argv[2:]:
     k, v = a.split("=", 1)
@@ -12,6 +12,7 @@ for a in sys.argv[2:]:
     except ValueError: P[k] = v
 os.environ.update(PHARE_ION_SYNC_LOG=str(P["log"]), PHARE_IONS_FEEL_RESISTIVE_E=str(P["resE"]), PHARE_ION_SYNC=P["mode"], PHARE_ION_SYNC_BAND=str(P["band"]),
                   PHARE_ION_SYNC_EVERY=str(P["every"]), PHARE_ION_SYNC_SEED=str(P["seed"]), PHARE_ION_SYNC_ROUNDS=str(P["rounds"]))
+if P["win"]: os.environ["PHARE_TAG_WINDOW"] = P["win"].replace(",", " ")  # needs tag_window.patch
 import numpy as np
 from scipy.optimize import brentq, fsolve
 import pyphare.pharein as ph

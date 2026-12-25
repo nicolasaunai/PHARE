@@ -1,0 +1,37 @@
+BX_coarse_s1 level=coarse seed=1 tend=45
+BX_uniform_s1 level=uniform seed=1 tend=45
+A_copy_s1 mode=copy seed=1
+BX_b16_s1 mode=pair behind=16 seed=1 tend=45
+BX_b32_s1 mode=pair behind=32 seed=1 tend=45
+BX_a40_s1 mode=pair behind=8 ahead=40 seed=1 tend=45
+BX_b8_s1 mode=pair behind=8 seed=1 tend=45
+BX_coarse_s2 level=coarse seed=2 tend=45
+BX_uniform_s2 level=uniform seed=2 tend=45
+A_copy_s2 mode=copy seed=2
+BX_b16_s2 mode=pair behind=16 seed=2 tend=45
+BX_b32_s2 mode=pair behind=32 seed=2 tend=45
+BX_a40_s2 mode=pair behind=8 ahead=40 seed=2 tend=45
+BX_b8_s2 mode=pair behind=8 seed=2 tend=45
+BX_coarse_s3 level=coarse seed=3 tend=45
+BX_uniform_s3 level=uniform seed=3 tend=45
+A_copy_s3 mode=copy seed=3
+BX_b16_s3 mode=pair behind=16 seed=3 tend=45
+BX_b32_s3 mode=pair behind=32 seed=3 tend=45
+BX_a40_s3 mode=pair behind=8 ahead=40 seed=3 tend=45
+BX_b8_s3 mode=pair behind=8 seed=3 tend=45
+BX_coarse_s4 level=coarse seed=4 tend=45
+BX_uniform_s4 level=uniform seed=4 tend=45
+A_copy_s4 mode=copy seed=4
+BX_b16_s4 mode=pair behind=16 seed=4 tend=45
+BX_b32_s4 mode=pair behind=32 seed=4 tend=45
+BX_a40_s4 mode=pair behind=8 ahead=40 seed=4 tend=45
+BX_b8_s4 mode=pair behind=8 seed=4 tend=45
+dx025_uniform_s2 level=uniform dx=0.25 dt=0.0025 seed=2
+dx025_pair_s2 mode=pair dx=0.25 dt=0.0025 seed=2
+dx025_uniform_s3 level=uniform dx=0.25 dt=0.0025 seed=3
+dx025_pair_s3 mode=pair dx=0.25 dt=0.0025 seed=3
+dx025_uniform_s4 level=uniform dx=0.25 dt=0.0025 seed=4
+dx025_pair_s4 mode=pair dx=0.25 dt=0.0025 seed=4
+LONG_b32_s1 mode=pair behind=32 seed=1 tend=90 every_out=1.0 up=520
+LONG_b32_s2 mode=pair behind=32 seed=2 tend=90 every_out=1.0 up=520
+LONG_b32_s3 mode=pair behind=32 seed=3 tend=90 every_out=1.0 up=520
