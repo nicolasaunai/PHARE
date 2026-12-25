@@ -21,6 +21,7 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `shock2d.py`, `ana2.py`: the shock in 2D and its measures. `unit_dim.cpp`: redraw of one cell in 1D, 2D, 3D.
 - 2D shock followed by the fine level: apply `tag_window.patch`, set `PHARE_TAG_WINDOW="50 66 2"`, run `runs_lists/moving_2d.txt`. `level_position.py` prints where the fine level is, `mv2.py` and `local2.py` measure the plasma it leaves behind, `page_data_moving_2d.py` makes the maps.
 - Distance from the shock to the border: `runs_lists/border_1d.txt` (1D, `shock.py`) and `runs_lists/border_2d.txt` (2D, `win=` needs `tag_window.patch`). `waves_past_border.py LO HI group ...` (`TMIN=` to set the first time), `shock_position.py` and `balance_across_border.py` read the 1D runs, `border_2d.py` the 2D ones, `page_data_border.py` makes the maps.
+- Slices under the 2D maps: `page_data_slices.py` (run after the map scripts). `slice_error.py` compares them region by region. `runs_lists/ion_count_2d.txt`: same shock with 4 times fewer or more ions.
 - `allq.py` (A or T), `vdf.py`: all moments and the velocity distribution past the border. `page_data_quantities.py`
   puts them in the page data.
 - `three_levels.py`: errors past each border of the three level runs (`runs_lists/L3.txt`).

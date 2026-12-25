@@ -1,0 +1,4 @@
+YP12_uniform_s1 level=uniform dt=0.005 seed=1 shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=12
+YP12_uniform_s2 level=uniform dt=0.005 seed=2 shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=12
+YP200_b10_s1 win=50,66,2 seed=1 level=tagging buf=2 mode=pair shift=2.0 tend=26 every_out=1.0 down=60 up=120 ramp=120 ppc=200
+YP200_b10_s2 win=50,66,2 seed=2 level=tagging buf=2 mode=pair shift=2.0 tend=26 every_out=1.0 down=60 up=120 ramp=120 ppc=200
