@@ -18,6 +18,10 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
   `moving_2d_today_and_fix.py` and `moving_2d_border_distance.py`, the three-level ones from `three_levels_final.py`, the 1D waves from `waves_past_border.py`.
   The comparison with coarse cells everywhere (`A_coarse`, `level=none`) is added to the data by `coarse_only.py data.json`, after `page_final.py`.
   Mach 5, past the border: T = 3.09 with fine cells everywhere, 2.93 with coarse cells everywhere, 1.96 with a fine patch and no redraw.
+  `fine_ions_same_run.py data.json` then adds the fine ions of the run with the fix (the animation compares ions of one run).
+- `coupling_fields_only.py`: could a better coupling of the PPC steps replace the redraw? Coarse ions, never replaced, moved in the fields of a run
+  with fine cells everywhere (`shock.py CPL_u level=uniform every_out=0.01`, then `coupling_fields_only_data.py`), with the final push as today, with the
+  first prediction only, or with both ends of the step from the fine run. Mach 5: the last two stay steady but come out about 30% too cold.
 - `redraw_noise.py`: how much one redraw of a real cell misses, random against pair.
 - `position_noise.py`: density and flux on the coarse nodes after a redraw, for several choices of position,
   orders 1 to 3. `repeated_pairing.py`: keeping one ion in 2, 4, 8.

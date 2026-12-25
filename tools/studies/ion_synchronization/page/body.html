@@ -50,9 +50,10 @@
 </div></section>
 
 <section class="band ice"><div class="in"><h2>The same shock, with the fix</h2>
-<p>Same plasma, same time slider as at the top. Now the coarse ions have the same wide spread as the fine ones, and they keep it when they come out.</p>
+<p>Same shock, same time slider as at the top. Compare the two panels <b>in the blue strips only</b>: that is where the coarse ions are redrawn, and there they match the fine ones. They keep that wide spread when they come out.</p>
 <div class="ctl"><button id="play2">Play</button><input id="time2" type="range" min="0" max="10" value="6" aria-label="Time"><span id="tl2"></span></div>
 <canvas id="ph2" role="img" aria-label="Ion velocity against position, for the fine ions and for the redrawn coarse ions"></canvas>
+<p class="small" style="margin-top:12px">Between the strips the hidden ions still differ from the fine ones, with clumps at the wrong places. This is expected: nothing reads them there, and they are redrawn when they reach the strip. To study coarse ions under a fine level, redraw them all with <code>PHARE_ION_SYNC_BAND=0</code>.</p>
 <h3 style="margin-top:40px">Average temperature behind the border</h3>
 <svg id="ts" height="340" role="img" aria-label="Temperature past the border: steady near 3 for fine cells everywhere and redrawn, swinging between 1.6 and 7 today"></svg>
 <p class="small" style="margin-top:8px">Between x = −28 and −10 d<sub>i</sub>, with the border at −8. Today's error swings from too cold to too hot, at a moment that depends on the random seed. In the last third of the run the fix is 2 and 7% too hot (two seeds); a border further away does better.</p>
