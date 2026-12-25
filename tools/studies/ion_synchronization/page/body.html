@@ -28,7 +28,8 @@
 <div class="g2" id="st"></div>
 <p class="small" style="margin-top:14px">Where the fine level exists, the map shows the fine ions; elsewhere, the coarse ones. The plain triangle at bottom left is the plasma present at the start.</p>
 <h3 style="margin-top:36px">When does it happen?</h3>
-<p><b>Without a shock, it does not.</b> Plasma at rest or drifting, density structures, Alfvén waves and gentle compressive waves stay in step. <b>With a shock, it does, from about Mach 2 up.</b> The stronger the shock, the sooner. Moving the border away delays the error but does not prevent it.</p>
+<p><b>At shocks, from about Mach 2 up.</b> The stronger the shock, the sooner. Moving the border away delays the error but does not prevent it. Compressive waves strong enough to steepen do it too: 12 to 16% of error for amplitudes of 0.5 and more.</p>
+<p><b>Elsewhere, no.</b> Plasma at rest or drifting, density structures, Alfvén waves and gentle compressive waves stay in step. So does magnetic reconnection in 2D: hidden and fine ions agree within 3 to 4%, about what chance allows, also in the outflow.</p>
 </div></section>
 
 <section class="band ice"><div class="in"><h2>The fix: rebuild the hidden ions from the fine ones</h2>
@@ -58,7 +59,8 @@
 <h3 style="margin-top:28px">Does the wrong part matter? No</h3>
 <p>What leaves the fine level is the same either way:</p>
 <table class="t" style="max-width:760px"><thead><tr><th>Past the border (x from −40 to −10)</th><th>Density</th><th>Temperature</th></tr></thead><tbody><tr><td>Redrawn near the border</td><td>2.69</td><td>3.10</td></tr><tr><td>Everything redrawn</td><td>2.69</td><td>3.10</td></tr></tbody></table>
-<p class="small">An ion cannot cross the blue frame in one step, so every ion is redrawn before it gets out. To study the coarse ions under a fine level themselves, redraw them all with <code>PHARE_ION_SYNC_BAND=0</code>. Mean over t = 20 to 30, one seed each.</p>
+<p><b>Even when the wrong region is wide.</b> Ions reflected by the shock turn on large orbits, so the hidden ions are wrong over much more than four cells. What counts is how far an ion goes in one step, less than one cell, not the size of its orbit: it cannot jump over the blue frame. Tested with the border right among the reflected ions (Mach 5 and 8, field at 30, 45 and 90°): redrawing four cells or everything gives the same plasma outside, within the spread between two seeds, for density, temperature and velocity distributions. The fine ions of the two versions start to differ only by rounding, in the seventh digit.</p>
+<p class="small"> To study the coarse ions under a fine level themselves, redraw them all with <code>PHARE_ION_SYNC_BAND=0</code>. Table: mean over t = 20 to 30, one seed each.</p>
 <h3 style="margin-top:40px">Average temperature behind the border</h3>
 <svg id="ts" height="340" role="img" aria-label="Temperature past the border: steady near 3 for fine cells everywhere and redrawn, swinging between 1.6 and 7 today"></svg>
 <p class="small" style="margin-top:8px">Between x = −28 and −10 d<sub>i</sub>, with the border at −8. Today's error swings from too cold to too hot, at a moment that depends on the random seed. In the last third of the run the fix is 2 and 7% too hot (two seeds); a border further away does better.</p>

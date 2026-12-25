@@ -22,6 +22,12 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `coupling_fields_only.py`: could a better coupling of the PPC steps replace the redraw? Coarse ions, never replaced, moved in the fields of a run
   with fine cells everywhere (`shock.py CPL_u level=uniform every_out=0.01`, then `coupling_fields_only_data.py`), with the final push as today, with the
   first prediction only, or with both ends of the step from the fine run. Mach 5: the last two stay steady but come out about 30% too cold.
+- `border_in_foreshock.py FG FH FD FE` and `border_in_foreshock_velocities.py` (same arguments, uses `phc.py`), with the runs of `runs_lists/foreshock.txt`
+  (`shock.py`): is a band of 4 cells enough when the border cuts through the reflected ions? 4 cells and everything redrawn agree within the
+  spread of the seeds; their fine levels first differ by rounding.
+- `reconnection.py`: double Harris sheet, runs of `runs_lists/reconnection.txt`. `ran.py` reads them; `rdes.py t1,t2 runs` compares hidden and fine ions
+  on small squares, `rvdf.py` their velocity distributions near the border, `rout.py` the outflow and `rflux.py` the reconnected flux against the
+  references. No mismatch beyond noise, with or without the redraw. The runs with nb=0.1 (RF) stop between t = 26 and 30, with both codes.
 - `redraw_noise.py`: how much one redraw of a real cell misses, random against pair.
 - `position_noise.py`: density and flux on the coarse nodes after a redraw, for several choices of position,
   orders 1 to 3. `repeated_pairing.py`: keeping one ion in 2, 4, 8.

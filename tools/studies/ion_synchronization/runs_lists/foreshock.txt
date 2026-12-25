@@ -1,0 +1,43 @@
+FG_b4_s1 mach=8.0 behind=8.0 ahead=-1.0 mode=draw band=4 seed=1 parts=5.0
+FG_all_s1 mach=8.0 behind=8.0 ahead=-1.0 mode=draw band=0 seed=1 parts=5.0
+FH_b4_s1 mach=5.0 behind=8.0 ahead=-1.5 mode=draw band=4 seed=1 parts=5.0
+FH_all_s1 mach=5.0 behind=8.0 ahead=-1.5 mode=draw band=0 seed=1 parts=5.0
+FD_b4_s1 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 mode=draw band=4 seed=1 parts=5.0
+FD_all_s1 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 mode=draw band=0 seed=1 parts=5.0
+FE_b4_s1 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 mode=draw band=4 seed=1 parts=5.0
+FE_all_s1 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 mode=draw band=0 seed=1 parts=5.0
+FB_b4_s1 mach=8.0 behind=8.0 ahead=1.0 mode=draw band=4 seed=1 parts=5.0
+FB_all_s1 mach=8.0 behind=8.0 ahead=1.0 mode=draw band=0 seed=1 parts=5.0
+FG_b4_s2 mach=8.0 behind=8.0 ahead=-1.0 mode=draw band=4 seed=2 parts=5.0
+FG_all_s2 mach=8.0 behind=8.0 ahead=-1.0 mode=draw band=0 seed=2 parts=5.0
+FH_b4_s2 mach=5.0 behind=8.0 ahead=-1.5 mode=draw band=4 seed=2 parts=5.0
+FH_all_s2 mach=5.0 behind=8.0 ahead=-1.5 mode=draw band=0 seed=2 parts=5.0
+FD_b4_s2 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 mode=draw band=4 seed=2 parts=5.0
+FD_all_s2 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 mode=draw band=0 seed=2 parts=5.0
+FE_b4_s2 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 mode=draw band=4 seed=2 parts=5.0
+FE_all_s2 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 mode=draw band=0 seed=2 parts=5.0
+FB_b4_s2 mach=8.0 behind=8.0 ahead=1.0 mode=draw band=4 seed=2 parts=5.0
+FB_all_s2 mach=8.0 behind=8.0 ahead=1.0 mode=draw band=0 seed=2 parts=5.0
+FG_ref_s1 mach=8.0 behind=8.0 ahead=-1.0 level=uniform seed=1 parts=5.0
+FG_none_s1 mach=8.0 behind=8.0 ahead=-1.0 mode=none seed=1 parts=5.0
+FH_ref_s1 mach=5.0 behind=8.0 ahead=-1.5 level=uniform seed=1 parts=5.0
+FH_none_s1 mach=5.0 behind=8.0 ahead=-1.5 mode=none seed=1 parts=5.0
+FD_ref_s1 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 level=uniform seed=1 parts=5.0
+FD_none_s1 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 mode=none seed=1 parts=5.0
+FE_ref_s1 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 level=uniform seed=1 parts=5.0
+FE_none_s1 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 mode=none seed=1 parts=5.0
+FB_ref_s1 mach=8.0 behind=8.0 ahead=1.0 level=uniform seed=1 parts=5.0
+FB_none_s1 mach=8.0 behind=8.0 ahead=1.0 mode=none seed=1 parts=5.0
+FG_ref_s2 mach=8.0 behind=8.0 ahead=-1.0 level=uniform seed=2 parts=5.0
+FG_none_s2 mach=8.0 behind=8.0 ahead=-1.0 mode=none seed=2 parts=5.0
+FH_ref_s2 mach=5.0 behind=8.0 ahead=-1.5 level=uniform seed=2 parts=5.0
+FH_none_s2 mach=5.0 behind=8.0 ahead=-1.5 mode=none seed=2 parts=5.0
+FD_ref_s2 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 level=uniform seed=2 parts=5.0
+FD_none_s2 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 mode=none seed=2 parts=5.0
+FE_ref_s2 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 level=uniform seed=2 parts=5.0
+FE_none_s2 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 mode=none seed=2 parts=5.0
+FB_ref_s2 mach=8.0 behind=8.0 ahead=1.0 level=uniform seed=2 parts=5.0
+FB_none_s2 mach=8.0 behind=8.0 ahead=1.0 mode=none seed=2 parts=5.0
+FE_coarse_s1 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 level=none seed=1 parts=5.0
+FE_coarse_s2 mach=5.0 theta=30.0 behind=8.0 ahead=8.0 level=none seed=2 parts=5.0
+FD_coarse_s1 mach=5.0 theta=45.0 behind=8.0 ahead=3.0 level=none seed=1 parts=5.0
