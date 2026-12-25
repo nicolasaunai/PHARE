@@ -25,7 +25,9 @@ def prof(a):
     return o
 SETS={'st2':(None,'fix',(-40,14),{'uniform':'T_uniform','today':'T_none','new':'T_pair','shape':'T_shape'}),
       'mv':(24.,'mv',None,{'uniform':'V_uniform','today':'N_none','new':'N_pair','shape':'N_shape'}),
-      'bd':(32.,'mv',(60,146),{'uniform':'Y_uniform','near':'Y_b10','far':'Y_b30'})}
+      'bd':(32.,'mv',(60,146),{'uniform':'Y_uniform','near':'Y_b10','far':'Y_b30'}),
+      'ed':(34.,'mv',(60,146),{'uniform':'Y_uniform','all':'Y_b30','edge':'YD_b30'}),
+      'io':(26.,'mv',(60,130),{'uniform':'Y_uniform','few':'Y_b10','many':'YP200_b10'})}
 if __name__=='__main__':
     import os
     d=json.load(open('page/data2.json')); J=[]

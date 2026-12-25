@@ -114,6 +114,12 @@ gq('l3t',['past the level 2 border','past the level 1 border'],['Temperature','D
 maps('mv',S4,D.mv.x,im(D.mv.m),k=>D.mv.m[k][1],[60,80,100],9,[0,4,8]);
 /* distance of the border */
 $('bw').innerHTML=[['border at 8 dᵢ',12,3],['at 16 dᵢ',4,2],['at 32 dᵢ',0,1]].map(q=>`<div class="bar"><span>${q[0]}</span><div><i style="width:${q[1]*5}%;background:var(${q[1]>5?'--today':'--new'})"></i><b>${q[1]?'+'+q[1]:0}% ± ${q[2]}</b></div></div>`).join('');
+/* slices alone */
+const slic=(id,S,[a,b],xt)=>{const E=D.sl[id],[x0,h]=E.x,R=E.uniform;$(id).innerHTML=S.map(q=>`<h3 style="margin-top:20px">${q[1]}</h3><svg id="${id}-${q[0]}" height="172" role="img" aria-label="Ion temperature averaged over y: ${q[1]}"></svg>`).join('');
+S.forEach(q=>{const s=$(id+'-'+q[0]),f=()=>{const W=s.clientWidth,l=30,x=v=>l+(W-l)*(Math.max(a,Math.min(b,v))-a)/(b-a),y=v=>146-134*v/6,P=(z,r)=>z.map((v,i)=>x(x0+i*h).toFixed(1)+' '+y(Math.min(6,v)).toFixed(1))[r?'reverse':'slice']().join('L'),lo=R[0].map((v,i)=>Math.min(v,R[1][i])),hi=R[0].map((v,i)=>Math.max(v,R[1][i]));
+s.innerHTML=[0,2,4].map(v=>`<path d="M${l} ${y(v)}H${W}" stroke="var(--ink2)" opacity=".3"/>`+tx(l-7,y(v)+5,v,'m','end')).join('')+tx(l+5,16,'T','m','start')+`<path d="M${P(hi)}L${P(lo,1)}Z" fill="var(--ink2)" stroke="var(--ink2)" stroke-width="2" opacity=".45"/>`+E[q[0]].map((z,i)=>`<path d="M${P(z)}" fill="none" stroke="var(--new)" stroke-width="${i?1.2:2.2}" stroke-linejoin="round"/>`).join('')+q[2].filter(u=>u>a&&u<b).map(u=>`<path d="M${x(u)} 5V146" stroke="var(--today)" stroke-width="2" stroke-dasharray="6 5"/>`).join('')+xt.map((v,i)=>tx(x(v),166,(i?'':'x = ')+v+(i?'':' dᵢ'),'m',v==a?'start':'middle')).join('')};new ResizeObserver(f).observe(s);f()})};
+slic('ed',[['all','pair, all the hidden cells',[92,136]],['edge','draw, only the edge',[92,136]]],[60,146],[70,90,110,130]);
+slic('io',[['few','Two levels, 50 ions per cell',[96,120]],['many','Two levels, 200 ions per cell',[96,120]]],[60,130],[70,90,110]);
 maps('bd',[['uniform','Fine cells everywhere'],['near','Fine level from 10 dᵢ behind the shock'],['far','Fine level from 30 dᵢ behind the shock']],D.bd.x,im(D.bd.m),k=>D.bd.m[k][1],[70,90,110,130],5,[0,2,4]);
 /* several processors */
 {const box=(x,y,w,h,c,t)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="6 5"/><text x="${x+w/2}" y="${y+22}" text-anchor="middle" style="font-weight:700">${t}</text>`,

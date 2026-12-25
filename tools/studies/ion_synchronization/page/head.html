@@ -130,6 +130,15 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <tr><td><code>shape</code>, only the edge</td><td>+2.9%, +2.1%</td><td>11%, 12%</td></tr>
 <tr><td>Noise: fine cells everywhere</td><td>+0.1%, +0.2%</td><td>7%, 9%</td></tr></tbody></table>
 <p class="small">1D shock at Mach 5, four seeds each, error against runs with fine cells everywhere, in slices 2 d<sub>i</sub> wide. First number: up to 10 d<sub>i</sub> behind the start point and 26 ahead of it, t = 24 to 30. Second: from the start point to 40 d<sub>i</sub> ahead, t = 29 and 30. The averages are known to within 0.7% (today: 5 to 8%). The number of processors, 1, 2 or 4, does not change the result.</p>
+<h3 style="margin-top:28px">And in 2D</h3>
+<p>The same test in 2D, with the fine level starting 30 d<sub>i</sub> behind the shock. Ion temperature averaged over y at the end of the runs, t = 34. Grey band: between two runs with fine cells everywhere. Blue: redrawn, one line per seed. Dashed: the fine level.</p>
+<div id="ed"></div>
+<table class="t" style="margin-top:22px"><thead><tr><th>Hidden ions</th><th>Average temperature error</th><th>Typical local error, temperature</th><th>Typical local error, density</th></tr></thead><tbody>
+<tr><td><code>pair</code>, all the hidden cells</td><td>+0.5%, +0.3%</td><td>4.1%, 3.7%</td><td>2.3%, 2.3%</td></tr>
+<tr><td><b><code>draw</code>, only the edge</b></td><td>+1.0%, +1.1%</td><td>4.1%, 3.5%</td><td>2.6%, 2.2%</td></tr>
+<tr><td>Noise: fine cells everywhere</td><td>under 1%</td><td>5.3%</td><td>3.8%</td></tr></tbody></table>
+<p>Redrawing only the edge does as well as redrawing everything, and both are within the noise in the plasma left behind.</p>
+<p class="small">One value per seed, in slices 4 d<sub>i</sub> wide that the fine level has left behind (x = 66 to 90, t = 28 to 34).</p>
 <h3 style="margin-top:28px">What it costs</h3>
 <div id="cost"></div>
 <p class="small" id="costn">Time added to the whole run, in 2D with 50 ions per cell, on one core. In 1D: +1% for <code>draw</code>, +2% for <code>shape</code>. Two identical runs differ by 5% or more, so this no longer shows on the clock; I timed the redraw from inside the code. The new algorithms alone bring the cost down to 5% and 22%; redrawing only the edge does the rest.</p>
@@ -229,6 +238,14 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <p><b>The slices also show what the border does not cure.</b> Inside the fine level, 4 to 34 d<sub>i</sub> behind the shock, the average temperature is right but the bumps are flatter than with fine cells everywhere. See the one at x = 101. There the slices miss by 6 to 18%, where the noise is 3 to 6%, and moving the border from 10 to 30 d<sub>i</sub> does not help.</p>
 <p>It has a price: the longer fine level took 26 minutes instead of 15.</p>
 <p class="small">One value per seed, in slices 4 d<sub>i</sub> wide that both fine levels have left behind (x = 66 to 90, t = 28 to 34), against the mean of two runs with fine cells everywhere.</p>
+<h3 style="margin-top:36px">More ions bring the bumps back</h3>
+<p>Fine ions are born from coarse ones: in 2D each coarse ion splits into four copies with the same velocity. So a fine cell with 50 ions holds only about 12 independent ones. To test this, I ran the same shock with four times more ions. Ion temperature at t = 26; grey band for fine cells everywhere, blue for two levels:</p>
+<div id="io"></div>
+<table class="t" style="margin-top:22px"><thead><tr><th>Height of the bumps, reference = 100%</th><th>4 to 14 d<sub>i</sub> behind the shock</th><th>14 to 34 d<sub>i</sub> behind</th></tr></thead><tbody>
+<tr><td>Two levels, 50 ions per cell</td><td>82%, 75%</td><td>50%, 61%</td></tr>
+<tr><td><b>Two levels, 200 ions per cell</b></td><td><b>92%, 97%</b></td><td><b>71%, 73%</b></td></tr></tbody></table>
+<p>Close to the shock, where the cells are fine, the bumps are almost back. Farther behind, where this level leaves coarse cells, about a third of what was missing is back. The average temperature also rises, to about 3% above the reference. This probably says more about the reference, which has only 50 ions per cell: with 12 it is 6% colder.</p>
+<p class="small">Border 10 d<sub>i</sub> behind the shock, two seeds, <code>pair</code>, t = 18 to 26. Height: slope of the slice against the reference slice, both divided by their average, so a bump in the wrong place counts as lower.</p>
 <h3 style="margin-top:36px">Why does a close border matter?</h3>
 <p>Just behind the shock, ions gyrate together in a pattern that takes tens of d<sub>i</sub> to fade. If the border cuts through it, the pattern stays stronger and the shock is held slightly forward. Total pressure and magnetic flux do pass through the border correctly, to about 0.5%. More ions, smaller cells, shorter steps and other interpolation orders do not remove the effect. <b>I have not found the exact cause.</b></p>
 <h3 style="margin-top:36px">In long runs it helps, but not completely</h3>
@@ -238,7 +255,7 @@ summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}code{font-
 <section class="band"><div class="in"><h2>What is still open</h2>
 <ul><li><b>Why a close border disturbs the shock.</b> Keeping it far away avoids most of the problem, but the cause is not known. The 6 to 13% excess heat I saw at other Mach numbers with a close border is probably the same effect: at Mach 4 it goes away with a far border.</li>
 <li><b>A 3 to 4% excess temperature in long runs</b> (t above 75), even with a far border.</li>
-<li><b>Flatter temperature bumps inside the fine level</b>, in the 2D runs with a moving shock. They are 22% lower than with fine cells everywhere. The redraw and the border distance do not explain it. The number of ions explains part of it at most: with four times fewer ions and fine cells everywhere, the bumps are only 8% lower. A two-level run with four times more ions is under way.</li>
+<li><b>Flatter temperature bumps inside the fine level</b>, in the 2D runs with a moving shock. The number of ions explains most of it close to the shock, and part of it farther behind. I have no reference with fine cells everywhere and as many ions, so I cannot say what would be left.</li>
 <li><b>A shock 0.6 to 0.9 d<sub>i</sub> late</b> in the moving 2D runs with a far border.</li></ul>
 <h3 style="margin-top:30px">A side effect to check: a plasma at rest now cools</h3>
 <p>These runs push the ions without the resistive and hyper-resistive parts of E, on top of master and PRs 1644 and 1646. With hyper-resistivity 0.005 on the fine mesh, a plasma at rest then loses 5.5% of its ion temperature in 60 time units:</p>

@@ -31,6 +31,8 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `unit_redraw.cpp`: `draw` and `shape` on one coarse cell: time per ion, noise, bias, hard cases.
 - `moving_1d.py`, `runs_lists/moving_1d.txt`: a fine level that follows the shock, only the edge being redrawn or all
   the covered cells: errors in the plasma left behind.
+- `edge_only_2d.py`, `runs_lists/moving_2d_border_only.txt`: the same in 2D. `ion_count_2d.py group ...`: height of the
+  temperature bumps behind the shock against the number of ions (`TS=` sets the times).
 
 Environment variables of the prototype:
 
