@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <utility>
 #include <vector>
+#include <algorithm>
+#include <functional>
 
 #include "core/def.hpp"
 #include "core/logger.hpp"
@@ -150,6 +152,48 @@ public:
 
     using cell_t = std::array<int, dim>;
     auto nbr_particles_in(cell_t const& cell) const { return cellMap_.size(cell); }
+
+    // where the particles of a cell are in the array
+    NO_DISCARD auto const& indexes_in(cell_t const& cell) const { return cellMap_(cell); }
+
+    // removes the particles of the given cells. The others may change place
+    void erase_in(std::vector<cell_t> const& cells)
+    {
+        std::vector<std::size_t> holes;
+        for (auto const& cell : cells)
+        {
+            auto& indexes = cellMap_(cell);
+            holes.insert(holes.end(), indexes.begin(), indexes.end());
+            indexes.clear();
+        }
+        if (4 * holes.size() > particles_.size())
+        {
+            std::vector<char> gone(particles_.size(), 0);
+            for (auto const hole : holes)
+                gone[hole] = 1;
+            std::size_t kept = 0;
+            for (std::size_t i = 0; i < particles_.size(); ++i)
+                if (!gone[i])
+                    particles_[kept++] = particles_[i];
+            particles_.resize(kept);
+            cellMap_.clear();
+            cellMap_.add(particles_);
+            return;
+        }
+        // from the last hole on, so that the last particle is never one to remove
+        std::sort(holes.begin(), holes.end(), std::greater<>{});
+        for (auto const hole : holes)
+        {
+            auto const last = particles_.size() - 1;
+            if (hole != last)
+            {
+                particles_[hole] = particles_[last];
+                if (isIn(Point{particles_[hole].iCell}, box_))
+                    cellMap_(particles_[hole].iCell).updateIndex(last, hole);
+            }
+            particles_.pop_back();
+        }
+    }
 
     void export_particles(box_t const& box, ParticleArray<dim>& dest) const
     {

@@ -7,10 +7,12 @@
 // from the fine ones, each time the fine level has caught up with the coarse one.
 //
 // Configured by environment variables:
-//   PHARE_ION_SYNC        none | random | pair | shape | merge2 | merge4 | cell | node | exact |
-//                         maxwell | copy
-//   PHARE_ION_SYNC_ROUNDS n     : random, pair, shape keep one ion in 2^n (default: dimension)
-//   PHARE_ION_SYNC_BAND   n > 0 : only the coarse cells within n cells of the level border
+//   PHARE_ION_SYNC        none | draw | shape (ion_redraw.hpp), or for comparison
+//                         random | pair | merge2 | merge4 | cell | node | exact | maxwell | copy
+//   PHARE_ION_SYNC_ROUNDS n     : random, pair, draw, shape keep one ion in 2^n
+//                                 (default: dimension)
+//   PHARE_ION_SYNC_BAND   n > 0 : only the coarse cells within n cells of the level border. The
+//                                 others are redrawn when a regrid exposes them. 0: all cells
 //   PHARE_ION_SYNC_EVERY  k     : once every k synchronizations of each level
 //   PHARE_ION_SYNC_LOG    1     : print the levels and the ion counts of each redraw
 //   PHARE_ION_SYNC_SEED
@@ -20,6 +22,7 @@
 #include "amr/resources_manager/amr_utils.hpp"
 #include "amr/data/particles/particles_data.hpp"
 #include "amr/data/particles/particles_variable_fill_pattern.hpp"
+#include "ion_redraw.hpp"
 #include "synchronizer_pool.hpp"
 
 #include <SAMRAI/hier/CoarsenOperator.h>
@@ -30,6 +33,7 @@
 #include <array>
 #include <tuple>
 #include <memory>
+#include <optional>
 #include <cstdint>
 #include <random>
 #include <string>
@@ -41,24 +45,6 @@
 
 namespace PHARE::amr
 {
-// small generator, cheap to seed for each cell
-struct SplitMix64
-{
-    using result_type = std::uint64_t;
-    std::uint64_t state;
-
-    static constexpr result_type min() { return 0; }
-    static constexpr result_type max() { return ~result_type{0}; }
-    result_type operator()()
-    {
-        std::uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
-        z               = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-        z               = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-        return z ^ (z >> 31);
-    }
-};
-
-
 template<std::size_t dim>
 class IonCoarsener
 {
@@ -96,22 +82,6 @@ public:
     {
         if (mode_ == "copy")
             return;
-        if (mode_ == "pair")
-        {
-            for (auto& [cell, ions] : cells)
-            {
-                std::vector<Light> light;
-                for (auto const& p : ions)
-                    light.push_back(lightOf(p, light.size()));
-                Particles out;
-                drawGroups(light, ions, rounds_, seedOf(cell), [&](auto index, double weight) {
-                    out.push_back(ions[index]);
-                    out.back().weight = weight;
-                });
-                ions = std::move(out);
-            }
-            return;
-        }
         Cells const fine = mode_ == "node" ? cells : Cells{};
 
         for (auto& [cell, ions] : cells)
@@ -123,10 +93,8 @@ public:
             });
             if (mode_ == "random")
                 random_(ions);
-            else if (mode_ == "node")
+            else if (mode_ == "pair" or mode_ == "node")
                 pairs_(ions);
-            else if (mode_ == "shape")
-                shape_(ions);
             else if (mode_ == "cell")
                 cell_(ions);
             else if (mode_ == "exact")
@@ -142,48 +110,6 @@ public:
         }
         if (mode_ == "node")
             node_(fine, cells);
-    }
-
-    // what the cuts need of an ion, small because it is moved around a lot
-    struct Light
-    {
-        std::array<float, 3> v;
-        std::uint32_t index; // in the array of ions
-        double weight;
-    };
-
-    static Light lightOf(Particle_t const& p, std::size_t const index)
-    {
-        return {
-            {static_cast<float>(p.v[0]), static_cast<float>(p.v[1]), static_cast<float>(p.v[2])},
-            static_cast<std::uint32_t>(index),
-            p.weight};
-    }
-
-    // `pair` for the ions of one cell, in one go: cut them into groups of 2^rounds ions close in
-    // velocity, keep one ion of each group with a probability proportional to its weight, and give
-    // it the weight of the group. This has the same probabilities as drawing in pairs `rounds`
-    // times. The result does not depend on the order of the ions in memory.
-    // Calls keep(index, weight) for each ion kept
-    static void drawGroups(std::span<Light> const ions, auto const& all, std::size_t const rounds,
-                           std::uint64_t const seed, auto&& keep)
-    {
-        SplitMix64 rng{seed};
-        auto const draw = [&](auto const b, auto const e) {
-            for (auto it = b + 1; it < e; ++it) // a few ions at most
-                for (auto k = it; k != b and before_(*k, *(k - 1), 0, all); --k)
-                    std::iter_swap(k, k - 1);
-            double weight = 0;
-            for (auto it = b; it != e; ++it)
-                weight += it->weight;
-            double x = std::uniform_real_distribution<double>{0, weight}(rng);
-            auto one = b;
-            while (one + 1 != e and x >= one->weight)
-                x -= (one++)->weight;
-            keep(one->index, weight);
-        };
-        if (!ions.empty())
-            cut_(ions.begin(), ions.end(), std::ptrdiff_t{1} << rounds, all, draw);
     }
 
     struct Moments
@@ -257,44 +183,6 @@ private:
         order_(mid, e);
     }
 
-    // total order along an axis. Ions split from the same one have the same velocity
-    static bool before_(Light const& p, Light const& q, int const axis, auto const& all)
-    {
-        if (p.v[axis] != q.v[axis])
-            return p.v[axis] < q.v[axis];
-        auto const &a = all[p.index], &b = all[q.index];
-        return std::tie(a.v, a.iCell, a.delta, a.weight)
-               < std::tie(b.v, b.iCell, b.delta, b.weight);
-    }
-
-    // recursive median cuts along the axis of largest spread, as in order_, down to groups of
-    // `size` ions, the last one may be smaller
-    static void cut_(auto const b, auto const e, std::ptrdiff_t const size, auto const& all,
-                     auto const& group)
-    {
-        auto const n = std::distance(b, e);
-        if (n <= size)
-            return group(b, e);
-        auto lo = b->v, hi = b->v;
-        for (auto it = b + 1; it != e; ++it)
-            for (int i = 0; i < 3; ++i)
-            {
-                lo[i] = std::min(lo[i], it->v[i]);
-                hi[i] = std::max(hi[i], it->v[i]);
-            }
-        int axis = 0;
-        for (int i = 1; i < 3; ++i)
-            if (hi[i] - lo[i] > hi[axis] - lo[axis])
-                axis = i;
-        auto const groups = (n + size - 1) / size;
-        auto const mid    = b + size * ((groups + 1) / 2);
-        if (mid < e)
-            std::nth_element(
-                b, mid, e, [&](auto const& p, auto const& q) { return before_(p, q, axis, all); });
-        cut_(b, mid, size, all, group);
-        cut_(mid, e, size, all, group);
-    }
-
     // of two ions close in velocity keep one, drawn with a probability proportional to its
     // weight, and give it the weight of both. Mass exact, all other moments right on average
     void pair_(Particles& ions)
@@ -318,125 +206,6 @@ private:
     {
         for (std::size_t r = 0; r < rounds_; ++r)
             pair_(ions);
-    }
-
-    // generalization of pair_: keep one ion in 2^rounds and change weights only, so that the
-    // density and the flux deposited on the coarse nodes (order 1 shape) and the energy are exact.
-    // All the rest is right on average. In groups of ions close in velocity, move the weights along
-    // a vector c that changes none of the K sums, by +tu or -td with probabilities td/(tu+td) and
-    // tu/(tu+td), until a weight is zero. With the mass alone and groups of two this is pair_
-    void shape_(Particles& ions)
-    {
-        std::size_t constexpr nodes = std::size_t{1} << dim;
-        std::size_t constexpr K     = 4 * nodes + 1;
-        std::size_t const usual     = K << rounds_;
-        std::size_t const total     = ions.size();
-        if (total <= K)
-            return;
-
-        order_(ions.begin(), ions.end());
-        Particles out;
-        for (std::size_t i = 0; i < total;)
-        {
-            // the last group takes what is left, a cell keeps K ions at least
-            std::size_t const group  = total - i < 2 * usual ? total - i : usual;
-            std::size_t left         = group;
-            std::size_t const wanted = std::max(K, (group + (usual / K) / 2) >> rounds_);
-            auto* const p            = &ions[i];
-            std::vector<std::array<double, K>> sums(group);
-            for (std::size_t g = 0; g < group; ++g)
-            {
-                for (std::size_t n = 0; n < nodes; ++n)
-                {
-                    double shape = 1;
-                    for (std::size_t d = 0; d < dim; ++d)
-                        shape *= (n >> d) & 1 ? p[g].delta[d] : 1 - p[g].delta[d];
-                    sums[g][4 * n] = shape;
-                    for (int v = 0; v < 3; ++v)
-                        sums[g][4 * n + 1 + v] = shape * p[g].v[v];
-                }
-                sums[g][K - 1]
-                    = p[g].v[0] * p[g].v[0] + p[g].v[1] * p[g].v[1] + p[g].v[2] * p[g].v[2];
-            }
-            std::array<std::size_t, K + 1> active;
-            for (std::size_t a = 0; a <= K; ++a)
-                active[a] = a;
-            for (std::size_t next = K + 1; next <= group and left > wanted; ++next, --left)
-            {
-                auto const c = nullVector_<K>(sums, active);
-                double up = 1e300, down = 1e300;
-                std::size_t kUp = 0, kDown = 0;
-                for (std::size_t a = 0; a <= K; ++a)
-                {
-                    double const w = p[active[a]].weight;
-                    if (c[a] < 0 and w < -c[a] * up)
-                        up = -w / c[a], kUp = a;
-                    if (c[a] > 0 and w < c[a] * down)
-                        down = w / c[a], kDown = a;
-                }
-                bool const goUp   = uniform_() * (up + down) < down;
-                double const step = goUp ? up : -down;
-                auto const gone   = goUp ? kUp : kDown;
-                for (std::size_t a = 0; a <= K; ++a)
-                    p[active[a]].weight = std::max(p[active[a]].weight + step * c[a], 0.);
-                p[active[gone]].weight = 0;
-                if (next < group)
-                    active[gone] = next;
-            }
-            for (std::size_t g = 0; g < group; ++g)
-                if (p[g].weight > 0)
-                    out.push_back(p[g]);
-            i += group;
-        }
-        ions = std::move(out);
-    }
-
-    // c such that sum_a c_a sums[active_a] = 0, largest entry 1. Gauss-Jordan, full pivoting
-    template<std::size_t K, typename Sums>
-    static std::array<double, K + 1> nullVector_(Sums const& sums,
-                                                 std::array<std::size_t, K + 1> const& active)
-    {
-        std::array<std::array<double, K + 1>, K> m;
-        for (std::size_t k = 0; k < K; ++k)
-        {
-            double top = 1e-300;
-            for (std::size_t a = 0; a <= K; ++a)
-                top = std::max(top, std::abs(m[k][a] = sums[active[a]][k]));
-            for (auto& x : m[k])
-                x /= top;
-        }
-        std::array<std::size_t, K + 1> col;
-        for (std::size_t a = 0; a <= K; ++a)
-            col[a] = a;
-        std::size_t rank = 0;
-        for (; rank < K; ++rank)
-        {
-            std::size_t br = rank, bc = rank;
-            for (std::size_t k = rank; k < K; ++k)
-                for (std::size_t a = rank; a <= K; ++a)
-                    if (std::abs(m[k][col[a]]) > std::abs(m[br][col[bc]]))
-                        br = k, bc = a;
-            if (std::abs(m[br][col[bc]]) < 1e-13)
-                break;
-            std::swap(m[rank], m[br]);
-            std::swap(col[rank], col[bc]);
-            double const pivot = m[rank][col[rank]];
-            for (std::size_t a = rank; a <= K; ++a)
-                m[rank][col[a]] /= pivot;
-            for (std::size_t k = 0; k < K; ++k)
-                if (k != rank)
-                    if (double const f = m[k][col[rank]]; f != 0)
-                        for (std::size_t a = rank; a <= K; ++a)
-                            m[k][col[a]] -= f * m[rank][col[a]];
-        }
-        std::array<double, K + 1> c{};
-        c[col[rank]] = 1;
-        double top   = 1;
-        for (std::size_t k = 0; k < rank; ++k)
-            top = std::max(top, std::abs(c[col[k]] = -m[k][col[rank]]));
-        for (auto& x : c)
-            x /= top;
-        return c;
     }
 
     static bool cholesky_(std::array<Vec3, 3> const& A, std::array<Vec3, 3>& L)
@@ -768,12 +537,99 @@ private:
 };
 
 
+// true or false for each cell of a box
+template<std::size_t dim>
+class CellMask
+{
+public:
+    using Cell = std::array<int, dim>;
+    using Box  = core::Box<int, dim>;
+
+    explicit CellMask(Box const& box)
+        : box_{box}
+    {
+        std::size_t size = 1;
+        for (std::size_t d = dim; d-- > 0;)
+        {
+            stride_[d] = size;
+            size *= box.upper[d] - box.lower[d] + 1;
+        }
+        in_.resize(size, 0);
+    }
+
+    bool operator()(Cell const& cell) const { return in_[at_(cell)]; }
+    char& operator[](Cell const& cell) { return in_[at_(cell)]; }
+    Box const& box() const { return box_; }
+
+    // calls fn(cell) for the cells of the box where the mask is true
+    void forEach(auto&& fn) const
+    {
+        std::size_t i = 0;
+        visit(box_, [&](Cell const& cell) {
+            if (in_[i++])
+                fn(cell);
+        });
+    }
+
+    void add(Box const& other)
+    {
+        if (auto const common = box_ * other)
+            visit(*common, [&](Cell const& cell) { (*this)[cell] = 1; });
+    }
+
+    // leaves true only the cells with nothing but true cells within n cells, corners included.
+    // The outermost n cells of the box are not meaningful after that
+    void erode(int const n)
+    {
+        std::vector<char> next;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            next = in_;
+            for (int shift = 1; shift <= n; ++shift)
+            {
+                std::size_t const s = shift * stride_[d];
+                for (std::size_t i = 0; i + s < in_.size(); ++i)
+                {
+                    next[i] &= in_[i + s];
+                    next[i + s] &= in_[i];
+                }
+            }
+            std::swap(in_, next);
+        }
+    }
+
+    // calls fn(cell) for all the cells of a box, last dimension first
+    static void visit(Box const& box, auto&& fn, Cell cell = {}, std::size_t const d = 0)
+    {
+        for (cell[d] = box.lower[d]; cell[d] <= box.upper[d]; ++cell[d])
+            if (d + 1 == dim)
+                fn(cell);
+            else
+                visit(box, fn, cell, d + 1);
+    }
+
+private:
+    std::size_t at_(Cell const& cell) const
+    {
+        std::size_t i = 0;
+        for (std::size_t d = 0; d < dim; ++d)
+            i += (cell[d] - box_.lower[d]) * stride_[d];
+        return i;
+    }
+
+    Box box_;
+    std::array<std::size_t, dim> stride_;
+    std::vector<char> in_;
+};
+
+
 // what the redraw operators of all populations share, set before each synchronization
 template<std::size_t dim>
 struct IonSyncState
 {
-    using Cell = typename IonCoarsener<dim>::Cell;
-    using Box  = core::Box<int, dim>;
+    using Mask = CellMask<dim>;
+    using Cell = typename Mask::Cell;
+    using Box  = typename Mask::Box;
 
     static std::string env(char const* name, std::string const& fallback)
     {
@@ -782,7 +638,7 @@ struct IonSyncState
     }
 
     std::string mode   = env("PHARE_ION_SYNC", "none");
-    int band           = std::stoi(env("PHARE_ION_SYNC_BAND", "0"));
+    int band           = std::stoi(env("PHARE_ION_SYNC_BAND", "4"));
     int every          = std::stoi(env("PHARE_ION_SYNC_EVERY", "1"));
     bool log           = env("PHARE_ION_SYNC_LOG", "0") == "1";
     std::uint64_t seed = std::stoul(env("PHARE_ION_SYNC_SEED", "1"));
@@ -790,40 +646,101 @@ struct IonSyncState
 
     std::map<int, std::uint64_t> count; // synchronizations of each coarse level
     std::uint64_t time = 0;             // seeds the draws, so that a restarted run is the same
-    std::vector<Box> covered;           // all patches of the fine level, on the coarse mesh
 
-    // tells which cells of a coarse box have their ions replaced
-    auto replacedIn(Box box) const
+    // the patches of a level, of all ranks, on the mesh of the next coarser one. Has their
+    // periodic images, and what lies outside of a domain that is not periodic
+    using Cover = std::vector<Box>;
+    std::map<int, Cover> covers; // by coarse level
+
+    // which of the covered cells have their ions replaced
+    enum class Where {
+        nearBorder, // the only ones whose ions act on the rest of the level before the next time
+        exposed,    // those a regrid is about to uncover, or to leave near the border
+        everywhere
+    };
+    Where where = Where::nearBorder;
+    Cover next; // for `exposed`, the cover after the regrid
+
+    static Mask covered(Cover const& cover, Box const& box)
+    {
+        Mask mask{box};
+        for (auto const& b : cover)
+            mask.add(b);
+        return mask;
+    }
+
+    // the cells of a box deeper than `band` in the cover
+    Mask deep(Cover const& cover, Box const& box) const
+    {
+        auto larger = box;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            larger.lower[d] -= band;
+            larger.upper[d] += band;
+        }
+        auto wide = covered(cover, larger);
+        wide.erode(band);
+        Mask mask{box};
+        Mask::visit(box, [&](Cell const& cell) { mask[cell] = wide(cell); });
+        return mask;
+    }
+
+    // the cells redrawn at each synchronization of a coarse level with the next finer one
+    Mask nearBorder(int const coarse, Box const& box) const
+    {
+        auto const& cover = covers.at(coarse);
+        auto mask         = covered(cover, box);
+        if (band <= 0)
+            return mask;
+        auto const inside = deep(cover, box);
+
+        // this level is itself the fine one of the next pair of levels: the ions it will give
+        // have to be right too
+        std::optional<Mask> below;
+        if (covers.count(coarse - 1))
+            below = nearBorder(coarse - 1, coarsened(box));
+
+        Mask::visit(box, [&](Cell const& cell) {
+            auto& m = mask[cell];
+            m       = m and (!inside(cell) or (below and (*below)(coarsened(cell))));
+        });
+        return mask;
+    }
+
+    // tells which cells of a box of a coarse level have their ions replaced
+    Mask replacedIn(int const coarse, Box const& box) const
+    {
+        if (where == Where::nearBorder)
+            return nearBorder(coarse, box);
+        auto mask = covered(covers.at(coarse), box);
+        if (where == Where::everywhere)
+            return mask;
+        auto const inside = deep(next, box);
+        std::optional<Mask> fresh;
+        if (every == 1)
+            fresh = nearBorder(coarse, box);
+        Mask::visit(box, [&](Cell const& cell) {
+            auto& m = mask[cell];
+            m       = m and !inside(cell) and !(fresh and (*fresh)(cell));
+        });
+        return mask;
+    }
+
+    static int coarsened(int const i) { return i >= 0 ? i / 2 : (i - 1) / 2; }
+    static Cell coarsened(Cell cell)
+    {
+        for (auto& c : cell)
+            c = coarsened(c);
+        return cell;
+    }
+    static Box coarsened(Box box)
     {
         for (std::size_t d = 0; d < dim; ++d)
         {
-            box.lower[d] -= band;
-            box.upper[d] += band;
+            box.lower[d] = coarsened(box.lower[d]);
+            box.upper[d] = coarsened(box.upper[d]);
         }
-        std::vector<Box> near;
-        for (auto const& fine : covered)
-            if (fine * box)
-                near.push_back(fine);
-
-        return [near = std::move(near), band = band](Cell const& cell) {
-            auto under = [&](Cell const& c) {
-                return std::any_of(near.begin(), near.end(),
-                                   [&](auto const& b) { return isIn(core::Point{c}, b); });
-            };
-            if (!under(cell))
-                return false;
-            if (band <= 0)
-                return true;
-            for (std::size_t d = 0; d < dim; ++d)
-                for (int s : {-band, band})
-                {
-                    auto away = cell;
-                    away[d] += s;
-                    if (!under(away))
-                        return true;
-                }
-            return false;
-        };
+        return box;
     }
 };
 
@@ -869,7 +786,7 @@ public:
                 throw std::runtime_error("PHARE_ION_SYNC: a fine patch cuts a coarse cell");
 
         auto const level    = fine.getPatchLevelNumber();
-        auto const replaced = state_->replacedIn(box);
+        auto const replaced = state_->replacedIn(level - 1, box);
         // the draw of a cell depends neither on the patches nor on the ranks
         auto const seedOf = [&](auto const& cell) {
             std::uint64_t h = state_->seed;
@@ -884,13 +801,14 @@ public:
 
         to.clear();
         std::size_t nFine = 0;
-        if (state_->mode == "pair")
-            nFine = pairs_(from, to, box, replaced, seedOf);
+        if (state_->mode == "draw" or state_->mode == "shape")
+            nFine = redraw_(from, to, replaced, seedOf);
         else
         {
             typename Coarsener::Cells cells;
             for (auto const& p : from)
-                if (auto const c = Coarsener::toCoarseMesh(p); replaced(c.iCell))
+                if (auto const c = Coarsener::toCoarseMesh(p);
+                    isIn(core::Point{c.iCell}, box) and replaced(c.iCell))
                 {
                     cells[c.iCell].push_back(c);
                     ++nFine;
@@ -907,50 +825,44 @@ public:
     }
 
 private:
-    // groups the fine ions by coarse cell, then draws in each. Returns the number of ions read
-    std::size_t pairs_(auto const& from, auto& to, auto const& box, auto const& replaced,
-                       auto const& seedOf) const
+    // Returns the number of fine ions read
+    std::size_t redraw_(auto const& from, auto& to, auto const& replaced, auto const& seedOf) const
     {
-        std::size_t nCells = 1;
-        std::array<std::size_t, dim> shape;
-        for (std::size_t d = 0; d < dim; ++d)
-            nCells *= shape[d] = box.upper[d] - box.lower[d] + 1;
-        auto const cellOf = [&](auto const& fineCell) {
-            std::size_t c = 0;
-            for (std::size_t d = 0; d < dim; ++d) // fine patches start on a coarse cell
-                c = c * shape[d] + (fineCell[d] - 2 * box.lower[d]) / 2;
-            return c;
+        using Cell = typename State::Cell;
+
+        std::size_t nFine    = 0;
+        auto const fineCells = [](Cell const& coarse, auto&& fn) {
+            for (std::size_t child = 0; child < (std::size_t{1} << dim); ++child)
+            {
+                Cell cell;
+                for (std::size_t d = 0; d < dim; ++d)
+                    cell[d] = 2 * coarse[d] + ((child >> d) & 1);
+                fn(cell);
+            }
         };
+        replaced.forEach([&](Cell const& cell) {
+            fineCells(cell, [&](Cell const& c) { nFine += from.nbr_particles_in(c); });
+        });
+        to.reserve(nFine >> (state_->rounds > 0 ? state_->rounds - 1 : 0));
 
-        std::vector<std::size_t> start(nCells + 1, 0);
-        for (auto const& p : from)
-            ++start[cellOf(p.iCell) + 1];
-        for (std::size_t c = 0; c < nCells; ++c)
-            start[c + 1] += start[c];
-        // one pass over the ions, which are large and in no particular order
-        std::vector<typename Coarsener::Light> sorted(from.size());
-        std::vector<std::size_t> next(start.begin(), start.end() - 1);
-        for (std::size_t i = 0; i < from.size(); ++i)
-            sorted[next[cellOf(from[i].iCell)]++] = Coarsener::lightOf(from[i], i);
-
-        std::size_t nFine = 0;
-        to.reserve((from.size() >> state_->rounds) + nCells);
-        for (std::size_t c = 0; c < nCells; ++c)
-        {
-            std::span const ions{sorted.data() + start[c], start[c + 1] - start[c]};
-            if (ions.empty())
-                continue;
-            auto const cell = Coarsener::toCoarseMesh(from[ions[0].index]).iCell;
-            if (!replaced(cell))
-                continue;
-            nFine += ions.size();
-            Coarsener::drawGroups(ions, from, state_->rounds, seedOf(cell),
-                                  [&](auto const index, double const weight) {
-                                      auto p   = from[index];
-                                      p.weight = weight;
-                                      to.push_back(Coarsener::toCoarseMesh(p));
-                                  });
-        }
+        IonRedraw<dim> redraw;
+        bool const shape = state_->mode == "shape";
+        replaced.forEach([&](Cell const& cell) {
+            redraw.clear();
+            fineCells(cell, [&](Cell const& c) {
+                for (auto const index : from.indexes_in(c))
+                    redraw.add(index);
+            });
+            auto const keep = [&](std::size_t const index, double const weight) {
+                auto p   = from[index];
+                p.weight = weight;
+                to.push_back(Coarsener::toCoarseMesh(p));
+            };
+            if (shape)
+                redraw.shape(from, state_->rounds, seedOf(cell), keep);
+            else
+                redraw.draw(from, state_->rounds, seedOf(cell), keep);
+        });
         return nFine;
     }
 
@@ -965,6 +877,11 @@ class IonSynchronizer
     using ResourcesManagerT = typename HybridModel::resources_manager_type;
     using ParticleArray     = typename HybridModel::ions_type::particle_array_type;
     using Operator          = IonCoarsenOperator<ParticleArray>;
+    using State             = IonSyncState<dim>;
+    using Where             = typename State::Where;
+    using Box               = typename State::Box;
+    using Cell              = typename State::Cell;
+    using LevelPtr          = std::shared_ptr<SAMRAI::hier::PatchLevel>;
 
 public:
     explicit IonSynchronizer(std::shared_ptr<ResourcesManagerT> const& rm)
@@ -982,79 +899,183 @@ public:
                                    std::make_shared<ParticleInteriorFillPattern<dim>>());
     }
 
-    void registerLevel(auto const& hierarchy, auto const& level)
+    void registerLevel(auto const& hierarchy, LevelPtr const& level)
     {
+        if (!active())
+            return;
         synchronizers_.registerLevel(hierarchy, level);
+        auto const fine          = level->getLevelNumber();
+        levels_[fine]            = {level, hierarchy->getPatchLevel(fine - 1)};
+        state_->covers[fine - 1] = coverOf_(*level);
     }
 
-    void removeLevel(int const levelNumber) { synchronizers_.removeLevel(levelNumber); }
+    void forgetLevel(int const levelNumber)
+    {
+        synchronizers_.removeLevel(levelNumber);
+        if (auto const it = levels_.find(levelNumber); it != levels_.end())
+        {
+            state_->covers.erase(levelNumber - 1);
+            levels_.erase(it);
+        }
+    }
 
-    template<typename Level>
-    void operator()(HybridModel& model, Level& fine, Level& coarse, double const time)
+    // at the end of a step, when the fine level has caught up with the coarse one
+    void operator()(HybridModel& model, int const fine, double const time)
     {
         // each level has its own count
-        if (!active() or ++state_->count[coarse.getLevelNumber()] % state_->every != 0)
+        if (!active() or ++state_->count[fine - 1] % state_->every != 0)
             return;
+        redraw_(model, fine, Where::nearBorder, time);
+    }
 
-        // rounded, the last digits may change on restart
-        state_->time = static_cast<std::uint64_t>(std::llround(time * 1e9));
-
-        state_->covered.clear();
-        for (auto const& samraiBox : fine.getBoxes()) // of all ranks
+    // The schedules of the old level are gone when a new one takes its place. To call before the
+    // new level reads the coarse ions, old and new being in place at the same time
+    void beforeRegrid(HybridModel& model, auto const& hierarchy, LevelPtr const& oldLevel,
+                      LevelPtr const& newLevel, double const time)
+    {
+        auto const fine = oldLevel->getLevelNumber();
+        if (!active() or fine == 0 or state_->band <= 0)
+            return;
+        state_->covers[fine - 1]  = coverOf_(*oldLevel);
+        state_->next              = coverOf_(*newLevel);
+        state_->where             = Where::exposed;
+        auto const [any, onFiner] = exposes_(*oldLevel);
+        if (any)
         {
-            auto box = phare_box_from<dim>(samraiBox);
-            for (std::size_t d = 0; d < dim; ++d)
-            {
-                box.lower[d] = box.lower[d] / 2;
-                box.upper[d] = box.upper[d] / 2;
-            }
-            state_->covered.push_back(box);
+            if (onFiner)
+                refreshAbove_(model, fine, time);
+            registerLevel(hierarchy, oldLevel);
+            redraw_(model, fine, Where::exposed, time);
         }
+        forgetLevel(fine); // the new one is registered once the hierarchy is complete
+    }
+
+    // A level is about to disappear and is not replaced
+    void beforeRemoval(auto const& hierarchy, int const levelNumber)
+    {
+        auto const it = levels_.find(levelNumber);
+        if (it != levels_.end() and model_ and state_->band > 0)
+        {
+            refreshAbove_(*model_, levelNumber, std::nullopt);
+            if (auto const level = it->second.first;
+                it->second.second != hierarchy->getPatchLevel(levelNumber - 1))
+                registerLevel(hierarchy, level); // the coarser level was replaced too
+            redraw_(*model_, levelNumber, Where::everywhere, std::nullopt);
+        }
+        forgetLevel(levelNumber);
+    }
+
+private:
+    // brings up to date all the ions of a level and of those above it
+    void refreshAbove_(HybridModel& model, int const levelNumber, std::optional<double> const time)
+    {
+        for (auto it = levels_.rbegin(); it != levels_.rend() and it->first > levelNumber; ++it)
+            redraw_(model, it->first, Where::everywhere, time);
+    }
+
+    void redraw_(HybridModel& model, int const fine, Where const where,
+                 std::optional<double> const time)
+    {
+        model_ = &model;
+        if (time) // rounded, the last digits may change on restart
+            state_->time = static_cast<std::uint64_t>(std::llround(*time * 1e9));
+        state_->where = where;
 
         // the schedule adds ions to the coarse patches, the previous ones have to go first
         auto& ions = model.state.ions;
-        for (auto& patch : coarse)
+        std::vector<Cell> cells;
+        for (auto& patch : *levels_.at(fine).second)
         {
-            auto const box      = phare_box_from<dim>(patch->getBox());
-            auto const replaced = state_->replacedIn(box);
-            std::size_t covered = 0, all = 0;
-            visit_(box, [&](auto const& cell) {
-                covered += replaced(cell);
-                ++all;
+            auto const box    = phare_box_from<dim>(patch->getBox());
+            auto const& cover = state_->covers.at(fine - 1);
+            if (std::none_of(cover.begin(), cover.end(),
+                             [&](auto const& b) { return bool{b * box}; }))
+                continue;
+            cells.clear();
+            state_->replacedIn(fine - 1, box).forEach([&](Cell const& cell) {
+                cells.push_back(cell);
             });
-            if (covered == 0)
+            if (cells.empty())
                 continue;
 
             auto _ = model.resourcesManager->setOnPatch(*patch, ions);
             for (auto& pop : ions)
+                pop.domainParticles().erase_in(cells);
+        }
+        synchronizers_.sync(fine);
+    }
+
+    // whether some cells are exposed, and whether some of these are under yet another level
+    std::pair<bool, bool> exposes_(SAMRAI::hier::PatchLevel const& oldLevel) const
+    {
+        auto const coarse = oldLevel.getLevelNumber() - 1;
+        auto const above  = state_->covers.find(coarse + 1);
+        bool any = false, onFiner = false;
+        for (auto const& samraiBox : oldLevel.getBoxes()) // all ranks have the same answer
+        {
+            auto const box  = State::coarsened(phare_box_from<dim>(samraiBox));
+            auto const mask = state_->replacedIn(coarse, box);
+            mask.forEach([&](Cell const&) { any = true; });
+            if (any and above != state_->covers.end())
+                for (auto const& finer : above->second)
+                    if (auto const common = State::coarsened(finer) * box)
+                        CellMask<dim>::visit(*common, [&](Cell const& c) { onFiner |= mask(c); });
+        }
+        return {any, onFiner};
+    }
+
+    static typename State::Cover coverOf_(SAMRAI::hier::PatchLevel const& level)
+    {
+        auto const& geometry = *level.getGridGeometry();
+        auto const domain    = State::coarsened(
+            phare_box_from<dim>(level.getPhysicalDomainArray()[0].getBoundingBox()));
+        auto const ratio    = level.getRatioToLevelZero();
+        auto const periodic = geometry.getPeriodicShift(ratio);
+
+        typename State::Cover cover;
+        for (auto const& samraiBox : level.getBoxes())
+            cover.push_back(State::coarsened(phare_box_from<dim>(samraiBox)));
+
+        constexpr int far = 1 << 28;
+        for (std::size_t d = 0; d < dim; ++d)
+        {
+            int const n = domain.upper[d] - domain.lower[d] + 1;
+            if (periodic[d] > 0)
             {
-                auto& domain = pop.domainParticles();
-                std::vector<core::Particle<dim>> kept;
-                if (covered < all)
-                    for (auto const& p : domain)
-                        if (!replaced(p.iCell))
-                            kept.push_back(p);
-                domain.clear();
-                for (auto const& p : kept)
-                    domain.push_back(p);
+                std::size_t const size = cover.size();
+                for (std::size_t i = 0; i < size; ++i)
+                    for (int const shift : {-n, n})
+                    {
+                        auto image = cover[i];
+                        image.lower[d] += shift;
+                        image.upper[d] += shift;
+                        // only those near the domain can matter
+                        if (image.upper[d] >= domain.lower[d] - margin
+                            and image.lower[d] <= domain.upper[d] + margin)
+                            cover.push_back(image);
+                    }
+            }
+            else
+            {
+                Box outside = domain;
+                for (std::size_t e = 0; e < dim; ++e)
+                    outside.lower[e] = -far, outside.upper[e] = far;
+                auto left = outside, right = outside;
+                left.upper[d]  = domain.lower[d] - 1;
+                right.lower[d] = domain.upper[d] + 1;
+                cover.push_back(left);
+                cover.push_back(right);
             }
         }
-
-        synchronizers_.sync(fine.getLevelNumber());
+        return cover;
     }
 
-private:
-    static void visit_(auto const& box, auto&& fn, std::array<int, dim> cell = {},
-                       std::size_t const d = 0)
-    {
-        if (d == dim)
-            return fn(cell);
-        for (cell[d] = box.lower[d]; cell[d] <= box.upper[d]; ++cell[d])
-            visit_(box, fn, cell, d + 1);
-    }
+    static constexpr int margin = 64; // more than any band
 
-    std::shared_ptr<IonSyncState<dim>> state_ = std::make_shared<IonSyncState<dim>>();
+    std::shared_ptr<State> state_ = std::make_shared<State>();
     SynchronizerPool<ResourcesManagerT> synchronizers_;
+    HybridModel* model_ = nullptr;                        // known from the first synchronization
+    std::map<int, std::pair<LevelPtr, LevelPtr>> levels_; // fine and coarse, by fine level number
 };
 
 } // namespace PHARE::amr

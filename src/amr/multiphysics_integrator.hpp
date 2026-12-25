@@ -415,6 +415,15 @@ namespace solver
         }
 
 
+        void processLevelBeforeRemoval(
+            std::shared_ptr<SAMRAI::hier::PatchHierarchy> const& hierarchy, int const levelNumber,
+            std::shared_ptr<SAMRAI::hier::PatchLevel> const& /*oldLevel*/
+            = std::shared_ptr<SAMRAI::hier::PatchLevel>()) override
+        {
+            getMessengerWithCoarser_(levelNumber).beforeLevelRemoval(hierarchy, levelNumber);
+        }
+
+
         void
         resetHierarchyConfiguration(std::shared_ptr<SAMRAI::hier::PatchHierarchy> const& hierarchy,
                                     int const coarsestLevel, int const finestLevel) override

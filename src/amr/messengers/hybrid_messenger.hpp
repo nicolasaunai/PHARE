@@ -130,6 +130,14 @@ namespace amr
          */
         void removeLevel(int const levelNumber) override { strat_->removeLevel(levelNumber); }
 
+        /**
+         * @brief see IMessenger::beforeLevelRemoval
+         */
+        void beforeLevelRemoval(hierarchy_ptr const& hierarchy, int const levelNumber) override
+        {
+            strat_->beforeLevelRemoval(hierarchy, levelNumber);
+        }
+
 
 
         /**

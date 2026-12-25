@@ -60,6 +60,11 @@ namespace amr
 
         virtual void removeLevel(int const levelNumber) = 0;
 
+        virtual void beforeLevelRemoval(hierarchy_ptr const& /*hierarchy*/,
+                                        int const /*levelNumber*/)
+        {
+        }
+
         virtual void regrid(hierarchy_ptr const& hierarchy, int const levelNumber,
                             level_ptr const& oldLevel, IPhysicalModel& model,
                             double const initDataTime)

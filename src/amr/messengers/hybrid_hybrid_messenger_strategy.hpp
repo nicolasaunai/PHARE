@@ -265,6 +265,13 @@ namespace amr
 
 
 
+        void beforeLevelRemoval(hierarchy_ptr const& hierarchy, int const levelNumber) override
+        {
+            ionSynchronizer_.beforeRemoval(hierarchy, levelNumber);
+        }
+
+
+
         /**
          * @brief regrid performs the regriding communications for Hybrid to Hybrid messengers
          , all quantities that are in initialization refiners need to be regridded
@@ -277,6 +284,12 @@ namespace amr
             auto level        = hierarchy->getPatchLevel(levelNumber);
 
             bool const isRegriddingL0 = levelNumber == 0 and oldLevel;
+
+            // the ions of the coarser level that the old level leaves, or that are near the new
+            // border, are about to be used
+            if (levelNumber != rootLevelNumber and oldLevel)
+                ionSynchronizer_.beforeRegrid(hybridModel, hierarchy, oldLevel, level,
+                                              initDataTime);
 
             magneticRegriding_(hierarchy, level, oldLevel, hybridModel, initDataTime);
             electricInitRefiners_.regrid(hierarchy, levelNumber, oldLevel, initDataTime);
@@ -711,8 +724,7 @@ namespace amr
             chargeFluxEPatchGhostsRefiners_.fill(levelNumber, time);
 
             if (ionSynchronizer_.active())
-                ionSynchronizer_(hybridModel, *hierarchy_->getPatchLevel(levelNumber + 1), level,
-                                 time);
+                ionSynchronizer_(hybridModel, levelNumber + 1, time);
         }
 
     private:
@@ -814,7 +826,7 @@ namespace amr
             electroSynchronizers_.removeLevel(levelNumber);
             chargeDensitySynchronizers_.removeLevel(levelNumber);
             ionChargeFluxSynchronizers_.removeLevel(levelNumber);
-            ionSynchronizer_.removeLevel(levelNumber);
+            ionSynchronizer_.forgetLevel(levelNumber);
             refluxSchedules.erase(levelNumber);
         }
 
