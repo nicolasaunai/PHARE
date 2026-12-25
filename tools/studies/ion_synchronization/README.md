@@ -11,8 +11,11 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
 - `digest.py` summarizes the shock runs, `tabB.py`, `tabS.py`, `rest.py`, `friction.py` print the
   tables, `data.py` writes the data of the parameter map in `page/data.json`.
 - `page_data.py`, `page_data_charts.py`, `page_data_maps.py`, then `page_data_maps2d.py` write `page/data2.json` for the web page, from two runs with
-  `parts=1.0` (ion dumps, read by `particles.py`) named `PH_none` and `PH_pair`. The page is `page/head.html`,
-  `const D=<data2.json>;` and `page/tail.html` put end to end.
+  `parts=1.0` (ion dumps, read by `particles.py`) named `PH_none` and `PH_pair`. These feed the older versions of the page (see git history).
+- The present page: `page/head.html`, `style.css`, `body.html`, `text.js`, `tail.js`, assembled by `page/build.py data.json`.
+  Its data come from `page_final.py`, after `page_quantities.py A` and `digest.py`, with the runs of `runs_lists/final_1d.txt` (`shock4.py`)
+  and `runs_lists/final_2d.txt` (`shock2db.py`), all made with the final redraw. `page_now.py` is the same with the older
+  temperature curve and Mach table, used until those runs are done.
 - `redraw_noise.py`: how much one redraw of a real cell misses, random against pair.
 - `position_noise.py`: density and flux on the coarse nodes after a redraw, for several choices of position,
   orders 1 to 3. `repeated_pairing.py`: keeping one ion in 2, 4, 8.

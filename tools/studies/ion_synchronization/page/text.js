@@ -1,0 +1,8 @@
+$('kp').innerHTML=[['+0.8%','in 2D'],['+1.1%','in 1D']].map(q=>`<div><b>${q[0]}</b>${q[1]}</div>`).join('');
+$('use').innerHTML=[['Leave room behind the shock','Put the border of the fine level about 30 d<sub>i</sub> behind a strong shock. The coarse level cannot carry the shortest waves: in 2D, a border at 10 d<sub>i</sub> leaves about twice as much error as one at 30.'],
+['Keep enough ions','Starting from 200 fine ions per cell instead of 50 brings back most of the waves that the coarse level loses in 2D, because more ions are left after the redraw.'],
+['Three levels work too','The finest level is redrawn first, then the next one, each at its own synchronization.'],
+['Several processors too','The redraw happens where the fine ions are, and only the kept ones travel. On 1, 2 and 4 processors the kept ions are the same.']].map(q=>`<div><h3>${q[0]}</h3><p>${q[1]}</p></div>`).join('');
+$('lim').innerHTML=['The coarse level stays coarse. It alters the short waves that leave the fine level: in 2D they fade, in 1D close to the shock they come out about 10% too strong.','A shock followed in 2D runs up to 0.9 d<sub>i</sub> late after 34 time units.','In 3D the redraw is tested on single cells only, not in a full run.','One 2D shock, two seeds, at most 4 processors, and a fine level moved at a set speed rather than by PHARE\'s own criteria.'].map(q=>`<li>${q}</li>`).join('');
+
+$('err2').innerHTML='<p style="margin-top:18px"><b>With the fix, the temperature behind the level is 1% off on average, and about 4% off from place to place.</b> Two runs of the truth differ by 4 to 5% from place to place, so the fix is as good as this test can see. In 1D, with a level that moves the same way, today\'s code ends 23 to 53% too hot, and the fix 2 to 3%.</p>';

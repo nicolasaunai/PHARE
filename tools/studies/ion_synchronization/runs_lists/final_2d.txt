@@ -1,0 +1,6 @@
+YN_b30_s1 win=30,66,2 seed=1 level=tagging buf=2 mode=none shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+YN_b30_s2 win=30,66,2 seed=2 level=tagging buf=2 mode=none shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+YD_b10_s1 win=50,66,2 seed=1 level=tagging buf=2 mode=draw band=4 shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+YD_b10_s2 win=50,66,2 seed=2 level=tagging buf=2 mode=draw band=4 shift=2.0 tend=34 every_out=1.0 down=60 up=120 ramp=120 ppc=50
+YPD200_b10_s1 win=50,66,2 seed=1 level=tagging buf=2 mode=draw band=4 shift=2.0 tend=26 every_out=1.0 down=60 up=120 ramp=120 ppc=200
+YPD200_b10_s2 win=50,66,2 seed=2 level=tagging buf=2 mode=draw band=4 shift=2.0 tend=26 every_out=1.0 down=60 up=120 ramp=120 ppc=200
