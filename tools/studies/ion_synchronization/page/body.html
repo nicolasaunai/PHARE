@@ -50,11 +50,11 @@
 </div></section>
 
 <section class="band ice"><div class="in"><h2>The same shock, with the fix</h2>
-<p>Same shock, same time slider as at the top. <b>Blue frames: where the coarse ions are redrawn at each step.</b> There, they match the fine ones. Choose what is redrawn:</p>
+<p>Same shock, same time slider as at the top. <b>Blue frames: where the coarse ions are redrawn at each step.</b> There, they match the fine ones of the same run, in the panel just above. The top panel is the target: what the plasma should look like everywhere, also after it has come out. It is a separate run, so its clumps have the same shape but not the same exact places. Choose what is redrawn:</p>
 <div class="ctl" id="mode"><button value="0" aria-pressed="true">Near the border (the fix)</button><button value="1" class="o" aria-pressed="false">Everything</button></div>
 <p id="modesay" style="min-height:4.8em"><b>Near the border:</b> between the frames the hidden ions are still wrong, at the shock and in the whole foreshock. At t&nbsp;=&nbsp;5, just ahead of the shock, only 0.7% of them have been turned back, against 6.1% of the fine ones.</p>
 <div class="ctl"><button id="play2">Play</button><input id="time2" type="range" min="0" max="10" value="6" aria-label="Time"><span id="tl2"></span></div>
-<canvas id="ph2" role="img" aria-label="Ion velocity against position, for the fine ions and for the redrawn coarse ions"></canvas>
+<canvas id="ph2" role="img" aria-label="Ion velocity against position: with fine cells everywhere, then the fine ions and the redrawn coarse ions of the run with the fix"></canvas>
 <h3 style="margin-top:28px">Does the wrong part matter? No</h3>
 <p>What leaves the fine level is the same either way:</p>
 <table class="t" style="max-width:760px"><thead><tr><th>Past the border (x from −40 to −10)</th><th>Density</th><th>Temperature</th></tr></thead><tbody><tr><td>Redrawn near the border</td><td>2.69</td><td>3.10</td></tr><tr><td>Everything redrawn</td><td>2.69</td><td>3.10</td></tr></tbody></table>

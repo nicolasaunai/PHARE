@@ -76,3 +76,4 @@ A_coarse_s1 level=none seed=1
 A_coarse_s2 level=none seed=2
 A_coarse_s3 level=none seed=3
 PH_drawall mode=draw band=0 parts=1.0 seed=1
+PH_truth level=uniform seed=1 parts=1.0
