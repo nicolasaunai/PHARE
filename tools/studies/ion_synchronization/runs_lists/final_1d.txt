@@ -75,3 +75,4 @@ BXD_b32_s4 resE=0 mode=draw band=4 every=1 seed=4 mach=5.0 Ti=0.33 Te=0.2 theta=
 A_coarse_s1 level=none seed=1
 A_coarse_s2 level=none seed=2
 A_coarse_s3 level=none seed=3
+PH_drawall mode=draw band=0 parts=1.0 seed=1
