@@ -1,5 +1,5 @@
 """all the data of the page, from the final redraw (draw, along the border): run allq2.py A first. Writes p3/now.json"""
-import json,base64,io,os,numpy as np,ana,mv2,slices,mapsY_lib as my,particles as ph
+import json,base64,io,os,numpy as np,ana,mv2,page_data_slices as slices,mapsY_lib as my,particles as ph
 import matplotlib; matplotlib.use('Agg'); from matplotlib.colors import LinearSegmentedColormap; from matplotlib.image import imsave
 from data import dev
 cm=LinearSegmentedColormap.from_list('t',['#e9f4f8','#8fc3d8','#2f7f9f','#0f4a63','#062430'])
