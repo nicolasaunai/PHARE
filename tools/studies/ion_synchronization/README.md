@@ -16,6 +16,8 @@ Study code for the prototype in `src/amr/messengers/ion_synchronizer.hpp`, not a
   Its data come from `page_final.py`, after `page_quantities.py A` and `digest.py`, with the runs of `runs_lists/final_1d.txt` (`shock.py`)
   and `runs_lists/final_2d.txt` (`shock2d.py`), all made with the final redraw. The 2D errors in the text come from
   `moving_2d_today_and_fix.py` and `moving_2d_border_distance.py`, the three-level ones from `three_levels_final.py`, the 1D waves from `waves_past_border.py`.
+  The comparison with coarse cells everywhere (`A_coarse`, `level=none`) is added to the data by `coarse_only.py data.json`, after `page_final.py`.
+  Mach 5, past the border: T = 3.09 with fine cells everywhere, 2.93 with coarse cells everywhere, 1.96 with a fine patch and no redraw.
 - `redraw_noise.py`: how much one redraw of a real cell misses, random against pair.
 - `position_noise.py`: density and flux on the coarse nodes after a redraw, for several choices of position,
   orders 1 to 3. `repeated_pairing.py`: keeping one ion in 2, 4, 8.

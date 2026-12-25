@@ -7,10 +7,19 @@
 <p class="small">The wind arrives from the right at speed 5. Shaded: the region the fine level covers. Each panel shows a random sample of ions. Time is in inverse ion gyrofrequencies (1/Ω<sub>i</sub>), distance in ion inertial lengths (d<sub>i</sub>).</p>
 </div></header><main>
 
-<section class="band"><div class="in"><h2>Why the two sets part</h2>
+<section class="band"><div class="in"><h2>Is it just that the cells are too coarse? No</h2>
+<p>Run the same shock with coarse cells everywhere and no fine level at all: the plasma behind it is nearly right. The waves are blurred, but the temperature is about 3, as it should be. Add a fine patch at the shock, and today it drops to about 2. <b>Refining the shock makes the plasma behind it worse.</b></p>
+<svg id="co" height="360" role="img" aria-label="Ion temperature against position. Fine cells everywhere and coarse cells everywhere both stay near 3 behind the shock; with a fine patch and today's code it stays near 1.8"></svg>
+<table class="t" id="cot" style="max-width:760px;margin-top:18px"></table>
+<div class="g2"><div><h3>With coarse cells only</h3><p>Ions and fields belong together. The ions make the field, and that field pushes them back. The shock is blurred, but the ions are still heated by about the right amount.</p></div>
+<div><h3>Hidden under a fine patch</h3><p>The ions are pushed partly by a field that other ions made. If they drift away from the fine shock, nothing pulls them back. They cross a front that is not theirs.</p></div></div>
+<p class="small" style="margin-top:14px">Mach 5, mean over t = 20 to 30 and over 5, 3 and 12 seeds. Inside the fine level, the orange line shows the hidden coarse ions. It rises at far left because plasma present at the start is still there.</p>
+</div></section>
+
+<section class="band ice"><div class="in"><h2>Why the two sets part</h2>
 <div class="g2" id="comic"></div></div></section>
 
-<section class="band ice"><div class="in"><h2>What comes out is not the plasma that went through the shock</h2>
+<section class="band"><div class="in"><h2>What comes out is not the plasma that went through the shock</h2>
 <p>Each map shows the ion temperature at every position (across) and every time (up). Pick a time and read along the line: at right the cold wind, then the shock, then the hot plasma it leaves behind, which drifts to the left.</p>
 <div style="max-width:520px;margin:20px 0 4px"><b>Colour: ion temperature T</b> <span class="small">(in units of B₀²/μ₀n₀)</span>
 <div class="cb"></div>
@@ -22,7 +31,7 @@
 <p><b>Without a shock, it does not.</b> Plasma at rest or drifting, density structures, Alfvén waves and gentle compressive waves stay in step. <b>With a shock, it does, from about Mach 2 up.</b> The stronger the shock, the sooner. Moving the border away delays the error but does not prevent it.</p>
 </div></section>
 
-<section class="band"><div class="in"><h2>The fix: rebuild the hidden ions from the fine ones</h2>
+<section class="band ice"><div class="in"><h2>The fix: rebuild the hidden ions from the fine ones</h2>
 <p>The fine ions are right. So at the end of each coarse step, throw the hidden ions away and draw new ones from the fine ions at the same place. A coarse cell needs fewer ions than the fine cells it covers, so the question is: which ones to keep?</p>
 <p>Here is one coarse cell inside the shock. It holds two groups: the cold wind, and ions the shock has turned back.</p>
 <div class="g2" id="fix"></div>
@@ -34,13 +43,13 @@
 <div><h3>Why it stays a plasma</h3><p>No ion is merged, averaged or invented. Each one that stays is a real fine ion, with its own position and velocity. Only its weight changes, so that the mass of the cell is exact.</p></div></div>
 <p class="small">Real positions and velocities of 48 fine ions; I gave them different weights to show how the comb treats them. The drawing uses two velocity directions, the code uses all three and the position. It keeps one ion in 2 in 1D, 4 in 2D, 8 in 3D.</p></div></section>
 
-<section class="band ice"><div class="in"><h2>Only where it matters: along the border</h2>
+<section class="band"><div class="in"><h2>Only where it matters: along the border</h2>
 <p>In one coarse step, a hidden ion deep under the fine level cannot reach the border, so nothing reads it. PHARE only needs to redraw the four coarse cells next to the border. When the level moves, the cells it is about to uncover are redrawn first. Move the level:</p>
 <svg id="edge" height="172" role="img" aria-label="A row of coarse cells with the fine level over some of them. Only cells near its border, and cells it uncovers, are redrawn"></svg>
 <div class="ctl"><label for="mv"><b>Move the level</b></label><input id="mv" type="range" min="0" max="16" value="0"></div>
 </div></section>
 
-<section class="band"><div class="in"><h2>The same shock, with the fix</h2>
+<section class="band ice"><div class="in"><h2>The same shock, with the fix</h2>
 <p>Same plasma, same time slider as at the top. Now the coarse ions have the same wide spread as the fine ones, and they keep it when they come out.</p>
 <div class="ctl"><button id="play2">Play</button><input id="time2" type="range" min="0" max="10" value="6" aria-label="Time"><span id="tl2"></span></div>
 <canvas id="ph2" role="img" aria-label="Ion velocity against position, for the fine ions and for the redrawn coarse ions"></canvas>
@@ -56,7 +65,7 @@
 <p>It also holds when the field is tilted (45 to 90° to the shock direction) and when the wind is colder or hotter: today's code is up to 40% wrong, the fix 5% at most.</p>
 </div></section>
 
-<section class="band ice"><div class="in"><h2>In 2D, with a fine level that follows the shock</h2>
+<section class="band"><div class="in"><h2>In 2D, with a fine level that follows the shock</h2>
 <p>The hardest case: the level moves, so all the plasma behind it was once hidden. Ion temperature at t = 32, and below each map its average over y. The grey band lies between two runs with fine cells everywhere: the closer to it, the better. Look just left of the fine level: today, the plasma it leaves behind is about twice too hot.</p>
 <div class="ax" style="max-width:420px;align-items:center;gap:10px"><span>T = 0</span><span class="cb" style="flex:1;margin:0;height:16px"></span><span>10 or more</span></div>
 <div id="bd"></div>
@@ -64,15 +73,15 @@
 <div id="err2"></div>
 </div></section>
 
-<section class="band"><div class="in"><h2>The cost: about 1%</h2>
+<section class="band ice"><div class="in"><h2>The cost: about 1%</h2>
 <div class="kp" id="kp"></div>
 <p>Two identical runs differ by 5% or more on the clock, so nobody will see this one. It is measured from inside the code, on one core, with 50 ions per cell in 2D and 200 in 1D.</p>
 </div></section>
 
-<section class="band ice"><div class="in"><h2>How to use it</h2>
+<section class="band"><div class="in"><h2>How to use it</h2>
 <div class="g2" id="use"></div></div></section>
 
-<section class="band"><div class="in"><h2>What it does not solve</h2>
+<section class="band ice"><div class="in"><h2>What it does not solve</h2>
 <ul id="lim"></ul>
 <p class="small">The prototype is on the branch <code>claude/affectionate-sagan-dgr4m9</code>, off by default: <code>PHARE_ION_SYNC=draw</code> turns it on. The scripts of the study are in <code>tools/studies/ion_synchronization</code>.</p>
 </div></section></main>
