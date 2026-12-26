@@ -1,0 +1,6 @@
+shock4.py K1_ref_s1 level=uniform mode=none seed=1 down=30.0 up=35.0 ramp=35.0 behind=4.0 ahead=8.0 ppc=800 tend=15.0
+shock4.py K1_ref_s2 level=uniform mode=none seed=2 down=30.0 up=35.0 ramp=35.0 behind=4.0 ahead=8.0 ppc=800 tend=15.0
+shock4.py K1_none_s1 mode=none seed=1 down=30.0 up=35.0 ramp=35.0 behind=4.0 ahead=8.0 ppc=800 tend=15.0 pmax=100
+shock4.py K1_none_s2 mode=none seed=2 down=30.0 up=35.0 ramp=35.0 behind=4.0 ahead=8.0 ppc=800 tend=15.0 pmax=100
+shock4.py K1_draw_s1 mode=draw band=4 seed=1 down=30.0 up=35.0 ramp=35.0 behind=4.0 ahead=8.0 ppc=800 tend=15.0 pmax=100
+shock4.py K1_draw_s2 mode=draw band=4 seed=2 down=30.0 up=35.0 ramp=35.0 behind=4.0 ahead=8.0 ppc=800 tend=15.0 pmax=100

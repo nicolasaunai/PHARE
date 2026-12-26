@@ -1,0 +1,4 @@
+export OMPI_MCA_mpi_yield_when_idle=1 TL=1800
+one(){ r=$(chk5/t.sh draw $1 $2); echo "$r"; case "$r" in *"exit 0 "*) ;; *) chk5/t.sh none $1 $2;; esac; }
+T=tests/simulator
+for a in "3 $T/test_load_balancing.py" "2 $T/test_restarts.py" "4 $T/advance/test_fields_advance_1d.py" "4 $T/advance/test_particles_advance_1d.py" "4 $T/advance/test_fields_advance_2d.py" "4 $T/advance/test_particles_advance_2d.py" "4 $T/advance/test_fields_advance_3d.py" "4 $T/advance/test_particles_advance_3d.py" "4 $T/refinement/test_divb_refinement.py" "3 $T/test_seed_tiling.py" "4 $T/test_diagnostics.py" "2 $T/test_level_ghost_moments.py" "2 $T/test_hybrid_shared_fields.py" "2 $T/test_external_field.py" "2 $T/test_run.py" "1 tests/functional/conservation/conserv.py" "1 tests/functional/alfven_wave/alfven_wave1d.py" "1 tests/functional/ionIonBeam/ion_ion_beam1d.py" "1 tests/functional/tdtagged/td1dtagged.py"; do one $a; done; echo done

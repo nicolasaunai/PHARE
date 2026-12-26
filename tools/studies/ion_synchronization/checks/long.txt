@@ -1,0 +1,10 @@
+shock3d.py K3_draw_s1 mode=draw band=4 down=30.0 up=35.0 ramp=35.0 behind=4.0 ahead=8.0 ppc=25 tend=15.0 every_out=0.5
+shock3d.py K3_none_s1 mode=none band=4 down=30.0 up=35.0 ramp=35.0 behind=4.0 ahead=8.0 ppc=25 tend=15.0 every_out=0.5
+shock2db.py VT_draw_s1 mode=draw band=4 seed=1 level=tagging tag=0.9 buf=16 ppc=50 tend=25.0 every_out=1.0 down=60.0 up=120.0 ramp=120.0 shift=2.0
+shock2db.py VT_none_s1 mode=none band=4 seed=1 level=tagging tag=0.9 buf=16 ppc=50 tend=25.0 every_out=1.0 down=60.0 up=120.0 ramp=120.0 shift=2.0
+shock2db.py VT_draw_s2 mode=draw band=4 seed=2 level=tagging tag=0.9 buf=16 ppc=50 tend=25.0 every_out=1.0 down=60.0 up=120.0 ramp=120.0 shift=2.0
+shock2db.py VT_none_s2 mode=none band=4 seed=2 level=tagging tag=0.9 buf=16 ppc=50 tend=25.0 every_out=1.0 down=60.0 up=120.0 ramp=120.0 shift=2.0
+recon3d.py R3_draw_s1 draw 1 2
+recon3d.py R3_none_s1 none 1 2
+recon3d.py R3_draw_s2 draw 2 1.5
+recon3d.py R3_draw_s3 draw 3 1.5
