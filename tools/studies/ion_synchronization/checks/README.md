@@ -13,8 +13,9 @@ Scripts are run from the folder that holds `runs/` and `logs/`, like the rest of
 4. **Restarts** `restart.sh`, `samebits.py`: a moving 2D shock restarted halfway is the same bit for bit for 300 steps on one rank with `regrid="always"`.
    With `regrid="auto"` a level is also rebuilt for its cost in measured time: two runs then part, with or without the redraw. On 4 ranks the ions are the
    same to rounding, with or without the redraw, and the patches are not always cut at the same places.
-5. **PHARE's tests** `suite.sh` and `par.sh`. One fails because of the redraw: `test_patch_layout_independence.py`, `test_regrids_with_tagging`, asks for a
-   constant number of ions on level 0. The rest of that test passes. Not run: five tests of error messages, that need a build where errors are thrown.
+5. **PHARE's tests** `suite.sh` and `par.sh`. Two fail because of the redraw, both ask for a constant number of ions on level 0:
+   `test_regrids_with_tagging` of `test_patch_layout_independence.py`, and `check_invariants` of `tdtagged/td1dtagged.py`. The rest of both passes.
+   Not run: five tests of error messages, that need a build where errors are thrown. `conserv.py` was stopped after 30 minutes, with and without the redraw.
 
 **Mass** (`massc.py`): the mass of level 0 is no longer constant, up to 0.8% in 50 time units, because hidden ions below the redrawn band differ from the
 fine ones. The mass that counts, level 0 outside and level 1 inside, is kept as well as before or better: it changed by up to 2.3% in the 3D shock without
