@@ -120,11 +120,7 @@ class SimulatorValidation(SimulatorTest):
                 "nesting_buffer": 10,
             }
         ),
-    )
-
-    invalid1D = (
-        # finer box spans the touching boundary of two same-level
-        # siblings -- no longer valid once nesting_buffer >= 1
+        # finer box across two coarser boxes that touch: their union holds it with its buffer
         dup(
             {
                 "cells": [65],
@@ -134,6 +130,9 @@ class SimulatorValidation(SimulatorTest):
                 },
             }
         ),
+    )
+
+    invalid1D = (
         # finer box outside lower
         dup(
             {

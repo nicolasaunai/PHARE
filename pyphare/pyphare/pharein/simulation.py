@@ -847,7 +847,8 @@ def checker(func):
 
         kwargs["nesting_buffer"] = check_nesting_buffer(ndim, **kwargs)
 
-        kwargs["tag_buffer"] = kwargs.get("tag_buffer", 1)
+        # some scripts give it as text
+        kwargs["tag_buffer"] = int(kwargs.get("tag_buffer", 1))
         kwargs["regrid"] = check_regrid(**kwargs)
         kwargs["regrid_margin"] = check_regrid_margin(**kwargs)
 

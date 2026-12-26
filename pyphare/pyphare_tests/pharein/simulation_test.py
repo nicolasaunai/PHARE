@@ -763,6 +763,9 @@ class TestSimulation(unittest.TestCase):
             general.populate_amr(dp, sim)
             self.assertEqual(dp.calls["simulation/AMR/regrid"], expected)
 
+    def test_a_tag_buffer_given_as_text_is_its_number(self):
+        self.assertEqual(self.tagging_simulation(tag_buffer="2").tag_buffer, 2)
+
     def test_regrid_margin(self):
         sim = self.tagging_simulation(tag_buffer=4, regrid_margin=4)
         dp = FakeDictPopulator()
