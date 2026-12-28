@@ -481,6 +481,31 @@ class PlanetInAMovingHierarchyTest(PlanetTest):
         fine = {str(levels[1:]) for levels in hierarchies}
         self.assertGreater(len(fine), 2)
 
+    def test_the_planet_stays_empty_when_the_fine_level_disappears(self):
+        """All the coarse ions under a level are replaced by its ions just before it is removed.
+        Where the coarse staircase is larger than the fine one, these come from outside the planet
+        and land in it."""
+        hierarchies, _ = self.run_moving_deck(
+            "disappearing", self.slab_density, threshold=0.8, steps=40
+        )
+        removed = [
+            before[1] for before, after in zip(hierarchies, hierarchies[1:]) if len(after) < len(before)
+        ]
+        self.assertGreater(len(removed), 1)
+        for patches in removed:
+            (landing,) = self.sum_over_ranks(
+                ph.global_vars.sim, sum(self.landing_in_the_planet(lower) for lower in patches)
+            )
+            self.assertGreater(landing, 0)
+
+    def landing_in_the_planet(self, lower):
+        """The number of cells of a fine patch that are out of the planet, in a coarse cell that is
+        in it."""
+        fine_cells = np.stack(np.meshgrid(*[int(low) + np.arange(10) for low in lower]), axis=-1)
+        fine = cells_in_planet(fine_cells, 1, self.disc)
+        coarse = cells_in_planet(fine_cells // refinement_ratio, 0, self.disc)
+        return (coarse & ~fine).sum()
+
     @staticmethod
     def converging_wind(x, y):
         """Steepens the wide slab it carries: its gradient of -0.6 brings the ions together at
