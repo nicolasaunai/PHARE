@@ -29,6 +29,7 @@ ph.NO_GUI()
 
 refinement_ratio = 2
 standard_deviations = 4
+patch_size = 10  # of the moving hierarchies
 
 
 def uniform(value):
@@ -412,25 +413,21 @@ class RefinedPlanetTest(RefinedPlanetBase):
         self.check_flux(name, self.disc, (40, 30), refined, steps=40, ppc=50)
 
 
-class PlanetInAMovingHierarchyTest(PlanetTest):
+class PlanetInAMovingHierarchyBase(PlanetTest):
     """A magnetised and dense slab in the wind, refined by tagging: the fine patches move over the
     planet with it."""
 
     @staticmethod
-    def slab(x, y):
-        return np.exp(-(((x - 6.0) / 2.0) ** 2))
+    def slab(*xyz):
+        return np.exp(-(((xyz[0] - 6.0) / 2.0) ** 2))
 
     @staticmethod
-    def slab_density(x, y):
-        return 0.2 + PlanetInAMovingHierarchyTest.slab(x, y)
+    def slab_density(*xyz):
+        return 0.2 + PlanetInAMovingHierarchyBase.slab(*xyz)
 
     @staticmethod
-    def slab_field(x, y):
-        return 0.1 * PlanetInAMovingHierarchyTest.slab(x, y)
-
-    @staticmethod
-    def half_empty_density(x, y):
-        return np.where(x < 20, 1.0, 0.0)
+    def slab_field(*xyz):
+        return 0.1 * PlanetInAMovingHierarchyBase.slab(*xyz)
 
     @staticmethod
     def patches_on_this_rank(level):
@@ -438,14 +435,24 @@ class PlanetInAMovingHierarchyTest(PlanetTest):
         return sorted(tuple(patch.lower) for patch in patches)
 
     def run_moving_deck(
-        self, name, density, steps=30, wind=None, Bz=None, threshold=0.3, max_nbr_levels=2, **deck
+        self,
+        name,
+        density,
+        planet=PlanetTest.disc,
+        ppc=50,
+        steps=30,
+        wind=None,
+        Bz=None,
+        threshold=0.3,
+        max_nbr_levels=2,
+        **deck,
     ):
         wind = wind or {"vbulkx": uniform(4.0), "vbulky": uniform(0.0)}
         sim = self.declare_deck(
             name,
-            self.disc,
+            planet,
             populations={
-                "protons": {**population(density, 50, thermal=0.1), **wind}
+                "protons": {**population(density, ppc, thermal=0.1), **wind}
             },
             fields={"bx": uniform(0.0), "by": uniform(0.0), "bz": Bz or self.slab_field},
             electrons={"Te": 0.0, "hall_limiter": True},  # the wake is empty
@@ -459,8 +466,8 @@ class PlanetInAMovingHierarchyTest(PlanetTest):
             nesting_buffer=1,
             clustering="tile",
             tag_buffer="1",
-            smallest_patch_size=10,
-            largest_patch_size=10,
+            smallest_patch_size=patch_size,
+            largest_patch_size=patch_size,
             **deck,
         )
         simulator = Simulator(sim)
@@ -469,12 +476,44 @@ class PlanetInAMovingHierarchyTest(PlanetTest):
         for step in range(steps + 1):
             if step > 0:
                 simulator.advance()
-            self.assert_planet_is_empty(simulator, self.disc)
+            self.assert_planet_is_empty(simulator, planet)
             hierarchies.append(
                 [self.patches_on_this_rank(level) for level in self.levels(simulator)]
             )
         simulator.reset()
         return hierarchies, Run(self.output_dir(sim)).GetAbsorbedIons("protons").mass
+
+    def assert_disappears_over(self, planet, hierarchies):
+        """At least twice, with ions out of the planet to put in a coarse cell that is in it."""
+        removed = [
+            before[1]
+            for before, after in zip(hierarchies, hierarchies[1:])
+            if len(after) < len(before)
+        ]
+        self.assertGreater(len(removed), 1)
+        for patches in removed:
+            (landing,) = self.sum_over_ranks(
+                ph.global_vars.sim,
+                sum(self.landing_in(planet, lower) for lower in patches),
+            )
+            self.assertGreater(landing, 0)
+
+    @staticmethod
+    def landing_in(planet, lower):
+        """The number of cells of a fine patch that are out of the planet, in a coarse cell that is
+        in it."""
+        fine_cells = np.stack(
+            np.meshgrid(*[int(low) + np.arange(patch_size) for low in lower]), axis=-1
+        )
+        fine = cells_in_planet(fine_cells, 1, planet)
+        coarse = cells_in_planet(fine_cells // refinement_ratio, 0, planet)
+        return (coarse & ~fine).sum()
+
+
+class PlanetInAMovingHierarchyTest(PlanetInAMovingHierarchyBase):
+    @staticmethod
+    def half_empty_density(x, y):
+        return np.where(x < 20, 1.0, 0.0)
 
     def test_the_planet_stays_empty_when_the_fine_level_moves(self):
         hierarchies, _ = self.run_moving_deck("moving", self.slab_density)
@@ -488,23 +527,7 @@ class PlanetInAMovingHierarchyTest(PlanetTest):
         hierarchies, _ = self.run_moving_deck(
             "disappearing", self.slab_density, threshold=0.8, steps=40
         )
-        removed = [
-            before[1] for before, after in zip(hierarchies, hierarchies[1:]) if len(after) < len(before)
-        ]
-        self.assertGreater(len(removed), 1)
-        for patches in removed:
-            (landing,) = self.sum_over_ranks(
-                ph.global_vars.sim, sum(self.landing_in_the_planet(lower) for lower in patches)
-            )
-            self.assertGreater(landing, 0)
-
-    def landing_in_the_planet(self, lower):
-        """The number of cells of a fine patch that are out of the planet, in a coarse cell that is
-        in it."""
-        fine_cells = np.stack(np.meshgrid(*[int(low) + np.arange(10) for low in lower]), axis=-1)
-        fine = cells_in_planet(fine_cells, 1, self.disc)
-        coarse = cells_in_planet(fine_cells // refinement_ratio, 0, self.disc)
-        return (coarse & ~fine).sum()
+        self.assert_disappears_over(self.disc, hierarchies)
 
     @staticmethod
     def converging_wind(x, y):

@@ -30,6 +30,25 @@ class RefinedBallTest(planets.RefinedPlanetBase):
         self.check_flux(name, self.ball, cells, refined, steps=16, ppc=10)
 
 
+class BallInAMovingHierarchyTest(planets.PlanetInAMovingHierarchyBase):
+    # the fine level disappears three times over the side that faces the wind
+    ball = {"center": (10.2, 9.8, 10.3), "radius": 4.3}
+
+    def test_the_planet_stays_empty_when_the_fine_level_moves_and_disappears(self):
+        hierarchies, _ = self.run_moving_deck(
+            "moving_3d",
+            self.slab_density,
+            planet=self.ball,
+            ppc=10,
+            steps=24,
+            threshold=0.75,
+            cells=(20, 20, 20),
+        )
+        fine = {str(levels[1:]) for levels in hierarchies}
+        self.assertGreater(len(fine), 2)
+        self.assert_disappears_over(self.ball, hierarchies)
+
+
 class BallRestartTest(planets.PlanetRestartBase):
     def test_restarted_run_ends_as_the_uninterrupted_one(self):
         self.check_restart(
