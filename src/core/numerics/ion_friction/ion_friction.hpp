@@ -69,10 +69,11 @@ namespace PHARE::core
  *
  * The sum of these frictions over all ions is - n_e (eta J + D), with D = eta G the differential
  * drift term of Ohm's law (IonDrift below, D = 0 when all charges are equal): ions and electrons
- * conserve momentum. This holds node by node for the moments, not exactly on the particles: the
- * force on the particles of s at an E point is q_s n_s Es with n_s gathered with the weights of
- * the push, not projected from the moment nodes. The two differ where the density changes at the
- * cell scale (with two populations or more; one population feels E - eta J and is not concerned).
+ * conserve momentum. This holds node by node for the moments, not exactly on the particles: they
+ * gather Es as if it were first averaged to the moment nodes (Interpolator), so the force on those
+ * of s is q_s n_s Es with n_s averaged to the E point, while W and P are products made on the
+ * moment nodes and then averaged. The two differ where the density changes at the cell scale (with
+ * two populations or more; one population feels E - eta J and is not concerned).
  */
 /* Ion moments of the friction, on every moment node: no layout, no eta, no state.
  *

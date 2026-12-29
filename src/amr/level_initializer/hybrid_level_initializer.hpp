@@ -158,7 +158,8 @@ namespace solver
         // the level ghost particles complete the domain nodes, border included, but not the
         // node beyond the level that Ohm reads: the total density and charge flux ghosts are
         // refined from the coarser level in space and time, like E and B. On every level, the
-        // charge flux is then averaged to the E nodes
+        // node beyond a physical face takes the value of the face's boundary condition, then the
+        // charge flux is averaged to the E nodes
         void fillIonMomentGhosts_(hierarchy_ptr const& hierarchy, auto& level, HybridModel& model,
                                   HybridMessenger& messenger, double const time)
         {
@@ -235,7 +236,7 @@ namespace solver
             TimeSetter setTime{level, model, time};
             auto& E         = model.state.electromag.E;
             auto& electrons = model.state.electrons;
-            updateElectrons(level, model, model.state.electromag.B);
+            updateElectrons(level, model);
             Ohm_t{ohm_info, level, model}(model.state.electromag.B, model.state.J, E, electrons);
             setTime(E);
             messenger.fillElectricGhosts(E, level, 0.);

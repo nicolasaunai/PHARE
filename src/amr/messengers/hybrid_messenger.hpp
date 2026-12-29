@@ -361,17 +361,6 @@ namespace amr
             strat_->fillDensityBorders(ions, level, fillTime);
         }
 
-        void fillIonMomentGhosts(IonsT& ions, level_t& level, double const fillTime)
-        {
-            strat_->fillIonMomentGhosts(ions, level, fillTime);
-        }
-
-        void fillIonMomentGhosts(std::shared_ptr<SAMRAI::hier::PatchHierarchy> const& hierarchy,
-                                 IonsT& ions, level_t& level, double const fillTime)
-        {
-            strat_->fillIonMomentGhosts(hierarchy, ions, level, fillTime);
-        }
-
         /**
          * @brief Apply the particle boundary conditions that act at this moment of the step.
          *
@@ -382,6 +371,17 @@ namespace amr
                                              core::ParticleBoundaryStage const stage)
         {
             strat_->applyParticleBoundaryConditions(ions, level, time, stage);
+        }
+
+        void fillIonMomentGhosts(IonsT& ions, level_t& level, double const fillTime)
+        {
+            strat_->fillIonMomentGhosts(ions, level, fillTime);
+        }
+
+        void fillIonMomentGhosts(std::shared_ptr<SAMRAI::hier::PatchHierarchy> const& hierarchy,
+                                 IonsT& ions, level_t& level, double const fillTime)
+        {
+            strat_->fillIonMomentGhosts(hierarchy, ions, level, fillTime);
         }
 
         /* -------------------------------------------------------------------------

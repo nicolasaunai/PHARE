@@ -131,7 +131,7 @@ Hybrid level; predictor 1, predictor 2, corrector are the solver stages
      - after each push (:doc:`/dev/moments`)
    * - total charge density and charge flux (the E-edge ion current is averaged from it)
      - refined levels: copy + refine, in time (``fillIonMomentGhosts``); after
-       synchronization: patch ghosts copied
+       synchronization: patch ghosts copied; beyond a physical face, all levels: boundary condition
      - after each push, at level creation and regrid; ``postSynchronize``
 
 Functions: :src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L398-L517`,

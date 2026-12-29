@@ -162,8 +162,10 @@ Ghosts beyond a refined level
   ``chargeFluxOld_`` saved by ``prepareStep`` and the coarse values already at the new time, like E
   (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L877-L887`).
 * It runs right after the totals, in ``moveIons_``
-  (:src:`src/amr/solvers/solver_ppc.hpp#L660-L666`). The root level needs no fill: its
-  ghosts are complete after the border sums; only the average to the E edges is made there.
+  (:src:`src/amr/solvers/solver_ppc.hpp#L660-L666`). On the root level the
+  ghosts are complete after the border sums, but beyond a physical face: there, on all the
+  levels, the two moments take the values of the face's boundary condition, a zero gradient
+  (odd normal flux at a reflective face).
 * The ion current is never refined, coarsened nor copied between patches: averaged from the flux
   each time the ghosts of the flux change, it takes the moment nodes of the density it is divided
   by, with the same weights. Refined as E is, it took others, and at the edge of a void that
@@ -238,9 +240,8 @@ A NaN left is caught in debug builds
 **Problem.** The refine operators write only nodes that are still NaN; a ghost node no
 copy or refinement reaches would keep its NaN, and Ohm reads it.
 **Fix.** In debug builds, a NaN left in these ghosts after the fill throws
-(``throwIfNaNLeftInOhmMoments_``, :src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L1131-L1141`). Release
-builds skip the scan: a missed ghost is a bug in the fill, not a runtime condition. Hybrid runs are periodic; non-periodic hybrid
-boundaries would need a boundary condition for these moments.
+(``throwIfNaNLeftInOhmMoments_``, :src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L1120-L1130`). Release
+builds skip the scan: a missed ghost is a bug in the fill, not a runtime condition.
 
 Go deeper
 ---------

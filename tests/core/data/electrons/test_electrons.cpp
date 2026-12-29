@@ -25,7 +25,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 #include <string_view>
 
 using namespace PHARE::core;
@@ -159,8 +158,6 @@ struct ElectronsTest : public ::testing::Test
 
     UsableVecField<dim> J, F, Vi, chargeFlux, pressureTerm;
     UsableVecField<dim> chargeFluxE; // the ion charge flux on the E nodes
-    UsableVecField<dim> Ge;          // electron flux n Ve on the E nodes, owned by the electrons
-    UsableVecField<dim> Ve;          // electron velocity, owned by the caller of computeVelocity
     UsableTensorField<dim> ionTensor, protonTensor;
 
     GridND ionChargeDensity, ionMassDensity, protonParticleDensity, protonChargeDensity, Pe;
@@ -211,8 +208,6 @@ struct ElectronsTest : public ::testing::Test
         , chargeFlux{"chargeFlux", layout, HybridQuantity::Vector::V}
         , pressureTerm{"pressureTerm", layout, HybridQuantity::Vector::E}
         , chargeFluxE{"chargeFluxE", layout, HybridQuantity::Vector::J}
-        , Ge{"StandardHybridElectronFluxComputer_flux", layout, HybridQuantity::Vector::J}
-        , Ve{"Ve", layout, HybridQuantity::Vector::V}
         , ionTensor{"momentumTensor", layout, HybridQuantity::Tensor::M}
         , protonTensor{"protons_momentumTensor", layout, HybridQuantity::Tensor::M}
         , ionChargeDensity{"chargeDensity", HybridQuantity::Scalar::rho,
@@ -227,15 +222,9 @@ struct ElectronsTest : public ::testing::Test
         , ions{_ions(F, ionChargeDensity, ionMassDensity, protonParticleDensity,
                      protonChargeDensity, Vi, chargeFlux, ionTensor, protonTensor, pack,
                      chargeFluxE)}
-        , electrons{createDict<dim>()["electrons"], ions, J}
+        , electrons{createDict<dim>(hallLimiter)["electrons"], ions, J}
     {
         auto&& emm = std::get<0>(electrons.getCompileTimeResourcesViewList());
-        auto&& fc  = std::get<0>(emm.getCompileTimeResourcesViewList());
-
-
-        Ge.set_on(std::get<0>(fc.getCompileTimeResourcesViewList()));
-
-
         auto&& pc                 = std::get<1>(emm.getCompileTimeResourcesViewList());
         auto const& [_, P, Pterm] = pc.getCompileTimeResourcesViewList();
         P.setBuffer(&Pe);
@@ -370,6 +359,7 @@ TYPED_TEST(ElectronsTest, ThatElectronsAreUsable)
 
 
 
+
 // one population: no differential drift term in Ohm's law, no field for it
 TYPED_TEST(ElectronsTest, ThatOnePopulationHasNoDriftTerm)
 {
@@ -387,7 +377,7 @@ TYPED_TEST(ElectronsTest, ThatElectronsDensityEqualIonDensity)
     auto& layout    = this->layout;
     auto& ions      = this->ions;
 
-    electrons.update(layout, this->B);
+    electrons.update(layout);
 
     auto& Ne = electrons.density();
     auto& Ni = ions.chargeDensity();
@@ -481,74 +471,6 @@ TYPED_TEST(ElectronsTest, ThatChargeFluxEIsTheChargeFluxAveragedToTheEnodes)
 }
 
 
-// the electron flux n Ve = Ji - J lives on the E nodes, where Ohm reads it, one node beyond the
-// domain included (#1577)
-TYPED_TEST(ElectronsTest, ThatElectronFluxIsChargeFluxEMinusJ)
-{
-    static constexpr auto dim = typename TypeParam::first_type{}();
-    auto& electrons           = this->electrons;
-    auto& layout              = this->layout;
-    electrons.update(layout);
-
-    auto constexpr directions = std::array{Direction::X, Direction::Y, Direction::Z};
-    for (auto const c : {Component::X, Component::Y, Component::Z})
-    {
-        auto const& Gc  = electrons.flux()(c);
-        auto const& Jic = this->chargeFluxE(c);
-        auto const& Jc  = this->J(c);
-        EXPECT_EQ(layout.centering(Gc), layout.centering(Jc));
-
-        // the halo bounds come from the physical indices, not from evalOnBiggerBox (which
-        // computeFlux uses): a traversal skipping a ghost plane would otherwise go unnoticed
-        std::array<std::uint32_t, dim> lower, upper;
-        std::size_t expected = 1, checked = 0;
-        for (std::size_t d = 0; d < dim; ++d)
-        {
-            lower[d] = layout.physicalStartIndex(Gc, directions[d]) - 1;
-            upper[d] = layout.physicalEndIndex(Gc, directions[d]) + 1;
-            expected *= upper[d] - lower[d] + 1;
-        }
-        layout.evalOnGhostBox(Gc, [&](auto const&... ijk) {
-            auto const idx = std::array{static_cast<std::uint32_t>(ijk)...};
-            for (std::size_t d = 0; d < dim; ++d)
-                if (idx[d] < lower[d] or idx[d] > upper[d])
-                    return;
-            ++checked;
-            EXPECT_DOUBLE_EQ(Gc(ijk...), Jic(ijk...) - Jc(ijk...));
-        });
-        EXPECT_EQ(checked, expected);
-    }
-}
-
-
-// the electron velocity is not stored: computeVelocity writes G / Ne on the moment nodes into a
-// caller-owned field, G averaged from the E nodes
-TYPED_TEST(ElectronsTest, ThatElectronVelocityIsElectronFluxOverNe)
-{
-    static constexpr auto dim    = typename TypeParam::first_type{}();
-    static constexpr auto interp = typename TypeParam::second_type{}();
-    using GridYee   = PHARE::core::PHARE_Types<PHARE::SimOpts{dim, interp}>::Hybrid::GridLayout_t;
-    using Scalar    = HybridQuantity::Scalar;
-    auto& electrons = this->electrons;
-    auto& layout    = this->layout;
-    electrons.update(layout);
-    electrons.computeVelocity(layout, this->Ve);
-
-    auto const& Ne              = electrons.density();
-    auto const& [Gx, Gy, Gz]    = electrons.flux()();
-    auto const& [Vex, Vey, Vez] = this->Ve();
-    layout.evalOnBox(Ne, [&](auto const&... args) {
-        auto const arr   = std::array{args...};
-        auto const GxOnV = GridYee::template project<Scalar::Jx, Scalar::Vx>(Gx, arr);
-        auto const GyOnV = GridYee::template project<Scalar::Jy, Scalar::Vy>(Gy, arr);
-        auto const GzOnV = GridYee::template project<Scalar::Jz, Scalar::Vz>(Gz, arr);
-        EXPECT_DOUBLE_EQ(Vex(arr), GxOnV / Ne(arr));
-        EXPECT_DOUBLE_EQ(Vey(arr), GyOnV / Ne(arr));
-        EXPECT_DOUBLE_EQ(Vez(arr), GzOnV / Ne(arr));
-    });
-}
-
-
 TYPED_TEST(ElectronsTest, ThatElectronsPressureEqualsNeTe)
 {
     static constexpr auto dim = typename TypeParam::first_type{}();
@@ -556,7 +478,7 @@ TYPED_TEST(ElectronsTest, ThatElectronsPressureEqualsNeTe)
     auto& electrons = this->electrons;
     auto& layout    = this->layout;
 
-    electrons.update(layout, this->B);
+    electrons.update(layout);
 
     auto& Ne_ = electrons.density();
     auto& Pe_ = electrons.pressure();
@@ -619,7 +541,7 @@ TYPED_TEST(ElectronsTest, ThatIsothermalPressureTermIsMinusTeGradLnNe)
     auto& electrons = this->electrons;
     auto& layout    = this->layout;
 
-    electrons.update(layout, this->B);
+    electrons.update(layout);
 
     auto expected = UsableVecField<dim>{"expected", layout, HybridQuantity::Vector::E};
     IsothermalPressureTerm<GridYee>{Te}(layout, electrons.density(), expected);
@@ -638,9 +560,189 @@ TYPED_TEST(ElectronsTest, ThatIsothermalPressureTermIsMinusTeGradLnNe)
 
 
 
-// two populations with different q/m drifting relative to each other: the electron flux on the E
-// nodes must be G = sum_s q_s F_s - J, the charge flux averaged to the E nodes, and the electron
-// velocity G / Ne, G averaged to the moment nodes. See issue #1466
+// a patch the plasma fills only in part: a drifting population whose density goes through every
+// regime, down to nodes without any ion
+template<typename TypeInfo>
+struct PartlyEmptyPatchTest : public ElectronsTest<TypeInfo>
+{
+    using Base    = ElectronsTest<TypeInfo>;
+    using GridYee = Base::GridYee;
+
+    static constexpr std::array<double, 3> drift{1.5, -0.7, 0.3};
+    static constexpr std::array<double, 3> uniformB{0.4, 5., -2.};
+    static constexpr std::array<double, 3> current{0.5, -0.3, 0.8};
+
+    UsableVecField<Base::dim> B{"B", this->layout, HybridQuantity::Vector::B};
+    UsableVecField<Base::dim> E{"E", this->layout, HybridQuantity::Vector::E};
+
+    explicit PartlyEmptyPatchTest(double const hallLimiter = 0.)
+        : Base{hallLimiter}
+    {
+        // 7 values: consecutive nodes differ along every direction of the patches used here
+        setDensity([](std::size_t const node) {
+            return std::array{1., 0.2, 1e-3, 1e-12, 0., 0., 0.}[node % 7];
+        });
+        setUniform(B, uniformB);
+        setUniform(this->J, current);
+    }
+
+    static void setUniform(auto& vecfield, std::array<double, 3> const& values)
+    {
+        for (std::size_t c = 0; c < 3; ++c)
+            std::fill(std::begin(vecfield[c]), std::end(vecfield[c]), values[c]);
+    }
+
+    void setDensity(auto const& densityAt)
+    {
+        for (std::size_t node = 0; node < this->ionChargeDensity.size(); ++node)
+        {
+            auto const n                             = densityAt(node);
+            this->protonParticleDensity.data()[node] = n;
+            this->ionChargeDensity.data()[node]      = n;
+            for (std::size_t c = 0; c < 3; ++c)
+            {
+                this->F[c].data()[node]          = n * drift[c];
+                this->chargeFlux[c].data()[node] = n * drift[c];
+            }
+        }
+        this->ions.computeChargeFluxOnENodes(this->layout);
+    }
+
+    void setUniformDensity(double const n)
+    {
+        setDensity([&](auto const) { return n; });
+    }
+
+    // as OhmLevelTransformer
+    void computeE(OhmInfo const& info = {0., 0., HyperMode::constant})
+    {
+        this->electrons.update(this->layout);
+        Ohm<GridYee>{info, this->layout, this->electrons.hallDensity(),
+                     PlanetOhm<GridYee>{std::nullopt, this->layout}}(
+            this->ionChargeDensity, this->chargeFluxE, this->pressureTerm, B, this->J, E);
+    }
+
+    static std::array<double, 3> cross(std::array<double, 3> const& a,
+                                       std::array<double, 3> const& b)
+    {
+        return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    }
+
+    // of a uniform plasma, without a pressure term: E = -(Vi - J / nHall) x B
+    void expectUniformE(std::array<double, 3> const& Vi, double const nHall, double const tolerance)
+    {
+        auto const motional = cross(uniformB, Vi);
+        auto const JxB      = cross(current, uniformB);
+        for (std::size_t c = 0; c < 3; ++c)
+            this->layout.evalOnBox(E[c], [&](auto const&... ijk) {
+                EXPECT_NEAR(E[c](ijk...), motional[c] + JxB[c] / nHall, tolerance);
+            });
+    }
+};
+
+TYPED_TEST_SUITE(PartlyEmptyPatchTest, ElectronsTupleInfos, );
+
+
+TYPED_TEST(PartlyEmptyPatchTest, ThatTheElectricFieldIsFinite)
+{
+    this->computeE({/*resistivity=*/0.01, /*hyperResistivity=*/0.01, HyperMode::spatial});
+
+    for (auto const& Ecomp : this->E)
+        this->layout.evalOnBox(
+            Ecomp, [&](auto const&... ijk) { ASSERT_TRUE(std::isfinite(Ecomp(ijk...))); });
+}
+
+
+// Ve = Ji/n - J/max(n, n_f): the floor is under the current only, the electrons follow the ions
+// however few they are
+TYPED_TEST(PartlyEmptyPatchTest, ThatTheDensityFloorIsUnderTheCurrentOnly)
+{
+    for (auto const n : {1., 0.2, 1e-3, 1e-12})
+    {
+        this->setUniformDensity(n);
+        this->computeE();
+        this->expectUniformE(this->drift, std::max(n, densityFloor), 1e-12);
+    }
+}
+
+
+TYPED_TEST(PartlyEmptyPatchTest, ThatVacuumHoldsTheHallFieldOfTheFloor)
+{
+    this->setUniformDensity(0.);
+    this->computeE();
+    this->expectUniformE({0., 0., 0.}, densityFloor, 1e-12);
+}
+
+
+TYPED_TEST(PartlyEmptyPatchTest, ThatThePressureTermUsesTheDensityFloorOfTheDict)
+{
+    this->electrons.update(this->layout);
+
+    auto expected
+        = UsableVecField<TestFixture::dim>{"expected", this->layout, HybridQuantity::Vector::E};
+    IsothermalPressureTerm<typename TestFixture::GridYee>{Te, ElectronDensityFloor{densityFloor}}(
+        this->layout, this->electrons.density(), expected);
+    for (std::size_t c = 0; c < 3; ++c)
+        this->layout.evalOnBox(expected[c], [&](auto const&... ijk) {
+            EXPECT_EQ(this->pressureTerm[c](ijk...), expected[c](ijk...));
+        });
+}
+
+
+TYPED_TEST(PartlyEmptyPatchTest, ThatTheIonBulkVelocityIsZeroWhereThereIsNoIon)
+{
+    this->ions.computeBulkVelocity();
+
+    auto const& n = this->protonParticleDensity;
+    for (std::size_t c = 0; c < 3; ++c)
+        for (std::size_t node = 0; node < n.size(); ++node)
+            EXPECT_DOUBLE_EQ(this->Vi[c].data()[node], n.data()[node] > 0. ? this->drift[c] : 0.);
+}
+
+
+// with the Hall limiter: nHall = max(n, n_f, C |B|)
+template<typename TypeInfo>
+struct HallLimiterTest : public PartlyEmptyPatchTest<TypeInfo>
+{
+    static constexpr double C = 0.05;
+
+    HallLimiterTest()
+        : PartlyEmptyPatchTest<TypeInfo>{C}
+    {
+    }
+};
+
+TYPED_TEST_SUITE(HallLimiterTest, ElectronsTupleInfos, );
+
+
+TYPED_TEST(HallLimiterTest, ThatTheHallTermTakesTheLargestOfTheThreeDensities)
+{
+    auto const [bx, by, bz] = this->uniformB;
+    auto const limiter      = this->C * std::hypot(bx, by, bz);
+    ASSERT_GT(limiter, densityFloor);
+
+    for (auto const n : {1., 1.01 * limiter, 0.99 * limiter, 0.5 * densityFloor, 1e-12})
+    {
+        this->setUniformDensity(n);
+        this->computeE();
+        this->expectUniformE(this->drift, std::max(n, limiter), 1e-12);
+    }
+}
+
+
+TYPED_TEST(ElectronsTest, ThatTheHallLimiterCoefficientMustBeFiniteAndPositive)
+{
+    for (auto const C : {-0.1, std::numeric_limits<double>::quiet_NaN()})
+        EXPECT_THROW((Electrons<typename TestFixture::IonsT>{
+                         createDict<TestFixture::dim>(C)["electrons"], this->ions, this->J}),
+                     std::runtime_error);
+}
+
+
+
+
+// two populations with different q/m drifting relative to each other: the electron velocity of
+// Ohm's law must be (sum_s q_s F_s - J) / Ne, see issue #1466
 template<typename TypeInfo>
 struct TwoPopulationElectronsTest : public ::testing::Test
 {
@@ -733,8 +835,6 @@ struct TwoPopulationElectronsTest : public ::testing::Test
 
     TwoPopulationElectronsTest()
         : J{"J", layout, HybridQuantity::Vector::J}
-        , Ge{"StandardHybridElectronFluxComputer_flux", layout, HybridQuantity::Vector::J}
-        , Ve{"Ve", layout, HybridQuantity::Vector::V}
         , Vi{"bulkVel", layout, HybridQuantity::Vector::V}
         , chargeFlux{"chargeFlux", layout, HybridQuantity::Vector::V}
         , chargeFluxE{"chargeFluxE", layout, HybridQuantity::Vector::J}
@@ -753,8 +853,7 @@ struct TwoPopulationElectronsTest : public ::testing::Test
     {
         auto&& emm = std::get<0>(electrons.getCompileTimeResourcesViewList());
         auto&& fc  = std::get<0>(emm.getCompileTimeResourcesViewList());
-        Ge.set_on(std::get<0>(fc.getCompileTimeResourcesViewList()));
-        // charges 1 and 2: the flux computer holds the field of Ohm's drift term
+        // charges 1 and 2: the electrons hold the field of Ohm's drift term
         auto& drift = fc.getRunTimeResourcesViewList();
         assert(drift.size() == 1);
         driftTerm.set_on(drift[0]);
@@ -785,7 +884,7 @@ struct TwoPopulationElectronsTest : public ::testing::Test
     GridYee layout                     = NDlayout<dim, Base::interp>::create();
     PHARE::initializer::PHAREDict dict = createTwoPopulationDict(pops);
 
-    UsableVecField<dim> J, Ge, Ve, Vi, chargeFlux, chargeFluxE, pressureTerm, driftTerm;
+    UsableVecField<dim> J, Vi, chargeFlux, chargeFluxE, pressureTerm, driftTerm;
     UsableTensorField<dim> ionTensor;
     GridND ionChargeDensity, ionMassDensity, Pe;
     std::array<PopulationBuffers, nbrPops> popBuffers;
@@ -807,7 +906,6 @@ TYPED_TEST(TwoPopulationElectronsTest, ThatElectronVelocityIsChargeWeighted)
     ions.computeDensitiesAndFluxes();
     ions.computeChargeFluxOnENodes(layout);
     electrons.update(layout);
-    electrons.computeVelocity(layout, this->Ve);
 
     double Ne = 0;
     std::array<double, 3> chargeFlux{0., 0., 0.};
@@ -818,18 +916,25 @@ TYPED_TEST(TwoPopulationElectronsTest, ThatElectronVelocityIsChargeWeighted)
             chargeFlux[c] += pop.charge * pop.density * pop.velocity[c];
     }
 
+    std::array<double, 3> Ve;
+    for (std::size_t c = 0; c < 3; ++c)
+        Ve[c] = (chargeFlux[c] - this->current[c]) / Ne;
+
+    // all is uniform: no pressure term, E = -Ve x B
+    std::array const uniformB{0.4, 5., -2.};
+    UsableVecField<TestFixture::dim> B{"B", layout, HybridQuantity::Vector::B};
+    UsableVecField<TestFixture::dim> E{"E", layout, HybridQuantity::Vector::E};
+    for (std::size_t c = 0; c < 3; ++c)
+        std::fill(std::begin(B[c]), std::end(B[c]), uniformB[c]);
+    Ohm<typename TestFixture::GridYee>{{0., 0., HyperMode::constant}, layout}(
+        this->ionChargeDensity, this->chargeFluxE, this->pressureTerm, B, this->J, E);
+
     for (std::size_t c = 0; c < 3; ++c)
     {
-        auto const expectedFlux = chargeFlux[c] - this->current[c];
-        auto& Gcomp             = this->Ge[c];
-        layout.evalOnBox(Gcomp, [&](auto const&... args) {
-            EXPECT_DOUBLE_EQ(Gcomp(args...), expectedFlux) << "component " << c;
-        });
-
-        auto const expected = expectedFlux / Ne;
-        auto& Vecomp        = this->Ve[c];
-        layout.evalOnBox(Vecomp, [&](auto const&... args) {
-            EXPECT_DOUBLE_EQ(Vecomp(args...), expected) << "component " << c;
+        auto const c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+        auto const expected = Ve[c2] * uniformB[c1] - Ve[c1] * uniformB[c2];
+        layout.evalOnBox(E[c], [&](auto const&... args) {
+            EXPECT_NEAR(E[c](args...), expected, 1e-13) << "component " << c;
         });
     }
 }
@@ -844,10 +949,8 @@ TYPED_TEST(TwoPopulationElectronsTest, ThatDriftTermIsComputedWithMixedCharges)
     auto& ions      = this->ions;
     auto& electrons = this->electrons;
 
-    ions.computeChargeDensity();
-    ions.computeBulkVelocity();
-    ions.computeChargeFlux();
-    electrons.update(this->layout, this->B);
+    ions.computeDensitiesAndFluxes();
+    electrons.update(this->layout);
     ASSERT_NE(electrons.driftTerm(), nullptr);
 
     double Ne = 0, S = 0;

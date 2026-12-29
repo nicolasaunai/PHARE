@@ -9,7 +9,7 @@ Faraday, Ampère, Ohm and the electrons
    You are here: :doc:`/dev/index` › :doc:`/dev/one_time_step` › Faraday, Ampère, Ohm
 
 **In one sentence:** in the hybrid model, four small per-patch operators turn B and the ion
-moments into J, the electron flux and pressure term, and E; each
+moments into J, the electron pressure term, and E; each
 :term:`PPC` stage runs them in that order. Physics: :doc:`/theory/hybridpic`; the discrete
 Ohm's law and why it conserves energy: :doc:`/numerics/hybrid_ohm`.
 
@@ -81,11 +81,13 @@ One stage, on the grid
 
 #. **Faraday**: :math:`B_z \mathrel{-}= \Delta t\,(\partial_x E_y - \partial_y E_x)`, domain values only.
 #. **Ampère**: :math:`J_z = \partial_x B_y - \partial_y B_x`, on the domain plus one layer, never exchanged.
-#. **Electrons**: electron flux :math:`\mathbf{G} = N\mathbf{V}_e = \mathbf{J}_i - \mathbf{J}`
-   on the E edges, :math:`\mathbf{J}_i` the ion charge flux averaged there (:doc:`/dev/moments`);
-   pressure term :math:`-\nabla P_e/N = -T_e\nabla \ln N` (isothermal), on the E edges too.
+#. **Electrons**: pressure term :math:`-\nabla P_e/N = -T_e\nabla \ln N` (isothermal), on the
+   E edges.
 #. **Ohm**: :math:`\mathbf{E} = -\mathbf{G}\times\mathbf{B}/N - \nabla P_e/N + \eta\mathbf{J}
-   - \nu\nabla^2\mathbf{J}`; the ideal term is built on the B nodes (next section).
+   - \nu\nabla^2\mathbf{J}`, with the electron flux
+   :math:`\mathbf{G} = N\mathbf{V}_e = \mathbf{J}_i - \mathbf{J}` and :math:`\mathbf{J}_i` the ion
+   charge flux averaged to the E edges (:doc:`/dev/moments`); the ideal term is built on the B
+   nodes (next section).
 
 * The four calls are in ``predictor1_``, ``predictor2_``, ``corrector_``
   (:src:`src/amr/solvers/solver_ppc.hpp#L411-L533`); which B, E and moments go in at each
@@ -154,18 +156,15 @@ Where each operator is
 * **Ampère** — ``Ampere::operator()`` (:src:`src/core/numerics/ampere/ampere.hpp#L35-L63`);
   hybrid uses ``AmpereBox{GrownPhysical, 1}``, the layer Ohm reads
   (:src:`src/amr/solvers/solver_field_evolvers.hpp#L113-L117`).
-* **Electrons** — ``Electrons::update``: ``computeFlux`` (G), ``computePressure``,
-  ``computePressureTerm`` (:src:`src/core/data/electrons/electrons.hpp#L321-L330`).
-  The electron velocity is not stored: ``computeVelocity`` writes
-  :math:`\mathbf{V}_e = \mathbf{G}/N` into a field the caller owns
-  (:src:`src/core/data/electrons/electrons.hpp#L100-L111`).
+* **Electrons** — ``Electrons::update``: ``computePressure``, ``computePressureTerm``, and the
+  drift term of ions of unequal charges (:src:`src/core/data/electrons/electrons.hpp`).
 * **Pressure term** — ``IsothermalPressureTerm``, called by the electron pressure closure
   (:src:`src/core/numerics/pressure_term/pressure_term.hpp#L24-L65`).
-* **Ohm** — ``Ohm::operator()(n, Ge, pressureTerm, B, J, E)`` refuses a G or pressure term
+* **Ohm** — ``Ohm::operator()(n, Ji, pressureTerm, B, J, E)`` refuses an ion current or pressure term
   that is not E-centred (:src:`src/core/numerics/ohm/ohm.hpp#L95-L114`); one function per
   term, ``ideal_``, ``resistive_``, ``hyperresistive_``
   (:src:`src/core/numerics/ohm/ohm.hpp#L171-L299`). ``OhmLevelTransformer`` passes it the
-  ion charge density and ``electrons.flux()``
+  ion charge density and ``ions.chargeFluxE()``
   (:src:`src/amr/solvers/solver_hybrid_field_evolvers.hpp#L29-L41`).
 
 The tricks
@@ -185,16 +184,32 @@ The ion current E works on
    **Fix.** :math:`\mathbf{J}_i` is the charge flux averaged from the nodes to the E edges
    (``chargeFluxE``, :doc:`/dev/moments`), and E is gathered with the transpose of that
    average: the node weights averaged to the E edges.
-   :math:`\mathbf{G} = \mathbf{J}_i - \mathbf{J}`, charge-weighted, not mass-weighted
-   (:src:`src/core/data/electrons/electrons.hpp#L80-L98`). :issue:`1466` (electron velocity
+   :math:`\mathbf{G} = \mathbf{J}_i - \mathbf{J}`, charge-weighted, not mass-weighted. :issue:`1466` (electron velocity
    from charge).
 
+A density under the Hall current that is not N
+   **Problem.** Where ions are few, :math:`\mathbf{J}/N` has no bound: the time step of the
+   whistlers goes to zero.
+   **Fix.** Ohm takes :math:`\mathbf{V}_e = \mathbf{J}_i/N - \mathbf{J}/N_H`,
+   :math:`N_H = \max(N, N_f, C|\mathbf{B}|)` (``HallDensity``,
+   :src:`src/core/data/electrons/hall_density.hpp`), on the B nodes like the rest of the term.
+   The Hall part does no work on the field whatever :math:`N_H` is, and
+   :math:`|\mathbf{B}|/N_H \le 1/C` on every node bounds the frequency of the whistlers.
+
+Electrons that stop at a planet
+   **Problem.** The ideal term is 0 inside a planet with an interior. Set to 0 on the E edges
+   only, it no longer gives the ions what it takes from the field.
+   **Fix.** The product :math:`B V_e` is 0 on each B node that an E edge of the planet averages
+   (``PlanetOhm::stopsElectronsAt``, :src:`src/core/numerics/ohm/planet_ohm.hpp`): the
+   operator stays antisymmetric.
+
 Ohm reads one node beyond the box
-   **Problem.** ``ideal_`` averages G and N from one node outside the box E is computed on.
-   **Fix.** ``computeFlux`` fills G on the box grown by one, where J is valid
-   (``evalOnBiggerBox``, :src:`src/core/data/electrons/electrons.hpp#L87-L97`). N and
-   :math:`\mathbf{J}_i` there are complete after the border sums; on a refined level they
-   are refined from the coarser level (``fillIonMomentGhosts``, :doc:`/dev/moments`).
+   **Problem.** ``ideal_`` averages :math:`\mathbf{J}_i`, J and N from one node outside the box E
+   is computed on.
+   **Fix.** Ampère and ``computeChargeFluxOnENodes`` fill J and :math:`\mathbf{J}_i` on the box
+   grown by one. N and :math:`\mathbf{J}_i` there are complete after the border sums; on a refined
+   level they are refined from the coarser level, and beyond a physical face they follow its
+   boundary condition, a zero gradient (``fillIonMomentGhosts``, :doc:`/dev/moments`).
 
 A pressure term whose curl is zero
    **Problem.** :math:`-\nabla P_e/N` written as a gradient divided by N has a discrete curl

@@ -77,6 +77,7 @@ namespace amr
         using TensorFieldT      = IonsT::tensorfield_type;
         using GridLayoutT       = HybridModel::gridlayout_type;
         using FieldT            = VecFieldT::field_type;
+        using FieldDataT        = FieldData<GridLayoutT, GridT>;
         using VectorFieldDataT  = TensorFieldData<1, GridLayoutT, GridT, core::HybridQuantity>;
         using ResourcesManagerT = HybridModel::resources_manager_type;
         using BoundaryManagerT  = HybridModel::boundary_manager_type;
@@ -491,12 +492,15 @@ namespace amr
          * beyond the level. Same-level ghosts are copied from the neighbour's domain, level ghosts
          * are refined from the coarser level in space and in time (between the old copies saved
          * by prepareStep and the current moments), like E and B. Domain nodes are not touched.
-         * Nothing to fill on the root level: its ghosts are complete after the border sums.
+         * Beyond a physical face, the values are those of its boundary conditions. The root level
+         * needs only them: its other ghosts are complete after the border sums.
          */
         void fillIonMomentGhosts(IonsT& ions, level_t& level, double const fillTime) override
         {
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::fillIonMomentGhosts");
-            if (level.getLevelNumber() != rootLevelNumber)
+            if (level.getLevelNumber() == rootLevelNumber)
+                fillIonMomentsBeyondFaces_(level, fillTime);
+            else
                 fillIonMomentGhostsCheckingNaN_(ions, level, [&]() {
                     momentGhostsRefiners_.fill(level.getLevelNumber(), fillTime);
                 });
@@ -508,7 +512,9 @@ namespace amr
         {
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::fillIonMomentGhosts(transient)");
             auto const levelNumber = level.getLevelNumber();
-            if (levelNumber != rootLevelNumber)
+            if (levelNumber == rootLevelNumber)
+                fillIonMomentsBeyondFaces_(level, fillTime);
+            else
                 fillIonMomentGhostsCheckingNaN_(ions, level, [&]() {
                     momentGhostsRefiners_.fillTransient(
                         hierarchy, hierarchy->getPatchLevel(levelNumber), fillTime);
@@ -775,6 +781,7 @@ namespace amr
 
             chargeDensityPatchGhostsRefiners_.fill(levelNumber, time);
             chargeFluxPatchGhostsRefiners_.fill(levelNumber, time);
+            fillIonMomentsBeyondFaces_(level, time);
             averageChargeFluxToENodes_(hybridModel.state.ions, level);
 
             ionRedraw_.redrawNearBorder(hybridModel.state.ions, level);
@@ -948,14 +955,19 @@ namespace amr
             // total ion moments beyond the patch, for Ohm: C-F ghosts time interpolated between
             // chargeDensityOld_/chargeFluxOld_ (t=n) and the coarser moments (t=n+1), like E
             // (#1577)
-            momentGhostsRefiners_.addTimeRefiner(info->modelIonDensity, info->modelIonDensity,
-                                                 chargeDensityOld_.name(), fieldRefineOp_,
-                                                 fieldTimeOp_, info->modelIonDensity,
-                                                 nonOverwriteInteriorFieldFillPattern);
-            momentGhostsRefiners_.addTimeRefiner(info->modelIonChargeFlux, info->modelIonChargeFlux,
-                                                 chargeFluxOld_.name(), vecFieldRefineOp_,
-                                                 vecFieldTimeOp_, info->modelIonChargeFlux,
-                                                 nonOverwriteInteriorTFfillPattern);
+            ionDensityPatchStrat_
+                = makeGhostRefinePatchStrategy_<FieldRefinePatchStrategyT>(info->modelIonDensity);
+            ionChargeFluxPatchStrat_
+                = makeGhostRefinePatchStrategy_<VectorFieldRefinePatchStrategyT>(
+                    info->modelIonChargeFlux);
+            momentGhostsRefiners_.addTimeRefiner(
+                info->modelIonDensity, info->modelIonDensity, chargeDensityOld_.name(),
+                fieldRefineOp_, fieldTimeOp_, info->modelIonDensity,
+                nonOverwriteInteriorFieldFillPattern, ionDensityPatchStrat_);
+            momentGhostsRefiners_.addTimeRefiner(
+                info->modelIonChargeFlux, info->modelIonChargeFlux, chargeFluxOld_.name(),
+                vecFieldRefineOp_, vecFieldTimeOp_, info->modelIonChargeFlux,
+                nonOverwriteInteriorTFfillPattern, ionChargeFluxPatchStrat_);
 
 
             // the strategy is per quantity, not per refiner: each one registers the id of its
@@ -1013,12 +1025,16 @@ namespace amr
             patchStrategies.clear(); // registerQuantities must be idempotent
             patchStrategies.reserve(keys.size());
             for (auto const& key : keys)
-            {
-                auto&& [id]     = resourcesManager_->getIDsList(key);
-                auto patchStrat = std::make_shared<RefinePatchStrategyT>(*boundaryManager_);
-                patchStrat->registerIDs(id);
-                patchStrategies.push_back(patchStrat);
-            }
+                patchStrategies.push_back(makeGhostRefinePatchStrategy_<RefinePatchStrategyT>(key));
+        }
+
+        template<typename RefinePatchStrategyT>
+        std::shared_ptr<RefinePatchStrategyT> makeGhostRefinePatchStrategy_(std::string const& key)
+        {
+            auto&& [id]     = resourcesManager_->getIDsList(key);
+            auto patchStrat = std::make_shared<RefinePatchStrategyT>(*boundaryManager_);
+            patchStrat->registerIDs(id);
+            return patchStrat;
         }
 
 
@@ -1216,10 +1232,9 @@ namespace amr
         }
 
         // The refine operators write only nodes that are still NaN (composite_field_refiner.hpp),
-        // so the ghosts are set to NaN before the fill. Hybrid runs are periodic, so every ghost
-        // node is reached by a copy (periodic images included) or a refinement, and a NaN left
-        // afterwards is a bug in the fill. Non-periodic hybrid boundaries would need a boundary
-        // condition for these moments, like E and B.
+        // so the ghosts are set to NaN before the fill. Every ghost node is reached by a copy
+        // (periodic images included), a refinement or the boundary condition of a physical face,
+        // and a NaN left afterwards is a bug in the fill.
         void fillIonMomentGhostsCheckingNaN_(IonsT& ions, level_t& level, auto&& fill)
         {
             setNaNOnOhmMomentGhosts_(ions, level);
@@ -1235,6 +1250,19 @@ namespace amr
         {
             for (auto& patch : resourcesManager_->enumerate(level, ions))
                 ions.computeChargeFluxOnENodes(layoutFromPatch<GridLayoutT>(*patch));
+        }
+
+        // the total ion moments beyond the physical faces only. No-op when periodic
+        void fillIonMomentsBeyondFaces_(level_t& level, double const time)
+        {
+            SAMRAI::hier::IntVector const ghostWidth{
+                SAMRAI::tbox::Dimension{dimension},
+                static_cast<int>(GridLayoutT::options.field_ghost_width)};
+            for (auto const& patch : level)
+            {
+                ionDensityPatchStrat_->setPhysicalBoundaryConditions(*patch, time, ghostWidth);
+                ionChargeFluxPatchStrat_->setPhysicalBoundaryConditions(*patch, time, ghostWidth);
+            }
         }
 
         // the total ion moments Ohm needs beyond the patch
@@ -1434,6 +1462,10 @@ namespace amr
         MagneticRefinePatchStrategyList magPatchStrats_;
         VectorFieldRefinePatchStrategyList elecPatchStrats_;
         VectorFieldRefinePatchStrategyList elecInitPatchStrats_;
+
+        using FieldRefinePatchStrategyT = FieldRefinePatchStrategy<FieldDataT, BoundaryManagerT>;
+        std::shared_ptr<FieldRefinePatchStrategyT> ionDensityPatchStrat_;
+        std::shared_ptr<VectorFieldRefinePatchStrategyT> ionChargeFluxPatchStrat_;
 
         using ParticleBoundaryPatchStrategyT
             = ParticleBoundaryPatchStrategy<GridLayoutT, GridT, BoundaryManagerT>;

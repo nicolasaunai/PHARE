@@ -125,6 +125,12 @@ namespace amr
         virtual void fillFluxBorders(IonsT& ions, level_t& level, double const fillTime)    = 0;
         virtual void fillDensityBorders(IonsT& ions, level_t& level, double const fillTime) = 0;
 
+        // apply the particle boundary conditions that act at this moment of the step
+        virtual void applyParticleBoundaryConditions(IonsT& ions, level_t& level,
+                                                     double const time,
+                                                     core::ParticleBoundaryStage const stage)
+            = 0;
+
         // ghost nodes of the total ion charge density and E-node charge flux, read by Ohm one
         // node beyond the patch: same-level copies and, on level ghosts, coarse values refined in
         // space and time (#1577)
@@ -134,12 +140,6 @@ namespace amr
         // once the hierarchy settles (onHierarchyChanged), so this one is built for the fill
         virtual void fillIonMomentGhosts(hierarchy_ptr const& hierarchy, IonsT& ions,
                                          level_t& level, double const fillTime)
-            = 0;
-
-        // apply the particle boundary conditions that act at this moment of the step
-        virtual void applyParticleBoundaryConditions(IonsT& ions, level_t& level,
-                                                     double const time,
-                                                     core::ParticleBoundaryStage const stage)
             = 0;
 
 

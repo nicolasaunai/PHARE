@@ -499,9 +499,10 @@ class IonOrbitTest(HybridExternalFieldTest):
             ).y.T
             r = orbit[0, 0] - x_dipole
             omega = strength / r**2
-            # linear interpolation (dx^2/8) and difference of A (dx^2/24) of B'' = 6 B / r^2,
-            # as a phase that grows along the orbit
-            phase_error = (dl**2 / 6) * (6 / r**2) * omega * times[-1]
+            # the error of the B a tracer reads, as a phase that grows along the orbit: average of
+            # B to the moment nodes (dx^2/8), linear interpolation from them (dx^2/8 at most) and
+            # difference of A (dx^2/24), of B'' = 6 B / r^2
+            phase_error = (7 * dl**2 / 24) * (6 / r**2) * omega * times[-1]
             np.testing.assert_allclose(
                 orbit[:, :2], exact[:, :2], rtol=0, atol=phase_error * speed / omega
             )

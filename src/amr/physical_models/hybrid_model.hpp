@@ -119,14 +119,16 @@ public:
         if (planet)
             absorbedIonsRestart_ = std::make_unique<AbsorbedIonsRestart<Ions>>(state.ions);
 
-        // Boundary conditions are registered for rho, B and E, and one particle condition per ion
-        // population. The ion flux has none: the moments are not read in the physical ghosts.
+        // Boundary conditions are registered for B and E, for the ion charge density and charge
+        // flux that Ohm's law needs one node beyond the domain, and one particle condition per ion
+        // population.
         std::vector<core::HybridQuantity::Scalar> const scalarQuantities = {
             core::HybridQuantity::Scalar::rho,
         };
         std::vector<core::HybridQuantity::Vector> const vectorQuantities = {
             core::HybridQuantity::Vector::B,
             core::HybridQuantity::Vector::E,
+            core::HybridQuantity::Vector::V,
         };
 
         if (dict.contains("grid"))

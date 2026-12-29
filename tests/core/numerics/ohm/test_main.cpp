@@ -82,16 +82,6 @@ struct OhmTest : public ::testing::Test
     Grid_t n;
     UsableVecFieldND V, B, J, Enew, pressureTerm;
     UsableVecFieldND Ji; // ion current on the E nodes
-    UsableVecFieldND Ge; // electron flux Ji - J on the E nodes, the input of Ohm's ideal term
-
-    // what Electrons::computeFlux does, on the whole ghost box: G = Ji - J
-    auto& electronFlux()
-    {
-        for (auto const c : {Component::X, Component::Y, Component::Z})
-            layout.evalOnGhostBox(
-                Ge(c), [&](auto const&... ijk) { Ge(c)(ijk...) = Ji(c)(ijk...) - J(c)(ijk...); });
-        return Ge;
-    }
 
     OhmInfo ohm_info;
 
@@ -103,7 +93,6 @@ struct OhmTest : public ::testing::Test
         , Enew{"Enew", layout, HybridQuantity::Vector::E}
         , pressureTerm{"pressureTerm", layout, HybridQuantity::Vector::E}
         , Ji{"Ji", layout, HybridQuantity::Vector::J}
-        , Ge{"Ge", layout, HybridQuantity::Vector::J}
         , ohm_info{OhmInfo::FROM(createDict())}
     {
         auto const& [Bx, By, Bz]          = B();
@@ -398,8 +387,8 @@ TYPED_TEST(OhmTest, ThatElectricFieldIsOkFromOhmsLaw)
     // the reference values (test_ohm.py) use the isothermal pressure term, so build it the same way
     IsothermalPressureTerm<typename TestFixture::GridYee>{TestFixture::Te}(layout, this->n,
                                                                            this->pressureTerm);
-    Ohm_t{this->ohm_info, layout}(this->n, this->electronFlux(), this->pressureTerm, this->B,
-                                  this->J, this->Enew);
+    Ohm_t{this->ohm_info, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J,
+                                  this->Enew);
 
 
     auto const& [Exnew, Eynew, Eznew] = this->Enew();
@@ -577,8 +566,8 @@ TYPED_TEST(OhmTest, ThatElectricFieldIsThePressureTermWhenNothingElseActs)
         dict["hyper_resistivity"] = 0.0;
         return dict;
     }();
-    Ohm_t{OhmInfo::FROM(dict), layout}(this->n, this->electronFlux(), this->pressureTerm, this->B,
-                                       this->J, this->Enew);
+    Ohm_t{OhmInfo::FROM(dict), layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J,
+                                       this->Enew);
 
     for (auto const c : {Component::X, Component::Y, Component::Z})
     {
@@ -587,6 +576,7 @@ TYPED_TEST(OhmTest, ThatElectricFieldIsThePressureTermWhenNothingElseActs)
         layout.evalOnBox(Ec, [&](auto const&... ijk) { EXPECT_EQ(Ec(ijk...), term(ijk...)); });
     }
 }
+
 
 // ---------------------------------------------------------------- damping layer near a face
 //
@@ -659,7 +649,7 @@ TYPED_TEST(OhmTest, ThatOhmInfoReadsTheDampingLayers)
 }
 
 
-// V = B = 0, no pressure term, J = (0, 0, 1): E_z = η(x) J_z at every E_z point
+// Ji = B = 0, no pressure term, J = (0, 0, 1): E_z = η(x) J_z at every E_z point
 TYPED_TEST(OhmTest, ThatTheLayerAddsEtaJNearTheFace)
 {
     using Ohm_t    = TestFixture::Ohm_t;
@@ -667,14 +657,14 @@ TYPED_TEST(OhmTest, ThatTheLayerAddsEtaJNearTheFace)
     auto const set = [&](auto& f, double v) {
         layout.evalOnGhostBox(f, [&](auto const&... i) { f(i...) = v; });
     };
-    for (auto* vf : {&this->V, &this->B, &this->J, &this->pressureTerm})
+    for (auto* vf : {&this->Ji, &this->B, &this->J, &this->pressureTerm})
         for (auto const c : {Component::X, Component::Y, Component::Z})
             set((*vf)(c), 0.);
     set(this->J(Component::Z), 1.);
 
     double const eta = 0.01, etaMax = 0.4;
     Ohm_t{OhmInfo::FROM(layerDict(eta, 0., etaMax, 0.)),
-          layout}(this->n, this->V, this->pressureTerm, this->B, this->J, this->Enew);
+          layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, this->Enew);
 
     auto& Ez        = this->Enew(Component::Z);
     std::size_t hit = 0;
@@ -688,13 +678,13 @@ TYPED_TEST(OhmTest, ThatTheLayerAddsEtaJNearTheFace)
 }
 
 
-// V = B = 0, no pressure term, J_z = x^2 (its discrete laplacian is exactly 2), η = 0:
+// Ji = B = 0, no pressure term, J_z = x^2 (its discrete laplacian is exactly 2), η = 0:
 // E_z = -ν(x) 2 at every E_z point (constant hyper mode)
 TYPED_TEST(OhmTest, ThatTheLayerAddsNuLaplacianJNearTheFace)
 {
     using Ohm_t  = TestFixture::Ohm_t;
     auto& layout = this->layout;
-    for (auto* vf : {&this->V, &this->B, &this->J, &this->pressureTerm})
+    for (auto* vf : {&this->Ji, &this->B, &this->J, &this->pressureTerm})
         for (auto const c : {Component::X, Component::Y, Component::Z})
         {
             auto& f = (*vf)(c);
@@ -708,8 +698,8 @@ TYPED_TEST(OhmTest, ThatTheLayerAddsNuLaplacianJNearTheFace)
     });
 
     double const nu = 0.001, nuMax = 0.05;
-    Ohm_t{OhmInfo::FROM(layerDict(0., nu, 0., nuMax)), layout}(this->n, this->V, this->pressureTerm,
-                                                               this->B, this->J, this->Enew);
+    Ohm_t{OhmInfo::FROM(layerDict(0., nu, 0., nuMax)),
+          layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, this->Enew);
 
     auto& Ez = this->Enew(Component::Z);
     layout.evalOnBox(Ez, [&](auto const&... ijk) {
@@ -728,9 +718,9 @@ TYPED_TEST(OhmTest, ThatAZeroLayerGivesTheSameEAsNoLayer)
     UsableVecField<TestFixture::dim> Eref{"Eref", layout, HybridQuantity::Vector::E};
 
     Ohm_t{OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0., false)),
-          layout}(this->n, this->V, this->pressureTerm, this->B, this->J, Eref);
-    Ohm_t{OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0.)), layout}(this->n, this->V, this->pressureTerm,
-                                                               this->B, this->J, this->Enew);
+          layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, Eref);
+    Ohm_t{OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0.)),
+          layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, this->Enew);
 
     for (auto const c : {Component::X, Component::Y, Component::Z})
     {
@@ -797,6 +787,62 @@ TYPED_TEST(OhmTest, ThatOhmKeepsOnlyTheLayersThatReachItsPatch)
 }
 
 
+// differential drift D = eta G: Ohm with G gives the E of Ohm without G plus eta G at each E
+// point. G is linear in space, so its projection on the E points is exact. Without
+// resistivity there is no D.
+TYPED_TEST(OhmTest, ThatDriftTermAddsEtaG)
+{
+    using Ohm_t           = TestFixture::Ohm_t;
+    constexpr auto dim    = TestFixture::dim;
+    auto& layout          = this->layout;
+    auto const components = {Component::X, Component::Y, Component::Z};
+    auto const at         = [&](auto const& field, auto const&... ijk) {
+        return layout.fieldNodeCoordinates(field, layout.localToAMR(Point{ijk...}.as_signed()));
+    };
+    auto const Gof = [](Component const c, auto const& x) {
+        auto v = 0.3 + 0.1 * static_cast<double>(c);
+        for (std::size_t d = 0; d < dim; ++d)
+            v += 0.05 * static_cast<double>(d + 1 + static_cast<std::size_t>(c)) * x[d];
+        return v;
+    };
+
+    UsableVecField<dim> G{"G", layout, HybridQuantity::Vector::V};
+    UsableVecField<dim> Eref{"Eref", layout, HybridQuantity::Vector::E};
+    for (auto const c : components)
+        layout.evalOnGhostBox(G(c),
+                              [&](auto const&... ijk) { G(c)(ijk...) = Gof(c, at(G(c), ijk...)); });
+
+    Ohm_t{this->ohm_info, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, Eref);
+    Ohm_t{this->ohm_info, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, &G,
+                                  this->Enew);
+
+    auto const eta = this->ohm_info.eta;
+    ASSERT_GT(eta, 0.);
+    for (auto const c : components)
+    {
+        auto& Ec = this->Enew(c);
+        layout.evalOnBox(Ec, [&](auto const&... ijk) {
+            auto const expected = Eref(c)(ijk...) + eta * Gof(c, at(Ec, ijk...));
+            EXPECT_NEAR(Ec(ijk...), expected, 1e-10 * (1. + std::abs(expected)));
+        });
+    }
+
+    auto const ideal = [] {
+        PHARE::initializer::PHAREDict dict;
+        dict["resistivity"]       = 0.0;
+        dict["hyper_resistivity"] = 0.01;
+        return OhmInfo::FROM(dict);
+    }();
+    Ohm_t{ideal, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, Eref);
+    Ohm_t{ideal, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, &G, this->Enew);
+    for (auto const c : components)
+        layout.evalOnBox(this->Enew(c), [&](auto const&... ijk) {
+            EXPECT_EQ(this->Enew(c)(ijk...), Eref(c)(ijk...));
+        });
+}
+
+
+
 // ---------------------------------------------------------------------------------------------
 // The ideal term does no work on the electrons (#1577). With G = Ji - J the electron flux on the E
 // nodes, E = -G x B / n must give sum_i G_i E_i = 0 over a periodic grid, for any n > 0, Ji, J,
@@ -829,7 +875,6 @@ struct OhmWorkTest : public ::testing::Test
     Grid_t Vez{"Vez", Scalar::Vz, layout.allocSize(Scalar::Vz)};
     UsableVecField<dim> F{"F", layout, HybridQuantity::Vector::V};
     UsableVecField<dim> Ji{"Ji", layout, HybridQuantity::Vector::J};
-    UsableVecField<dim> Ge{"Ge", layout, HybridQuantity::Vector::J}; // Ji - J, Ohm's input
     // named as Electromag_t{"EM"} names its own, so they can be set on one for the gather
     UsableVecField<dim> B{"EM_B", layout, HybridQuantity::Vector::B};
     UsableVecField<dim> J{"J", layout, HybridQuantity::Vector::J};
@@ -908,31 +953,41 @@ struct OhmWorkTest : public ::testing::Test
         return {sum, scale};
     }
 
+    // the density floor out of reach of n, no Hall limiter: nHall = n
+    static HallDensity noLimit() { return HallDensity{ElectronDensityFloor{1e-9}}; }
+
     // E from Ohm's law with its ideal term only: no resistivity, zero pressure term
-    void computeIdealE()
+    void computeIdealE(HallDensity const& hallDensity = noLimit())
     {
-        PHARE::initializer::PHAREDict dict;
-        dict["resistivity"]       = 0.0;
-        dict["hyper_resistivity"] = 0.0;
-        Ohm_t{OhmInfo::FROM(dict), layout}(n, Ge, pressureTerm, B, J, E);
+        Ohm_t{{0., 0., HyperMode::constant},
+              layout,
+              hallDensity,
+              PlanetOhm<GridYee>{std::nullopt, layout}}(n, Ji, pressureTerm, B, J, E);
     }
 
-    // a cold plasma drifting at v, with no total current: Ohm's electron flux is then the ion
-    // flux, v n averaged to each E node, as Ions::computeChargeFluxOnENodes builds it from the
-    // moment-node flux n v
-    void setElectronFluxOfAUniformDrift(std::array<double, 3> const& v)
+    static void setZero(auto& vecfield)
     {
+        for (auto& component : vecfield)
+            std::fill(std::begin(component), std::end(component), 0.);
+    }
+
+    // a cold plasma drifting at v, with no total current: the ion current Ohm reads is
+    // v n averaged to each E node, as Ions::computeChargeFluxOnENodes builds it from the
+    // moment-node flux n v
+    void setUniformDrift(std::array<double, 3> const& v)
+    {
+        setZero(J);
         auto onEnode = [&]<auto Ec>(std::uint8_t const c, auto const& i) {
-            Ge[c](i) = v[c] * GridYee::template project<Scalar::rho, Ec>(n, i);
+            Ji[c](i) = v[c] * GridYee::template project<Scalar::rho, Ec>(n, i);
         };
         // a dual node j averages the primal nodes j and j + 1, which exist for every j
-        layout.evalOnGhostBox(Ge[0], [&](auto const&... ijk) {
+        layout.evalOnGhostBox(Ji[0], [&](auto const&... ijk) {
             onEnode.template operator()<Scalar::Ex>(0, MeshIndex<dim>{ijk...});
         });
-        layout.evalOnGhostBox(Ge[1], [&](auto const&... ijk) {
+        layout.evalOnGhostBox(Ji[1], [&](auto const&... ijk) {
             onEnode.template operator()<Scalar::Ey>(1, MeshIndex<dim>{ijk...});
         });
-        layout.evalOnGhostBox(Ge[2], [&](auto const&... ijk) {
+        layout.evalOnGhostBox(Ji[2], [&](auto const&... ijk) {
             onEnode.template operator()<Scalar::Ez>(2, MeshIndex<dim>{ijk...});
         });
     }
@@ -1029,15 +1084,37 @@ TYPED_TEST_SUITE(OhmWorkTest, OhmWorkTupleInfos);
 
 TYPED_TEST(OhmWorkTest, ThatTheIdealTermDoesNoWorkOnTheElectrons)
 {
-    for (auto const c : {Component::X, Component::Y, Component::Z})
-        this->layout.evalOnGhostBox(this->Ge(c), [&](auto const&... ijk) {
-            this->Ge(c)(ijk...) = this->Ji(c)(ijk...) - this->J(c)(ijk...);
-        });
     this->computeIdealE();
     auto const [sum, scale] = this->work();
     EXPECT_GT(scale, 0.);
     EXPECT_LT(std::abs(sum), 1e-13 * scale) << "relative work " << sum / scale;
     std::cout << "ideal term, relative work " << sum / scale << "\n";
+}
+
+
+// the Hall term under any nHall gives no energy to the field, sum_i J_i E_i = 0, and is bounded,
+// |E_i| <= 2 max|J| / C, although n is as low as 5e-5 here and B reverses: |B| / nHall <= 1 / C on
+// each node where the product is made
+TYPED_TEST(OhmWorkTest, ThatTheLimitedHallTermDoesNoWorkAndIsBounded)
+{
+    double const C = 0.5; // times |B| = 1: above n on most nodes, below on some
+    for (auto& density : this->n)
+        density *= 1e-3;
+    for (std::uint8_t c = 0; c < 3; ++c)
+        this->fill(this->B[c], 10 + c, [](double u) { return u; });
+    this->setZero(this->Ji);
+    this->computeIdealE(HallDensity{ElectronDensityFloor{1e-9}, C});
+
+    auto const [sum, scale] = this->work();
+    EXPECT_GT(scale, 0.);
+    EXPECT_LT(std::abs(sum), 1e-13 * scale) << "relative work " << sum / scale;
+
+    auto largest = 0.;
+    for (auto const& component : this->E)
+        this->layout.evalOnBox(component, [&](auto const&... ijk) {
+            largest = std::max(largest, std::abs(component(ijk...)));
+        });
+    EXPECT_LE(largest, 2. / C); // |J| <= 1
 }
 
 
@@ -1055,69 +1132,15 @@ TYPED_TEST(OhmWorkTest, ThatTheFormerIdealTermDoesWork)
 // B read by the production gather. It holds only if B is gathered with E's weights (both
 // averaged to the moment nodes): with B's own dual weights the force is (k dx)^2/8 to (k dx)^2/4 of
 // v x B wherever B curves.
+// The density floor and the Hall limiter do not change it: they act on J only.
 TYPED_TEST(OhmWorkTest, ThatAUniformDriftFeelsNoForceAtTheParticles)
 {
     std::array<double, 3> const v{0.7, -0.4, 0.5};
-    this->setElectronFluxOfAUniformDrift(v);
-    this->computeIdealE();
+    this->setUniformDrift(v);
+    this->computeIdealE(HallDensity{ElectronDensityFloor{1.}, 1.});
     auto const largestForce = this->largestForceOnDriftingParticles(v);
     EXPECT_LT(largestForce, 1e-12) << "largest |E + v x B| / |v||B| " << largestForce;
     std::cout << "uniform drift, largest |E + v x B| / |v||B| " << largestForce << "\n";
-}
-
-
-// differential drift D = eta G: Ohm with G gives the E of Ohm without G plus eta G at each E
-// point. G is linear in space, so its projection on the E points is exact. Without
-// resistivity there is no D.
-TYPED_TEST(OhmTest, ThatDriftTermAddsEtaG)
-{
-    using Ohm_t           = TestFixture::Ohm_t;
-    constexpr auto dim    = TestFixture::dim;
-    auto& layout          = this->layout;
-    auto const components = {Component::X, Component::Y, Component::Z};
-    auto const at         = [&](auto const& field, auto const&... ijk) {
-        return layout.fieldNodeCoordinates(field, layout.localToAMR(Point{ijk...}.as_signed()));
-    };
-    auto const Gof = [](Component const c, auto const& x) {
-        auto v = 0.3 + 0.1 * static_cast<double>(c);
-        for (std::size_t d = 0; d < dim; ++d)
-            v += 0.05 * static_cast<double>(d + 1 + static_cast<std::size_t>(c)) * x[d];
-        return v;
-    };
-
-    UsableVecField<dim> G{"G", layout, HybridQuantity::Vector::V};
-    UsableVecField<dim> Eref{"Eref", layout, HybridQuantity::Vector::E};
-    for (auto const c : components)
-        layout.evalOnGhostBox(G(c),
-                              [&](auto const&... ijk) { G(c)(ijk...) = Gof(c, at(G(c), ijk...)); });
-
-    Ohm_t{this->ohm_info, layout}(this->n, this->Ge, this->pressureTerm, this->B, this->J, Eref);
-    Ohm_t{this->ohm_info, layout}(this->n, this->Ge, this->pressureTerm, this->B, this->J, &G,
-                                  this->Enew);
-
-    auto const eta = this->ohm_info.eta;
-    ASSERT_GT(eta, 0.);
-    for (auto const c : components)
-    {
-        auto& Ec = this->Enew(c);
-        layout.evalOnBox(Ec, [&](auto const&... ijk) {
-            auto const expected = Eref(c)(ijk...) + eta * Gof(c, at(Ec, ijk...));
-            EXPECT_NEAR(Ec(ijk...), expected, 1e-10 * (1. + std::abs(expected)));
-        });
-    }
-
-    auto const ideal = [] {
-        PHARE::initializer::PHAREDict dict;
-        dict["resistivity"]       = 0.0;
-        dict["hyper_resistivity"] = 0.01;
-        return OhmInfo::FROM(dict);
-    }();
-    Ohm_t{ideal, layout}(this->n, this->Ge, this->pressureTerm, this->B, this->J, Eref);
-    Ohm_t{ideal, layout}(this->n, this->Ge, this->pressureTerm, this->B, this->J, &G, this->Enew);
-    for (auto const c : components)
-        layout.evalOnBox(this->Enew(c), [&](auto const&... ijk) {
-            EXPECT_EQ(this->Enew(c)(ijk...), Eref(c)(ijk...));
-        });
 }
 
 

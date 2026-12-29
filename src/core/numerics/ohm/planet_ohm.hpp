@@ -7,6 +7,7 @@
 #include "core/data/vecfield/vecfield_component.hpp"
 #include "core/models/planet.hpp"
 #include "core/utilities/box/box.hpp"
+#include "core/utilities/index/index.hpp"
 #include "core/utilities/point/point.hpp"
 
 #include <cstddef>
@@ -29,11 +30,10 @@ namespace PHARE::core
  * - η J is not a friction of the ions, which are not there. An ion next to the surface, which feels
  *   some of these E points, is pushed without it (resistivityAt): neither does it exchange momentum
  *   with other populations through the mantle, nor is there a term of their drift (IonDrift).
- * - The electrons must be stopped on the moment nodes that such an E point averages
- *   (feedsElectricFieldInside), before Ohm's law: the first E points outside then see half of
- *   -Ve x B. Cut on the E points only, or on the nodes for the Hall term alone, the ions do not get
- *   the work that -Ve x B takes from the field, and in a wind the field grows at the surface until
- *   the run dies.
+ * - The electrons are stopped on the nodes of B whose product B Ve such an E point averages
+ *   (stopsElectronsAt, read by Ohm's law): the first E points outside then see a part of -Ve x B
+ *   only. Cut there, on both sides of the average, the term still gives the ions what it takes from
+ *   the field. Cut on the E points only, it does not.
  *
  * Does nothing without a planet, if it has no interior, or if it does not reach the patch
  * (actsOnPatch).
@@ -67,30 +67,20 @@ public:
         return planet_->resistivityAt(positionOf_(Ecomponent, localToAMR_(ijk...)));
     }
 
-    //! true if the electron velocity of this moment node is averaged on an E point of the planet
-    template<typename VecField>
-    NO_DISCARD bool feedsElectricFieldInside(VecField const& E, auto const&... node) const
+    //! true if an E point of the planet averages the product B Ve of this node of the B component
+    //! along bAxis
+    template<auto bAxis, typename VecField>
+    NO_DISCARD bool stopsElectronsAt(VecField const& E, MeshIndex<dimension> const& bNode) const
     {
         if (not actsOnPatch())
             return false;
 
-        auto const amrNode = localToAMR_(node...);
-        for (std::size_t iComponent = 0; iComponent < 3; ++iComponent)
-        {
-            auto const& Ecomponent = E[iComponent];
-            if (isInside_(Ecomponent, amrNode))
-                return true;
+        constexpr auto iB  = static_cast<std::size_t>(bAxis);
+        auto const amrNode = layout_.localToAMR(bNode.template as<int>());
 
-            // Ex is between two nodes along x: this one is also the upper node of the edge before
-            if (iComponent < dimension)
-            {
-                auto edgeBefore = amrNode;
-                --edgeBefore[iComponent];
-                if (isInside_(Ecomponent, edgeBefore))
-                    return true;
-            }
-        }
-        return false;
+        // Bz is in the middle of a face with Ex on its two sides along y, and Ey along x
+        return hasEpointInside_((iB + 1) % 3, (iB + 2) % 3, E, amrNode)
+               or hasEpointInside_((iB + 2) % 3, (iB + 1) % 3, E, amrNode);
     }
 
     //! points out of the planet are not touched
@@ -121,6 +111,21 @@ private:
                              : pressureTerm(component)(ijk...)
                                    + planet_->resistivityAt(position) * J(component)(ijk...);
         });
+    }
+
+    //! true if one of the two points of the E component iE around a node of B, along iSide, is in
+    //! the planet. There is one such point only along an invariant direction
+    bool hasEpointInside_(std::size_t const iE, std::size_t const iSide, auto const& E,
+                          Point<int, dimension> const& amrBnode) const
+    {
+        if (isInside_(E[iE], amrBnode))
+            return true;
+        if (iSide >= dimension)
+            return false;
+
+        auto otherSide = amrBnode;
+        ++otherSide[iSide];
+        return isInside_(E[iE], otherSide);
     }
 
     Point<int, dimension> localToAMR_(auto const&... ijk) const

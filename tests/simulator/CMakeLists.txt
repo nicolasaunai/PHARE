@@ -60,6 +60,7 @@ if(HighFive)
   phare_python3_exec(9       external_field  test_external_field.py   ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       hybrid_external_field test_hybrid_external_field.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       hall_limiter test_hall_limiter.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
+  phare_python3_exec(9       ohm_at_open_faces test_ohm_at_open_faces.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       planet      test_planet.py       ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       planet_interior test_planet_interior.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
   phare_python3_exec(9       planet_interior_long test_planet_interior_long.py ${CMAKE_CURRENT_BINARY_DIR}) # serial or n = 2
