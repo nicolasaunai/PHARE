@@ -114,6 +114,9 @@ public:
         return dict;
     }
 
+    // called once the outputs are written: nothing to give back unless a model says so
+    void restoreState() {}
+
     NO_DISCARD bool hasTagsVectorFor(int ilevel, std::string patch_id) const
     {
         auto key = std::to_string(ilevel) + "_" + patch_id;
@@ -218,7 +221,16 @@ public:
     {
         this->model_.lazyMoments.fillDensitiesAndFluxes(
             this->hierarchy_, this->model_.resourcesManager, this->model_.state.ions,
-            lvl.getLevelNumber());
+            lvl.getLevelNumber(), [&](auto& level, double const time) {
+                this->model_.completeMomentsAtPhysicalFaces(level, time);
+            });
+    }
+
+    // what outputs changed in the state that the time loop reads
+    void restoreState()
+    {
+        this->model_.lazyMoments.restoreDensitiesAndFluxes(
+            this->hierarchy_, *this->model_.resourcesManager, this->model_.state.ions);
     }
 
     NO_DISCARD auto getCompileTimeResourcesViewList()

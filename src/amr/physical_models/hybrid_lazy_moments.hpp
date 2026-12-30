@@ -37,7 +37,8 @@ namespace PHARE::amr
  * - The density and flux of each population, and the total mass density and bulk velocity, of ions
  *   that were redrawn (IonRedraw) after the time loop deposited them. The solver reads the total
  *   charge density and charge flux only, which come from the finer level there: they are not
- *   touched.
+ *   touched. The ion friction also reads the density and flux of each population: those of the
+ *   time loop are put back once the outputs are written (restoreDensitiesAndFluxes).
  *
  * All go through the steps of the time loop's density and flux: each patch deposits its domain
  * particles and the level ghost particles it owns (core::LevelGhostOwnership), then the border sums
@@ -78,8 +79,10 @@ public:
     }
 
 
+    // completeAtPhysicalFaces(level, time) adds what the faces give to the deposits (ions beyond an
+    // inflow face, nodes an open face cuts)
     void fillDensitiesAndFluxes(auto& hierarchy, std::shared_ptr<ResourcesManager> const& rmPtr,
-                                Ions& ions, int const levelNumber)
+                                Ions& ions, int const levelNumber, auto&& completeAtPhysicalFaces)
     {
         // no finer level to redraw its ions from: those the time loop deposited
         if (levelNumber == hierarchy.getFinestLevelNumber())
@@ -88,13 +91,34 @@ public:
         fillOnce_(densitiesAndFluxesDone_, hierarchy, rmPtr, ions, levelNumber,
                   [&](auto const& level, auto const& ownership, double const time) {
                       auto& rm = *rmPtr;
+                      keepDensitiesAndFluxes_(rm, *level, ions);
                       depositPopulations_(rm, *level, ions, ownership,
                                           [&](auto&... args) { depositDensityAndFlux_(args...); });
+                      completeAtPhysicalFaces(*level, time);
                       sumBorders_(densitySums_, level, time);
                       sumBorders_(fluxSums_, level, time);
                       for ([[maybe_unused]] auto& patch : rm.enumerate(*level, ions))
                           ions.computeMomentsNotCoarsened();
                   });
+    }
+
+
+    //! gives back to each population the density and flux of the time loop, and to the ions the
+    //! moments made from them
+    void restoreDensitiesAndFluxes(auto& hierarchy, ResourcesManager& rm, Ions& ions)
+    {
+        for (auto const& [levelNumber, keptByPatch] : timeLoopMoments_)
+            for (auto& patch : rm.enumerate(*hierarchy.getPatchLevel(levelNumber), ions))
+            {
+                auto keptField = keptByPatch.at(patch->getGlobalId()).begin();
+                forEachDensityAndFlux_(ions, [&](auto& field) {
+                    std::copy(keptField->begin(), keptField->end(), field.begin());
+                    ++keptField;
+                });
+                ions.computeMomentsNotCoarsened();
+            }
+        timeLoopMoments_.clear();
+        densitiesAndFluxesDone_.clear();
     }
 
 
@@ -173,6 +197,28 @@ private:
         deposit(pop.domainParticles());
         if (ghostOwnership)
             deposit(core::owned(pop.levelGhostParticlesOld(), *ghostOwnership));
+    }
+
+    void keepDensitiesAndFluxes_(ResourcesManager& rm, auto& level, Ions& ions)
+    {
+        auto& keptByPatch = timeLoopMoments_[level.getLevelNumber()];
+        for (auto& patch : rm.enumerate(level, ions))
+        {
+            auto& kept = keptByPatch[patch->getGlobalId()];
+            kept.clear();
+            forEachDensityAndFlux_(
+                ions, [&](auto const& field) { kept.emplace_back(field.begin(), field.end()); });
+        }
+    }
+
+    static void forEachDensityAndFlux_(Ions& ions, auto&& action)
+    {
+        for (auto& pop : ions)
+        {
+            action(pop.particleDensity());
+            for (auto& component : pop.flux())
+                action(component);
+        }
     }
 
     void depositMomentumTensor_(auto& pop, GridLayout const& layout,
@@ -314,6 +360,9 @@ private:
         std::map<SAMRAI::hier::GlobalId, Ownership> ownership;
     };
 
+    // a copy of the density and flux components of the populations, one after the other
+    using KeptFields = std::vector<std::vector<typename Ions::Float>>;
+
     core::Interpolator<dimension, interp_order> interpolateDensityAndFlux_;
     core::MomentumTensorInterpolator<dimension, interp_order> interpolateMomentumTensor_;
     std::vector<DensitySum> densitySums_;
@@ -321,6 +370,8 @@ private:
     std::vector<TensorSum> tensorSums_;
     std::map<int, LevelOwnership> ownership_;
     DoneByLevel densitiesAndFluxesDone_;
+    // held only while outputs are written
+    std::map<int, std::map<SAMRAI::hier::GlobalId, KeptFields>> timeLoopMoments_;
     DoneByLevel tensorsDone_;
 };
 

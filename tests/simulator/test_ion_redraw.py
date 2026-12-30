@@ -8,7 +8,9 @@ velocity of a fine ion of that cell, and if they weigh as much as the fine ions 
   in 1D, 2D and 3D, for every interpolation order, and with three levels;
 - when tagging changes or removes the finer level, all the coarse cells it covered are redrawn;
 - the moments in the outputs are those of the redrawn ions, except the total charge density and
-  charge flux, which the solver takes from the finer level.
+  charge flux, which the solver takes from the finer level;
+- at the physical faces they have what the faces give to the moments of the time loop;
+- a run does not depend on what it writes.
 """
 
 import itertools
@@ -157,14 +159,25 @@ class IonRedrawTest(SimulatorTest):
         ph.global_vars.sim = None
         super().tearDown()
 
-    def simulate(self, ndim, interp, plasma, steps, time_step, moments=(), **kwargs):
+    def simulate(
+        self,
+        ndim,
+        interp,
+        plasma,
+        steps,
+        time_step,
+        moments=(),
+        second_population=False,
+        resistivity=0.0,
+        **kwargs,
+    ):
         sim = self.simulation(
             cells=[cells[ndim]] * ndim,
             dl=[0.2] * ndim,
             time_step=time_step,
             time_step_nbr=steps,
             interp_order=interp,
-            resistivity=0.0,
+            resistivity=resistivity,
             hyper_resistivity=0.001,
             diag_options={
                 "format": "phareh5",
@@ -174,19 +187,20 @@ class IonRedrawTest(SimulatorTest):
         )
         fields = {b: plasma.get(b, const(0.0)) for b in ("bx", "by", "bz")}
         bulk = {v: plasma.get(v, const(0.0)) for v in ("vbulkx", "vbulky", "vbulkz")}
-        ph.MaxwellianFluidModel(
-            **fields,
-            protons={
-                "charge": 1,
-                "density": const(1.0),
-                **bulk,
-                "vthx": const(0.3),
-                "vthy": const(0.3),
-                "vthz": const(0.3),
-                "nbr_part_per_cell": ppc[ndim],
-                "init": {"seed": 1},
-            },
-        )
+        population = {
+            "charge": 1,
+            "density": const(1.0),
+            **bulk,
+            "vthx": const(0.3),
+            "vthy": const(0.3),
+            "vthz": const(0.3),
+            "nbr_part_per_cell": ppc[ndim],
+            "init": {"seed": 1},
+        }
+        populations = {"protons": population}
+        if second_population:
+            populations["alphas"] = {**population, "charge": 2, "mass": 4, "init": {"seed": 2}}
+        ph.MaxwellianFluidModel(**fields, **populations)
         ph.ElectronModel(closure="isothermal", Te=0.0)
         ph.ParticleDiagnostics(
             quantity="domain",
@@ -298,6 +312,79 @@ class IonRedrawTest(SimulatorTest):
                     levels = (written(quantity, time, ilvl) for ilvl in (0, 1))
                     for coarse, fine in zip(*levels):
                         np.testing.assert_array_equal(coarse[20:61], fine[::2], quantity)
+
+    def test_written_moments_at_the_physical_faces(self):
+        """Far from the finer level nothing is redrawn: the density an output computes again for the
+        only population is the total density, which it leaves as the time loop made it"""
+        steps, time_step = 3, 0.01
+        wind = 1.0
+        inflow = {
+            "type": "super-magnetofast-hybrid-inflow",
+            "velocity": [wind, 0.0, 0.0],
+            "B": [0.0, 0.0, 0.1],
+            "populations": {"protons": {"density": 1.0, "vth": [0.3] * 3}},
+        }
+        self.simulate(
+            1,
+            1,
+            {"bz": const(0.1), "vbulkx": const(wind)},
+            steps,
+            time_step,
+            moments=[("density", "protons"), ("mass_density", None), ("charge_density", None)],
+            refinement_boxes={"L0": {"B0": Box1D(30, 49)}},
+            domain_boundaries={"xlower": inflow, "xupper": {"type": "open"}},
+        )
+        self.simulator.run()
+        self.simulator.reset()
+
+        diag_dir = self.simulator.simulation.diag_options["options"]["dir"]
+        far_from_level1 = np.r_[0:30, 51:81]
+
+        def written(quantity, time):
+            hierarchy = hierarchy_from(h5_filename=f"{diag_dir}/ions_{quantity}.h5", times=time)
+            (values,) = node_values(hierarchy, 0, time).values()
+            return values[far_from_level1]
+
+        for time in np.arange(steps + 1) * time_step:
+            for quantity in ("pop_protons_density", "mass_density"):
+                np.testing.assert_allclose(
+                    written(quantity, time),
+                    written("charge_density", time),
+                    atol=1e-6,
+                    err_msg=f"{quantity} at {time}",
+                )
+
+    def test_a_run_does_not_depend_on_what_it_writes(self):
+        """With two populations in a resistive plasma the push reads the density and flux of each
+        (ion friction), so an output must leave them as the time loop made them"""
+        steps, time_step = 4, 0.01
+
+        def final_fields(moments):
+            self.simulate(
+                1,
+                1,
+                {"bz": const(1.0), "vbulkx": const(1.0)},
+                steps,
+                time_step,
+                moments=moments,
+                second_population=True,
+                resistivity=0.1,
+                refinement_boxes={"L0": {"B0": Box1D(20, 59)}},
+            )
+            self.simulator.run()
+            hierarchy = hierarchy_from(simulator=self.simulator, qty="EM_E_y")
+            fields = [
+                np.array(patch_data.dataset[:])
+                for ilvl in (0, 1)
+                for patch in hierarchy.level(ilvl, hierarchy.times()[0]).patches
+                for patch_data in patch.patch_datas.values()
+            ]
+            self.simulator.reset()
+            return fields
+
+        written = final_fields([("density", "protons"), ("flux", "protons")])
+        for with_outputs, without in zip(written, final_fields([]), strict=True):
+            np.testing.assert_array_equal(with_outputs, without)
 
     def test_overlapping_coarse_patches(self):
         """SAMRAI may give the same cells to two patches of a level, only one holds their ions

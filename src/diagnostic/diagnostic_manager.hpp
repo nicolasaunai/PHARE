@@ -282,6 +282,7 @@ bool DiagnosticsManager<Writer>::dump(double timeStamp, double timeStep)
         auto const label = onStepGrid_ and requestedTime_ ? *requestedTime_ : timeStamp;
         writer_->dump(activeDiagnostics, label);
     }
+    writer_->modelView().restoreState(); // a run does not depend on what it writes
 
     return activeDiagnostics.size() > 0;
 }

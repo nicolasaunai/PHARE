@@ -101,8 +101,15 @@ writes one of these (``isDepositedBeforeRedraw``, in ``src/diagnostic/diagnostic
 * for all the ions: the mass density and the bulk velocity.
 
 The steps are those of the momentum tensors above. The finest level is skipped, since no ion is
-redrawn there. The total charge density and charge flux are left as they are, so writing these
-diagnostics does not change the solution.
+redrawn there. At a physical face, what the face gives is added before the border sums, as in the
+time loop (``completeMomentsAtPhysicalFaces``): the ions beyond an inflow face, the nodes an open
+face cuts. The momentum tensors do not have this part: on the nodes of a face they are incomplete,
+and so is the pressure made from them.
+
+Writing these diagnostics does not change the solution. The total charge density and charge flux
+are left as they are. The friction between several populations and the electrons reads the density
+and flux of each population: those of the time loop are kept aside, and put back once the outputs
+are written (``restoreDensitiesAndFluxes``).
 
 The tricks
 ----------

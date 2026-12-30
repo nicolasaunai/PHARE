@@ -2,6 +2,7 @@
 #define PHARE_HYBRID_MODEL_HPP
 
 
+#include "amr/data/particles/particle_boundary_patch_strategy.hpp"
 #include "amr/messengers/hybrid_messenger_info.hpp"
 #include "amr/physical_models/external_field_manager.hpp"
 #include "amr/physical_models/ion_tally_restart.hpp"
@@ -66,7 +67,8 @@ public:
     std::shared_ptr<resources_manager_type> resourcesManager;
     std::shared_ptr<boundary_manager_type> boundaryManager;
 
-    // the ion momentum tensors, which only outputs need, computed when a diagnostic asks for them
+    // the ion moments of the outputs: the momentum tensors, which only they need, and the densities
+    // and fluxes of redrawn ions
     amr::HybridLazyMoments<resources_manager_type, Ions, GridLayoutT> lazyMoments;
 
 
@@ -158,6 +160,20 @@ public:
     }
 
     /**
+     * @brief Adds what the physical faces give to the density and flux of each population, once its
+     * particles are deposited and before the border sums, as the time loop does.
+     */
+    void completeMomentsAtPhysicalFaces(level_t& level, double const time)
+    {
+        for (auto const& pop : state.ions)
+        {
+            auto faces = particleFacesOf_(pop);
+            for (auto const& patch : level)
+                faces.apply(*patch, core::ParticleBoundaryStage::Moments, time);
+        }
+    }
+
+    /**
      * @brief Empties the planet of the ions the level was just given: loaded, split from the
      * coarser level, redrawn from the finer one or taken from the level it replaces. They are not
      * counted as absorbed.
@@ -206,6 +222,17 @@ public:
     std::unordered_map<std::string, std::shared_ptr<core::NdArrayVector<dimension, int>>> tags;
 
 private:
+    //! the particle boundary conditions of a population, with the patch data they act on
+    auto particleFacesOf_(auto const& pop) const
+    {
+        auto const [particlesId, densityId, fluxId] = resourcesManager->getIDsList(
+            pop.name(), pop.particleDensity().name(), pop.flux().name());
+        amr::ParticleBoundaryPatchStrategy<GridLayoutT, Grid_t, boundary_manager_type> faces{
+            *boundaryManager, pop.name()};
+        faces.registerIDs(particlesId, densityId, fluxId);
+        return faces;
+    }
+
     std::unique_ptr<IonTallyRestart<Ions>> absorbedIonsRestart_; // with a planet only
     std::unique_ptr<IonTallyRestart<Ions>> createdIonsRestart_;  // with an ion source only
 
