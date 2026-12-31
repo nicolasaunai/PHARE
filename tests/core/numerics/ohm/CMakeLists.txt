@@ -22,7 +22,7 @@ add_custom_command(TARGET test-ohm
 add_no_mpi_phare_test(${PROJECT_NAME} ${CMAKE_CURRENT_BINARY_DIR})
 
 
-foreach(test planet_ohm ohm_shared_nodes)
+foreach(test planet_ohm ideal_term ohm_shared_nodes)
   string(REPLACE "_" "-" target "test-${test}")
 
   add_executable(${target} test_${test}.cpp)
