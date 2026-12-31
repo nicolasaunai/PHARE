@@ -12,14 +12,16 @@ from ..core.phare_utilities import check_keys, is_finite_number
 from .face import Face
 
 
-def _checked_thickness(location, layer_kind, layer, optional):
-    """Check the keys of the `layer_kind` dict ('damping_layer', 'mask_layer') of a face and
-    return its 'thickness': a whole number of level-0 cells >= 1."""
+def _check_layer_keys(location, layer_kind, layer, *, optional):
+    """Of the `layer_kind` dict ('damping_layer', 'mask_layer') of a face."""
     owner = f"'{layer_kind}' at '{location}'"
     if not isinstance(layer, dict):
         raise TypeError(f"{owner} must be a dict, got {layer!r}")
     check_keys(owner, layer, required=("thickness",), optional=optional)
-    thickness = layer["thickness"]
+
+
+def _read_thickness(location, layer_kind, thickness):
+    """A whole number of level-0 cells >= 1."""
     is_whole_number = isinstance(thickness, numbers.Integral) and not isinstance(thickness, bool)
     if not is_whole_number or thickness < 1:
         raise ValueError(
@@ -43,7 +45,8 @@ def read_damping_layer(location, layer):
     distance to the face, L the thickness): 0 at the inner edge, the max at the face. Each
     defaults to 0, at least one must be > 0. Returns a dict with the three keys."""
     maxima = ("eta_max", "nu_max")
-    checked = {"thickness": _checked_thickness(location, "damping_layer", layer, maxima)}
+    _check_layer_keys(location, "damping_layer", layer, optional=maxima)
+    checked = {"thickness": _read_thickness(location, "damping_layer", layer["thickness"])}
     for key in maxima:
         value = layer.get(key, 0.0)
         if not is_finite_number(value) or value < 0:
@@ -77,7 +80,8 @@ def read_mask_layer(location, layer):
     (n, V the population's density and bulk velocity at the particle, n0, V0 those of the face):
     the bulk departure from the wind is damped, the thermal spread is kept.
     Returns a dict with the three keys."""
-    thickness = _checked_thickness(location, "mask_layer", layer, ("strength", "ions"))
+    _check_layer_keys(location, "mask_layer", layer, optional=("strength", "ions"))
+    thickness = _read_thickness(location, "mask_layer", layer["thickness"])
     strength = layer.get("strength", 0.01)
     if not is_finite_number(strength) or not 0 < strength <= 1:
         raise ValueError(
@@ -129,7 +133,7 @@ def _check_damping_layers_do_not_overlap(boundaries, cells):
             )
 
 
-def _geometry(sim, face, layer):
+def _layer_geometry(sim, face, layer):
     """Where a layer is, as C++ reads it: the direction (0, 1, 2), the side, the position of the
     face and the thickness, lengths from the AMR index 0 of the domain (as in
     GridLayout::fieldNodeCoordinates)."""
@@ -142,19 +146,23 @@ def _geometry(sim, face, layer):
 
 
 def damping_layers(sim):
-    """The damping layers of the faces, as Ohm reads them: _geometry, eta_max, nu_max."""
+    """The damping layers of the faces, as Ohm reads them: _layer_geometry, eta_max, nu_max."""
     return [
-        {**_geometry(sim, face, layer), "eta_max": layer["eta_max"], "nu_max": layer["nu_max"]}
+        {
+            **_layer_geometry(sim, face, layer),
+            "eta_max": layer["eta_max"],
+            "nu_max": layer["nu_max"],
+        }
         for face, _, layer in faces_with("damping_layer", sim.domain_boundaries)
     ]
 
 
 def mask_layers(sim):
-    """The mask layers of the hybrid inflow faces, as the hybrid solver reads them: _geometry, the
+    """The mask layers of the hybrid inflow faces, as the hybrid solver reads them: _layer_geometry, the
     strength, B0 (the face's B) and, when the ions are masked too, the wind of each population."""
     return [
         {
-            **_geometry(sim, face, layer),
+            **_layer_geometry(sim, face, layer),
             "strength": layer["strength"],
             "B0": inflow.B,
             "winds": inflow.populations if layer["ions"] else {},
