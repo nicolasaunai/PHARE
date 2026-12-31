@@ -519,7 +519,7 @@ class BesideAPlanetTest(IonSourceTest):
         restarted_at = restarted_after * self.time_step
         options = {
             "mode": "overwrite",
-            "dir": "phare_outputs/planet/source_restart_files",
+            "dir": self.directory("source_restart_files"),
         }
         whole, sim = self.run_magnetised(
             "restart",

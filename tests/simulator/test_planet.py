@@ -13,8 +13,10 @@ average, from the same rule applied to random ions of the same Maxwellian; the n
 number of coarse macro-particles absorbed (the ions split from the same one are not independent).
 """
 
+import inspect
 import os
 import unittest
+from pathlib import Path
 
 import numpy as np
 from ddt import data, ddt
@@ -95,6 +97,11 @@ class PlanetTest(SimulatorTest):
         super().tearDown()
         ph.global_vars.sim = None
 
+    def directory(self, name):
+        """Of the test file that holds the test: ctest may run two of them at the same moment."""
+        test_file = Path(inspect.getfile(type(self))).stem
+        return f"phare_outputs/{test_file}/{name}"
+
     def declare_deck(
         self,
         name,
@@ -122,7 +129,7 @@ class PlanetTest(SimulatorTest):
                 "diag_options": {
                     "format": "phareh5",
                     "options": {
-                        "dir": f"phare_outputs/planet/{name}",
+                        "dir": self.directory(name),
                         "mode": "overwrite",
                     },
                 },
@@ -606,9 +613,8 @@ class PlanetRestartBase(PlanetTest):
         return ions, sim
 
     def check_restart(self, name, **case):
-        """name: of the output directories. ctest may run two test files at the same moment."""
         steps, restarted_at = 20, 1.25
-        options = {"mode": "overwrite", "dir": f"phare_outputs/planet/{name}_files"}
+        options = {"mode": "overwrite", "dir": self.directory(f"{name}_files")}
         whole, sim = self.run_to(
             name,
             steps=steps,
@@ -641,7 +647,7 @@ class PlanetRestartTest(PlanetRestartBase):
         self.check_restart("restart", planet=self.disc)
 
     def test_planet_added_at_a_restart_absorbs_what_it_covers(self):
-        options = {"mode": "overwrite", "dir": "phare_outputs/planet/added_files"}
+        options = {"mode": "overwrite", "dir": self.directory("added_files")}
         self.run_to(
             "added", None, 2, restart_options={**options, "timestamps": [0.25]}
         )

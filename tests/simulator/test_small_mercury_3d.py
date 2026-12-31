@@ -100,7 +100,7 @@ class SmallMercuryTest(interior.PlanetInAPlasmaBase):
             },
             restart_options={
                 "mode": "overwrite",
-                "dir": "phare_outputs/small_mercury_3d/restart_files",
+                "dir": self.directory("restart_files"),
                 **restart,
             },
             external_field=self.declare_dipole,

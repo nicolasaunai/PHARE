@@ -164,7 +164,7 @@ class LevelsCoverThePlanetTest(TaggedPlanetTest):
         }
 
     def restartable_deck(self, name, planet, steps, **restart):
-        files = {"mode": "overwrite", "dir": f"phare_outputs/planet_tagging/{name}_files"}
+        files = {"mode": "overwrite", "dir": self.directory(f"{name}_files")}
         return self.tagged_deck(
             name,
             planet,

@@ -124,7 +124,7 @@ class MagnetosphereTest(interior.PlanetInteriorTest):
                 "diag_options": {
                     "format": "phareh5",
                     "options": {
-                        "dir": f"phare_outputs/planet/{name}",
+                        "dir": self.directory(name),
                         "mode": "overwrite",
                     },
                 },

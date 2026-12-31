@@ -598,7 +598,7 @@ class PlanetInAPlasmaTest(PlanetInAPlasmaBase):
                 time_step=0.125,
                 restart_options={
                     "mode": "overwrite",
-                    "dir": "phare_outputs/planet_interior/added_mantle_files",
+                    "dir": self.directory("added_mantle_files"),
                     **restart,
                 },
             )
@@ -620,7 +620,7 @@ class PlanetInAPlasmaTest(PlanetInAPlasmaBase):
                 refinement_boxes=self.boxes["enclosing"],
                 restart_options={
                     "mode": "overwrite",
-                    "dir": "phare_outputs/planet_interior/restart_files",
+                    "dir": self.directory("restart_files"),
                     **restart,
                 },
             )
