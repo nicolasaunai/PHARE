@@ -1,6 +1,7 @@
 import unittest
 
 import numpy as np
+from declared_faces import hybrid_inflow, mhd_inflow, resolve_face
 
 from pyphare.pharein import boundary
 
@@ -219,6 +220,17 @@ class TestBoundaryStructural(unittest.TestCase):
         )
         self.assertIsInstance(resolved["xlower"], boundary.OpenBoundary)
         self.assertIsInstance(resolved["xupper"], boundary.ReflectiveBoundary)
+
+
+class TestInflowSpeed(unittest.TestCase):
+    def test_a_speed_that_is_not_finite_is_refused(self):
+        for inflow, model in ((hybrid_inflow, "HybridModel"), (mhd_inflow, "MHDModel")):
+            for speed in (float("nan"), float("inf")):
+                with (
+                    self.subTest(model=model, speed=speed),
+                    self.assertRaisesRegex(ValueError, "'velocity'.*'xlower'.*finite"),
+                ):
+                    resolve_face("xlower", inflow(velocity=speed), model=model)
 
 
 class TestInflowOutflowData(unittest.TestCase):

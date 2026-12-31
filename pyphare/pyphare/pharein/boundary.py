@@ -186,7 +186,7 @@ def _normalize_inflow_velocity(
     normal_idx, sign = face.normal, face.inward_sign
     if isinstance(velocity, numbers.Real):
         v = [0.0, 0.0, 0.0]
-        v[normal_idx] = sign * float(velocity)
+        v[normal_idx] = sign * _normalize_inflow_scalar(location, "velocity", velocity)
         v = tuple(v)
     else:
         v = _normalize_inflow_vector(
