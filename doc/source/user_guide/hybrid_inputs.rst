@@ -185,8 +185,8 @@ A complete input built on these profiles (with a different background
 density and a small perturbation) is ``tests/functional/harris/harris_2d.py``
 (see :doc:`/examples/harris`).
 
-**Periodic box.** Unless you set boundaries (only possible for MHD, see
-:doc:`boundary_conditions`), the box is periodic, and every profile must take
+**Periodic box.** Unless you set boundaries (see
+:doc:`hybrid_boundaries`), the box is periodic, and every profile must take
 the same value on both sides of the box. PHARE checks it when the model is
 declared: if a profile does not repeat, it prints
 ``Warning: Simulation is periodic but some functions are not`` and goes on

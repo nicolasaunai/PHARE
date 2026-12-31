@@ -156,6 +156,15 @@ class PlanetTest(unittest.TestCase):
     def test_accepts_a_level_around_its_mantle_or_clear_of_it(self, boxes):
         self.declare_with_boxes(boxes, mantle_resistivity=1.0)
 
+    @data((), ((0, 0), (79, 79)))
+    def test_accepts_a_mantle_at_2_cells_from_a_face_under_a_level_of_the_whole_domain(self, L1_box):
+        boxes = {"L0": {"B0": [(0, 0), (39, 39)]}}
+        if L1_box:
+            boxes["L1"] = {"B0": [*L1_box]}
+        open_faces = {f"{axis}{side}": {"type": "open"} for axis in "xy" for side in ("lower", "upper")}
+        declare_simulation(refinement_boxes=boxes, domain_boundaries=open_faces)
+        Planet(center=(4.0, 16.0), radius=3.0, mantle_resistivity=1.0)
+
     @data(
         {"L0": [((13, 11), (28, 27))]},
         {"L0": [((12, 12), (28, 27))]},

@@ -8,7 +8,8 @@ import numbers
 import numpy as np
 
 from ..core import phare_utilities
-from . import boundary, global_vars
+from . import global_vars
+from .boundary_layers import damping_layers, mask_layers
 
 _CPPDICT_PATH = "simulation/planet"
 _MIN_CELLS_TO_FACES = 2
@@ -63,8 +64,8 @@ def _check_interior(radius, core_radius, mantle_resistivity):
 def _check_away_from_layers(center, radius, sim):
     """The damping and mask layers act on the same fields as the interior of the planet."""
     layers = {
-        "damping": boundary.damping_layers(sim),
-        "mask": boundary.mask_layers(sim),
+        "damping": damping_layers(sim),
+        "mask": mask_layers(sim),
     }
     for kind, layers_of_kind in layers.items():
         for layer in layers_of_kind:
@@ -91,13 +92,15 @@ def _check_away_from_faces(center, radius, sim):
         )
 
 
-def _cells_near_planet(center, radius, mesh_size):
-    """Indices, one row per cell, of those within _MIN_CELLS_TO_LEVEL_BORDERS cells of the planet."""
+def _cells_near_planet(center, radius, *, mesh_size, nbr_cells):
+    """Indices, one row per cell, of those of the domain within _MIN_CELLS_TO_LEVEL_BORDERS cells of the
+    planet."""
     center = np.array(center)
     margin = _MIN_CELLS_TO_LEVEL_BORDERS
     # one cell more: a planet that ends on a face touches the cell beyond
     lowest = np.floor((center - radius) / mesh_size).astype(int) - margin - 1
     highest = np.floor((center + radius) / mesh_size).astype(int) + margin + 1
+    lowest, highest = np.maximum(lowest, 0), np.minimum(highest, nbr_cells - 1)
     around = [np.arange(low, high + 1) for low, high in zip(lowest, highest)]
     cells = np.stack(np.meshgrid(*around, indexing="ij"), axis=-1).reshape(-1, len(center))
     nearest = np.clip(center, (cells - margin) * mesh_size, (cells + 1 + margin) * mesh_size)
@@ -115,8 +118,13 @@ def _check_away_from_level_borders(center, radius, sim):
     With tagging the refined levels cover the planet by themselves."""
     for level_key, boxes in (sim.refinement_boxes or {}).items():
         level = int(level_key[1:])
-        mesh_size = np.array(sim.dl) / sim.refinement_ratio**level
-        near_planet = _cells_near_planet(center, radius, mesh_size)
+        cells_per_level0_cell = sim.refinement_ratio**level
+        near_planet = _cells_near_planet(
+            center,
+            radius,
+            mesh_size=np.array(sim.dl) / cells_per_level0_cell,
+            nbr_cells=np.array(sim.cells) * cells_per_level0_cell,
+        )
         is_refined = _are_in_a_box(near_planet, boxes)
         border_is_too_close = is_refined.any() and not is_refined.all()
         if border_is_too_close:

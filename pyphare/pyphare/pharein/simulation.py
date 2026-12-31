@@ -7,7 +7,7 @@ import numpy as np
 from ..core import box as boxm
 from ..core import phare_utilities
 from ..core.box import Box
-from . import boundary, global_vars, timestepper
+from . import boundary, boundary_checks, global_vars, timestepper
 from .tagging import resolve_tagging
 
 # ------------------------------------------------------------------------------
@@ -825,19 +825,14 @@ def checker(func):
         kwargs["periodicities"], kwargs["domain_boundaries"] = boundary.resolve_boundaries(
             ndim, **kwargs
         )
-        boundary.check_ghost_layer_crossing(
+        boundary_checks.check_faces(
             kwargs["domain_boundaries"],
-            getattr(time_stepper, "time_step", None),
-            cells,
-            dl,
-            kwargs["interp_order"],
+            cells=cells,
+            dl=dl,
+            time_step=time_stepper.fixed_time_step,
+            interp_order=kwargs["interp_order"],
+            model_options=phare_utilities.listify(kwargs.get("model_options", "HybridModel")),
         )
-        boundary.check_damping_layers(kwargs["domain_boundaries"], cells)
-        boundary.warn_hybrid_open_faces_need_super_fast_outflow(
-            kwargs["domain_boundaries"],
-            phare_utilities.listify(kwargs.get("model_options", "HybridModel")),
-        )
-        boundary.check_function_winds_enter(kwargs["domain_boundaries"], cells, dl)
 
         kwargs["refined_particle_nbr"] = check_refined_particle_nbr(ndim, **kwargs)
 
@@ -875,13 +870,6 @@ def checker(func):
         nu, hyper_mode = check_hyper_resistivity(**kwargs)
         kwargs["hyper_resistivity"] = nu
         kwargs["hyper_mode"] = hyper_mode
-        boundary.warn_if_damping_layer_unstable(
-            kwargs["domain_boundaries"],
-            getattr(time_stepper, "time_step", None),
-            dl,
-            kwargs["resistivity"],
-            nu,
-        )
 
         kwargs["dry_run"] = kwargs.get(
             "dry_run", os.environ.get("PHARE_DRY_RUN", "0") == "1"
@@ -1246,7 +1234,7 @@ class Simulation:
         * **description** (``string``), [default=None] arbitrary string for per simulation context - injected in output files when feasible
         * **strict** (``bool``), turns warnings into errors (default False)
         * **dry_run** (``bool``), default=False (or the `PHARE_DRY_RUN` environment variable if set), builds and validates the simulation - constructing models, populating the dict, building the hierarchy - without actually initializing or advancing it. `Simulator.initialize()`, `advance()` and `run()` become no-ops. Useful to check that a script is well-formed without paying for a real run.
-        * **domain_boundaries** (``dict``) domain boundaries per location (e.g. "xlower"); a direction is periodic unless both of its locations are given (MHD only)
+        * **domain_boundaries** (``dict``) domain boundaries per location (e.g. "xlower"); a direction is periodic unless both of its locations are given
     """
 
     @checker

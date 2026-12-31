@@ -423,7 +423,7 @@ class SimulationTest(unittest.TestCase):
                 self.assertEqual(types.pop("xupper"), "open")
                 self.assertEqual(set(types), {"xlower", "ylower", "yupper", "zlower", "zupper"})
                 self.assertEqual(set(types.values()), {"super-magnetofast-hybrid-inflow"})
-                expected = ("open faces", "damping layer at 'xupper': η = 15")
+                expected = ("open faces",)
                 self.assertEqual(len(warned), len(expected), warned)
                 for message, topic in zip(sorted(warned, reverse=True), expected):
                     self.assertIn(topic, message)

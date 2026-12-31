@@ -55,6 +55,7 @@ Where to start
    user_guide/external_field
    user_guide/planet
    user_guide/boundary_conditions
+   user_guide/hybrid_boundaries
    user_guide/amr
    user_guide/amr_tagging
    user_guide/diagnostics
