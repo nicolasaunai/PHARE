@@ -409,23 +409,18 @@ private:
         auto const nOnB  = GridLayout::template project<Scalar::rho, bQty>(n, bNode);
         auto const nHall = hallDensityAt_<bQty>(nOnB, B, bNode);
 
-        // no ion current then either (Ji is made of the flux of the same moment nodes), only the
-        // electrons that carry J
-        bool const noIonAround = nOnB == 0.;
-        if (noIonAround)
-            return -Bcomp(bNode) / nHall
-                   * GridLayout::template project<currentQty, bQty>(totalCurrentComp, bNode);
-
         // n Ve = Ji - (n / nHall) J, over the common n: Ji - J to the last bit where nHall = n.
+        // Without ions Ji = 0 too (the flux of the same moment nodes): nHall Ve = -J, over nHall.
         // fixed_fma (#1611) for this product only: the others that feed a sum are scaled by an
         // average weight (1/2, 1/4, 1/8), exact as a power of two, so however the compiler fuses
         // them into FMAs the result is the same
-        auto const hallFraction = nOnB / nHall;
-        auto const electronFlux = [&](auto const& eNode) {
+        auto const commonDensity = nOnB == 0. ? nHall : nOnB;
+        auto const hallFraction  = commonDensity / nHall;
+        auto const electronFlux  = [&](auto const& eNode) {
             return fixed_fma(1.) * fixed_fma(ionCurrentComp(eNode))
                    + fixed_fma(-hallFraction) * fixed_fma(totalCurrentComp(eNode));
         };
-        return Bcomp(bNode) / nOnB
+        return Bcomp(bNode) / commonDensity
                * GridLayout::template project<currentQty, bQty>(electronFlux, bNode);
     }
 
