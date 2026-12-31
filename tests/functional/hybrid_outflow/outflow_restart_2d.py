@@ -15,12 +15,13 @@ above round-off.
 Usage:  mpirun -n 4 python3 outflow_restart_2d.py
 """
 
-import numpy as np
-
 import pyphare.pharein as ph
-from pyphare import cpp
-from pyphare.simulator.simulator import Simulator, startMPI
-from tests.functional.hybrid_inflow.inflow_common import check_restarted_run
+from pyphare.simulator.simulator import startMPI
+from tests.functional.hybrid_inflow.inflow_common import (
+    declare_all_dumps,
+    run_and_restart,
+)
+from tests.simulator import maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -35,7 +36,6 @@ LAYER = {"thickness": 8, "eta_max": 0.005, "nu_max": 0.003}  # ν dt (Σ4/dx²)�
 
 
 def simulation(diag_dir, restart_options):
-    ph.global_vars.sim = None
     sim = ph.Simulation(
         smallest_patch_size=16,
         largest_patch_size=16,
@@ -54,51 +54,19 @@ def simulation(diag_dir, restart_options):
         restart_options=restart_options,
     )
 
-    def const(c):
-        return lambda x, y: c + 0.0 * x
-
     ph.MaxwellianFluidModel(
-        bx=const(1.0),
-        by=const(0.3),
-        bz=const(0.0),
-        protons={
-            "charge": 1,
-            "density": const(1.0),
-            "vbulkx": const(V0),
-            "vbulky": const(0.0),
-            "vbulkz": const(0.0),
-            "vthx": const(VTH),
-            "vthy": const(VTH),
-            "vthz": const(VTH),
-            "nbr_part_per_cell": 50,
-            "init": {"seed": 1357},
-        },
+        bx=uniform(1.0),
+        by=uniform(0.3),
+        bz=uniform(0.0),
+        protons=maxwellian_population(ppc=50, bulk=(V0, 0.0, 0.0), thermal=VTH, seed=1357),
     )
     ph.ElectronModel(closure="isothermal", Te=0.1)
 
-    timestamps = np.array([T_END])
-    for quantity in ["E", "B"]:
-        ph.ElectromagDiagnostics(quantity=quantity, write_timestamps=timestamps)
-    for quantity in ["charge_density", "bulkVelocity"]:
-        ph.FluidDiagnostics(quantity=quantity, write_timestamps=timestamps)
-    ph.ParticleDiagnostics(quantity="domain", population_name="protons", write_timestamps=timestamps)
+    declare_all_dumps(T_END)
     return sim
-
-
-def main():
-    dir0, dir1 = f"{OUT}/run0", f"{OUT}/run1"
-    restart_dir = f"{OUT}/restarts"
-
-    sim = simulation(dir0, dict(dir=restart_dir, mode="overwrite", timestamps=[T_RESTART]))
-    Simulator(sim).run().reset()
-
-    sim = simulation(dir1, dict(dir=restart_dir, mode="overwrite", restart_time=T_RESTART))
-    Simulator(sim).run().reset()
-
-    if cpp.mpi_rank() == 0:
-        check_restarted_run(dir0, dir1, T_END, "outflow both x faces, layer at x-upper")
 
 
 if __name__ == "__main__":
     startMPI()
-    main()
+    label = "outflow both x faces, layer at x-upper"
+    run_and_restart(simulation, OUT, T_RESTART, T_END, label)

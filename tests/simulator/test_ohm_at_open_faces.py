@@ -20,7 +20,7 @@ from ddt import data, ddt
 import pyphare.pharein as ph
 from pyphare.pharesee.run import Run
 from pyphare.simulator.simulator import Simulator
-from tests.simulator import SimulatorTest
+from tests.simulator import SimulatorTest, maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -28,10 +28,6 @@ cells, dx = 20, 0.2
 length = cells * dx
 k = 2 * np.pi / length
 time_step, nbr_steps = 0.002, 2
-
-
-def uniform(value):
-    return lambda x, y: value + 0.0 * x
 
 
 @ddt
@@ -62,13 +58,7 @@ class OhmAtOpenFacesTest(SimulatorTest):
             bx=uniform(0.0),
             by=uniform(0.0),
             bz=lambda x, y: np.sin(k * y),
-            protons={
-                "density": uniform(1.0),
-                **{f"vbulk{c}": uniform(0.0) for c in "xyz"},
-                **{f"vth{c}": uniform(0.0) for c in "xyz"},
-                "nbr_part_per_cell": 400,
-                "init": {"seed": 1337},
-            },
+            protons=maxwellian_population(ppc=400, thermal=0.0),
         )
         ph.ElectronModel(closure="isothermal", Te=0.0)
         ph.ElectromagDiagnostics(

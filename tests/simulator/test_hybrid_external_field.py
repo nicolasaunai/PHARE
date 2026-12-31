@@ -16,7 +16,7 @@ import pyphare.pharein as ph
 from pyphare.pharesee.hierarchy import hierarchy_from
 from pyphare.pharesee.run import Run
 from pyphare.simulator.simulator import Simulator
-from tests.simulator import SimulatorTest
+from tests.simulator import SimulatorTest, maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -32,19 +32,7 @@ def reflective_faces(directions):
 reflective_box = reflective_faces("xy")
 
 
-def population(density, ppc=20, bulk=(0.0, 0.0, 0.0), thermal=0.3, charge=1, mass=1):
-    def as_function(value):
-        return value if callable(value) else lambda *x: value + 0.0 * x[0]
-
-    return {
-        "charge": charge,
-        "mass": mass,
-        "density": as_function(density),
-        **{f"vbulk{c}": as_function(v) for c, v in zip("xyz", bulk)},
-        **{f"vth{c}": as_function(thermal) for c in "xyz"},
-        "nbr_part_per_cell": ppc,
-        "init": {"seed": 1337},
-    }
+population = partial(maxwellian_population, ppc=20, thermal=0.3)
 
 
 def total_of(evolved, external):
@@ -227,9 +215,6 @@ class SplitEqualsTotalTest(HybridExternalFieldTest):
 
         def wave(amplitude, phase):
             return lambda *x: amplitude * np.cos(k * sum(x) + phase)
-
-        def uniform(value):
-            return lambda *x: value + 0.0 * x[0]
 
         if ndim == 1:
             external = [uniform(0.0), uniform(0.4), uniform(-0.6)]

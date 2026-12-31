@@ -6,10 +6,15 @@ Helpers shared by the functional tests of the hybrid inflow and outflow faces (2
     max_div_b(run, t)                   max |div B| over the domain cells of every patch
     total_particles(run, t, pop)        number of physical particles in the domain: sum w dx dy
     field_extrema(run, t)               max |E|, max |B|, max n
-    check_restarted_run(...)            the restarted run holds what the uninterrupted one does
+    wind_face(velocity, B, ...)         an inflow face that lets protons in
+    run_and_restart(declare, ...)       a run and its restart, compared at the end
 """
 
 import numpy as np
+
+import pyphare.pharein as ph
+from pyphare import cpp
+from pyphare.simulator.simulator import Simulator
 
 FIELD_TOLERANCE = 1e-12
 PARTICLE_TOLERANCE = 1e-10
@@ -19,6 +24,16 @@ def finite(values, name):
     """max(0.0, nan) is 0.0 and nan > bound is False: a NaN would pass the checks made on the values."""
     assert np.all(np.isfinite(values)), f"{name}: {np.count_nonzero(~np.isfinite(values))} values are not finite"
     return values
+
+
+def wind_face(velocity, B, thermal, density=1.0):
+    """The components of the velocity and of B, the thermal speed and the density: numbers or functions."""
+    return {
+        "type": "super-magnetofast-hybrid-inflow",
+        "velocity": list(velocity),
+        "B": list(B),
+        "populations": {"protons": {"density": density, "vth": [thermal] * 3}},
+    }
 
 
 def profile_along(hier, name, normal=0, level=0):
@@ -139,3 +154,23 @@ def check_restarted_run(uninterrupted_dir, restarted_dir, time, label):
         if difference > tolerance
     ]
     assert not failures, "the restarted run differs:\n" + "\n".join(failures)
+
+
+def declare_all_dumps(time):
+    """E, B, n, V and the ions."""
+    for quantity in ("E", "B"):
+        ph.ElectromagDiagnostics(quantity=quantity, write_timestamps=[time])
+    for quantity in ("charge_density", "bulkVelocity"):
+        ph.FluidDiagnostics(quantity=quantity, write_timestamps=[time])
+    ph.ParticleDiagnostics(quantity="domain", population_name="protons", write_timestamps=[time])
+
+
+def run_and_restart(declare, out, restart_time, final_time, label):
+    """declare(diag_dir, restart_options) gives the simulation. The second run starts from the files that the first one
+    wrote at restart_time."""
+    checkpoints = {"dir": f"{out}/restarts", "mode": "overwrite"}
+    for name, options in (("run0", {"timestamps": [restart_time]}), ("run1", {"restart_time": restart_time})):
+        ph.global_vars.sim = None
+        Simulator(declare(f"{out}/{name}", {**checkpoints, **options})).run().reset()
+    if cpp.mpi_rank() == 0:
+        check_restarted_run(f"{out}/run0", f"{out}/run1", final_time, label)

@@ -20,8 +20,7 @@ initial values next to the face, for the whole run. Too few particles (wrong flu
 (a stock particle counted twice at a seam) show as a density step at the face. div B must stay
 at round-off everywhere, the face cells included.
 
-The open side is not checked: on this branch the particle part of the open rule is not
-written yet, so the density drops there. The half next to the inflow face is far enough from it.
+The open side is not checked here, outflow_drain_2d.py does it.
 
 Options (each one is a separate ctest):
     --order 1|2|3          interpolation order (A8; the stock is 1 cell thick at order 1, 2 above)
@@ -31,9 +30,7 @@ Options (each one is a separate ctest):
                            stock of a moved patch is drawn again (C6)
     --no-seed              no seed: each rank draws its own key base. Counts must stay right on
                            average, the run is just not reproducible (C7)
-    --final-time T         stop at T (default 2). The oblique case runs to 0.6: with an oblique
-                           B the open face (no particle rule on this branch, n drops to 0.4
-                           there) blows up at t = 1.15 (kaa, 2026-11-23), far from the inflow face
+    --final-time T         stop at T (default 2). The oblique case runs to 0.6
 
 Usage:  mpirun -n 4 python3 inflow_steady_2d.py [options]
 """
@@ -41,12 +38,12 @@ Usage:  mpirun -n 4 python3 inflow_steady_2d.py [options]
 import argparse
 
 import numpy as np
+from inflow_common import max_div_b, profile_along, wind_face
 
 import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
-
-from inflow_common import max_div_b, profile_along
+from tests.simulator import maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -116,12 +113,7 @@ def setup(args):
         interp_order=args.order,
         hyper_resistivity=0.01,
         domain_boundaries={
-            args.face: {
-                "type": "super-magnetofast-hybrid-inflow",
-                "velocity": list(V),
-                "B": list(B),
-                "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},
-            },
+            args.face: wind_face(V, B, VTH),
             opposite: {"type": "open"},
         },
         diag_options={"format": "phareh5", "options": {"dir": diag_dir, "mode": "overwrite"}},
@@ -130,24 +122,13 @@ def setup(args):
     if args.lb:
         ph.LoadBalancer(mode="nppc", tol=0.0, on_init=True, every=20)
 
-    def const(c):
-        return lambda x, y: c + 0.0 * x
-
-    protons = {
-        "charge": 1,
-        "density": const(1.0),
-        "vbulkx": const(V[0]),
-        "vbulky": const(V[1]),
-        "vbulkz": const(V[2]),
-        "vthx": const(VTH),
-        "vthy": const(VTH),
-        "vthz": const(VTH),
-        "nbr_part_per_cell": PPC,
-    }
-    if not args.no_seed:
-        protons["init"] = {"seed": 12334}
-
-    ph.MaxwellianFluidModel(bx=const(B[0]), by=const(B[1]), bz=const(B[2]), protons=protons)
+    seed = None if args.no_seed else 12334
+    ph.MaxwellianFluidModel(
+        bx=uniform(B[0]),
+        by=uniform(B[1]),
+        bz=uniform(B[2]),
+        protons=maxwellian_population(ppc=PPC, bulk=V, thermal=VTH, seed=seed),
+    )
     ph.ElectronModel(closure="isothermal", Te=0.1)
 
     n_dumps = int(round(args.final_time / (TIME_STEP * DUMP_EVERY))) + 1

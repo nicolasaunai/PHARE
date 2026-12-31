@@ -23,7 +23,7 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.pharesee.run import Run
 from pyphare.simulator.simulator import Simulator, startMPI
-from tests.simulator import SimulatorTest
+from tests.simulator import SimulatorTest, maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -32,20 +32,9 @@ standard_deviations = 4
 patch_size = 10  # of the moving hierarchies
 
 
-def uniform(value):
-    return lambda *x: value + 0.0 * x[0]
-
-
 def population(density=1.0, ppc=100, bulk=(2.0, 0.3, 0.0), thermal=1.0, mass=1):
-    return {
-        "mass": mass,
-        "charge": 1,
-        "density": density if callable(density) else uniform(density),
-        **{f"vbulk{c}": uniform(v) for c, v in zip("xyz", bulk)},
-        **{f"vth{c}": uniform(thermal) for c in "xyz"},
-        "nbr_part_per_cell": ppc,
-        "init": {"seed": int(os.environ.get("SEED", 1337))},
-    }
+    seed = int(os.environ.get("SEED", 1337))
+    return maxwellian_population(density, ppc, bulk, thermal, mass=mass, seed=seed)
 
 
 def cells_in_planet(icell, ilvl, planet):

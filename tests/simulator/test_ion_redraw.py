@@ -25,7 +25,7 @@ import pyphare.pharein as ph
 from pyphare.core.box import Box, Box1D, Box2D, Box3D
 from pyphare.pharesee.hierarchy import hierarchy_from
 from pyphare.simulator.simulator import Simulator
-from tests.simulator import SimulatorTest
+from tests.simulator import SimulatorTest, maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -33,10 +33,6 @@ border_width = {1: 5, 2: 6, 3: 7}  # by interpolation order, IonRedraw::borderWi
 cells = {1: 80, 2: 40, 3: 24}
 ppc = {1: 50, 2: 20, 3: 10}
 box_type = {1: Box1D, 2: Box2D, 3: Box3D}
-
-
-def const(value):
-    return lambda *xyz: value + np.zeros_like(xyz[0])
 
 
 class Ions:
@@ -185,18 +181,9 @@ class IonRedrawTest(SimulatorTest):
             },
             **kwargs,
         )
-        fields = {b: plasma.get(b, const(0.0)) for b in ("bx", "by", "bz")}
-        bulk = {v: plasma.get(v, const(0.0)) for v in ("vbulkx", "vbulky", "vbulkz")}
-        population = {
-            "charge": 1,
-            "density": const(1.0),
-            **bulk,
-            "vthx": const(0.3),
-            "vthy": const(0.3),
-            "vthz": const(0.3),
-            "nbr_part_per_cell": ppc[ndim],
-            "init": {"seed": 1},
-        }
+        fields = {b: plasma.get(b, uniform(0.0)) for b in ("bx", "by", "bz")}
+        bulk = [plasma.get(v, 0.0) for v in ("vbulkx", "vbulky", "vbulkz")]
+        population = maxwellian_population(ppc=ppc[ndim], bulk=bulk, thermal=0.3, seed=1)
         populations = {"protons": population}
         if second_population:
             populations["alphas"] = {**population, "charge": 2, "mass": 4, "init": {"seed": 2}}
@@ -246,7 +233,7 @@ class IonRedrawTest(SimulatorTest):
         self.simulate(
             ndim,
             interp,
-            {"bz": const(1.0), "vbulkx": const(1.0)},
+            {"bz": uniform(1.0), "vbulkx": uniform(1.0)},
             steps,
             time_step,
             refinement_boxes={f"L{i}": boxes[f"L{i}"] for i in range(nbr_levels - 1)},
@@ -274,7 +261,7 @@ class IonRedrawTest(SimulatorTest):
         self.simulate(
             1,
             1,
-            {"bz": const(1.0), "vbulkx": const(1.0)},
+            {"bz": uniform(1.0), "vbulkx": uniform(1.0)},
             steps,
             time_step,
             moments=[(quantity, "protons") for quantity in of_protons]
@@ -327,7 +314,7 @@ class IonRedrawTest(SimulatorTest):
         self.simulate(
             1,
             1,
-            {"bz": const(0.1), "vbulkx": const(wind)},
+            {"bz": uniform(0.1), "vbulkx": uniform(wind)},
             steps,
             time_step,
             moments=[("density", "protons"), ("mass_density", None), ("charge_density", None)],
@@ -363,7 +350,7 @@ class IonRedrawTest(SimulatorTest):
             self.simulate(
                 1,
                 1,
-                {"bz": const(1.0), "vbulkx": const(1.0)},
+                {"bz": uniform(1.0), "vbulkx": uniform(1.0)},
                 steps,
                 time_step,
                 moments=moments,
@@ -435,7 +422,7 @@ class IonRedrawTest(SimulatorTest):
         self.simulate(
             1,
             interp,
-            {"bx": const(1.0), "by": pulse},
+            {"bx": uniform(1.0), "by": pulse},
             steps,
             time_step,
             refinement="tagging",

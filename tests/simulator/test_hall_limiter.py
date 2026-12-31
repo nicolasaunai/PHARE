@@ -22,20 +22,12 @@ from ddt import data, ddt
 import pyphare.pharein as ph
 from pyphare.pharesee.run import Run
 from pyphare.simulator.simulator import Simulator
-from tests.simulator import SimulatorTest
+from tests.simulator import SimulatorTest, as_function, maxwellian_population
 
 ph.NO_GUI()
 
 cells, dx = 20, 0.2
 seed_amplitude = 1e-6
-
-
-def uniform(value):
-    return lambda *x: value + 0.0 * x[0]
-
-
-def as_function(value):
-    return value if callable(value) else uniform(value)
 
 
 def noise(amplitude):
@@ -109,13 +101,7 @@ class HallLimiterTest(SimulatorTest):
         ph.MaxwellianFluidModel(
             **{name: as_function(b) for name, b in zip(("bx", "by"), evolved)},
             bz=B[2] if len(B) > 2 else noise(seed),
-            protons={
-                "density": as_function(density),
-                **{f"vbulk{c}": uniform(0.0) for c in "xyz"},
-                **{f"vth{c}": uniform(thermal) for c in "xyz"},
-                "nbr_part_per_cell": ppc,
-                "init": {"seed": 1337},
-            },
+            protons=maxwellian_population(density, ppc, thermal=thermal),
         )
         ph.ElectronModel(closure="isothermal", **{"Te": 0.0, **(electrons or {})})
         final_time = nbr_steps * time_step

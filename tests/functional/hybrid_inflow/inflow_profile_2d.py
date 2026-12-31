@@ -28,11 +28,12 @@ Usage:  mpirun -n 4 python3 inflow_profile_2d.py --case yprofile [--order 1|2|3]
 import argparse
 
 import numpy as np
-from inflow_common import finite, profile_along, total_particles
+from inflow_common import finite, profile_along, total_particles, wind_face
 
 import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
+from tests.simulator import as_function, maxwellian_population
 
 ph.NO_GUI()
 
@@ -62,17 +63,8 @@ def setup(case, order):
     profile = case != "pulse"
     density = (lambda x, y: n_of_y(y) + 0.0 * x) if profile else pulse
     B = [0.0, 0.0, lambda x, y: bz_of_y(y) + 0.0 * x] if profile else [1.0, 0.0, 0.0]
-    inflow = {
-        "type": "super-magnetofast-hybrid-inflow",
-        "velocity": [V0, 0.0, 0.0],
-        "B": B,
-        "populations": {
-            "protons": {
-                "density": density,
-                "vth": [VTH] * 3 if profile else [pulse_vth] * 3,
-            }
-        },
-    }
+    wind = (V0, 0.0, 0.0)
+    inflow = wind_face(wind, B, VTH if profile else pulse_vth, density)
     if case.startswith("mask"):
         inflow["mask_layer"] = {"thickness": 12, "strength": 0.01, "ions": True}
     amr = {}
@@ -99,30 +91,15 @@ def setup(case, order):
         **amr,
     )
 
-    def const(c):
-        return lambda x, y: c + 0.0 * x
-
     ph.MaxwellianFluidModel(
-        bx=const(0.0) if profile else const(1.0),
-        by=const(0.0),
-        bz=(lambda x, y: bz_of_y(y) + 0.0 * x) if profile else const(0.0),
-        protons={
-            "charge": 1,
-            "density": (lambda x, y: n_of_y(y) + 0.0 * x)
-            if profile
-            else (lambda x, y: pulse(x, y, 0.0)),
-            "vbulkx": const(V0),
-            "vbulky": const(0.0),
-            "vbulkz": const(0.0),
-            **{
-                f"vth{c}": const(VTH)
-                if profile
-                else (lambda x, y: pulse_vth(x, y, 0.0))
-                for c in "xyz"
-            },
-            "nbr_part_per_cell": PPC,
-            "init": {"seed": 5},
-        },
+        **{f"b{c}": as_function(component) for c, component in zip("xyz", B)},
+        protons=maxwellian_population(
+            density if profile else (lambda x, y: pulse(x, y, 0.0)),
+            PPC,
+            wind,
+            VTH if profile else (lambda x, y: pulse_vth(x, y, 0.0)),
+            seed=5,
+        ),
     )
     ph.ElectronModel(closure="isothermal", Te=TE)
     dump = 0.05 if case == "pulse" else 0.25

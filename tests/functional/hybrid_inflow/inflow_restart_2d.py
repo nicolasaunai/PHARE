@@ -7,8 +7,8 @@ Hybrid inflow: a restart gives the same run. 2D, root level, MPI.
 
 The stock (the wind particles beyond the face, in levelGhostParticles) is written in the
 restart files, and it must be: a restart does not draw it again (no Init), and the first push
-after the restart needs the stock of the start of that step. So at T both runs must be equal,
-bit for bit: E, B, n, V and the domain particles.
+after the restart needs the stock of the start of that step. So at T both runs must be equal:
+E, B, n, V and the domain particles.
 
 Same setup as inflow_steady_2d.py (inflow x-lower, open x-upper, y periodic), shorter.
 
@@ -17,26 +17,24 @@ particles 1e-10). Not bit for bit: a restart stores the particles in another ord
 so the deposits are summed in another order. The exact differences are printed. A stock lost or
 drawn twice at the restart would give differences of 1e-2, not 1e-15.
 
---periodic: the same run without any physical face (all periodic), to see what a restart
-gives without the inflow.
 --functions: the face given as functions of y and t (n, Bz, vth), changing fast between T/2
 and T: the restarted run must read them at the same times as run 0 (the time of the run, not
 the time since the restart).
 
 --order 1|2|3: interpolation order (default 1).
 
-Usage:  mpirun -n 4 python3 inflow_restart_2d.py [--periodic | --functions] [--order N]
+Usage:  mpirun -n 4 python3 inflow_restart_2d.py [--functions] [--order N]
 """
 
 import argparse
+from functools import partial
 
 import numpy as np
+from inflow_common import declare_all_dumps, run_and_restart, wind_face
 
 import pyphare.pharein as ph
-from pyphare import cpp
-from pyphare.simulator.simulator import Simulator, startMPI
-
-from inflow_common import check_restarted_run
+from pyphare.simulator.simulator import startMPI
+from tests.simulator import maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -47,8 +45,6 @@ N_STEPS = 40
 T_RESTART = TIME_STEP * N_STEPS / 2
 T_END = TIME_STEP * N_STEPS
 OUT = "phare_outputs/hybrid_inflow_restart_2d"
-
-
 LY = 32 * 0.2
 
 
@@ -64,22 +60,11 @@ def face_vth(x, y, t):
     return VTH * (1.0 + t) + 0.0 * x
 
 
-def simulation(diag_dir, restart_options, periodic, functions=False, order=1):
-    ph.global_vars.sim = None
-    boundaries = {
-        "xlower": {
-            "type": "super-magnetofast-hybrid-inflow",
-            "velocity": [V0, 0.0, 0.0],
-            "B": [1.0, 0.0, 0.0],
-            "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},
-        },
-        "xupper": {"type": "open"},
-    }
+def simulation(diag_dir, restart_options, functions=False, order=1):
+    wind = (V0, 0.0, 0.0)
+    face = wind_face(wind, (1.0, 0.0, 0.0), VTH)
     if functions:
-        boundaries["xlower"]["B"] = [1.0, 0.0, face_bz]
-        boundaries["xlower"]["populations"] = {
-            "protons": {"density": face_density, "vth": [face_vth] * 3}
-        }
+        face = wind_face(wind, (1.0, 0.0, face_bz), face_vth, face_density)
     sim = ph.Simulation(
         smallest_patch_size=16,
         largest_patch_size=16,
@@ -89,72 +74,33 @@ def simulation(diag_dir, restart_options, periodic, functions=False, order=1):
         dl=(0.2, 0.2),
         interp_order=order,
         hyper_resistivity=0.01,
-        domain_boundaries={} if periodic else boundaries,
+        domain_boundaries={"xlower": face, "xupper": {"type": "open"}},
         diag_options={"format": "phareh5", "options": {"dir": diag_dir, "mode": "overwrite"}},
         restart_options=restart_options,
     )
 
-    def const(c):
-        return lambda x, y: c + 0.0 * x
-
     ph.MaxwellianFluidModel(
-        bx=const(1.0),
-        by=const(0.0),
-        bz=const(0.0),
-        protons={
-            "charge": 1,
-            "density": const(1.0),
-            "vbulkx": const(V0),
-            "vbulky": const(0.0),
-            "vbulkz": const(0.0),
-            "vthx": const(VTH),
-            "vthy": const(VTH),
-            "vthz": const(VTH),
-            "nbr_part_per_cell": 50,
-            "init": {"seed": 777},
-        },
+        bx=uniform(1.0),
+        by=uniform(0.0),
+        bz=uniform(0.0),
+        protons=maxwellian_population(ppc=50, bulk=wind, thermal=VTH, seed=777),
     )
     ph.ElectronModel(closure="isothermal", Te=0.1)
 
-    timestamps = np.array([T_END])
-    for quantity in ["E", "B"]:
-        ph.ElectromagDiagnostics(quantity=quantity, write_timestamps=timestamps)
-    for quantity in ["charge_density", "bulkVelocity"]:
-        ph.FluidDiagnostics(quantity=quantity, write_timestamps=timestamps)
-    ph.ParticleDiagnostics(quantity="domain", population_name="protons", write_timestamps=timestamps)
+    declare_all_dumps(T_END)
     return sim
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--periodic", action="store_true")
     parser.add_argument("--functions", action="store_true")
     parser.add_argument("--order", type=int, default=1, choices=(1, 2, 3))
     args = parser.parse_args()
 
-    out = OUT + ("_periodic" if args.periodic else "") + ("_functions" if args.functions else "")
-    out += f"_o{args.order}" if args.order > 1 else ""
-    dir0, dir1 = f"{out}/run0", f"{out}/run1"
-    restart_dir = f"{out}/restarts"
-
-    sim = simulation(
-        dir0, dict(dir=restart_dir, mode="overwrite", timestamps=[T_RESTART]), args.periodic,
-        args.functions,
-        args.order,
-    )
-    Simulator(sim).run().reset()
-
-    sim = simulation(
-        dir1, dict(dir=restart_dir, mode="overwrite", restart_time=T_RESTART), args.periodic,
-        args.functions,
-        args.order,
-    )
-    Simulator(sim).run().reset()
-
-    if cpp.mpi_rank() == 0:
-        label = "periodic, no inflow" if args.periodic else "inflow x-lower"
-        label += ", face as functions of y, t" if args.functions else ""
-        check_restarted_run(dir0, dir1, T_END, label + (f", order {args.order}" if args.order > 1 else ""))
+    out = OUT + ("_functions" if args.functions else "") + (f"_o{args.order}" if args.order > 1 else "")
+    label = f"inflow x-lower{', face as functions of y, t' if args.functions else ''}, order {args.order}"
+    declare = partial(simulation, functions=args.functions, order=args.order)
+    run_and_restart(declare, out, T_RESTART, T_END, label)
 
 
 if __name__ == "__main__":

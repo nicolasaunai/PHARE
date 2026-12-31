@@ -25,6 +25,7 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.pharesee.run import Run
 from pyphare.simulator.simulator import Simulator, startMPI
+from tests.simulator import maxwellian_population
 
 ph.NO_GUI()
 
@@ -33,10 +34,6 @@ time_step, nbr_steps = 0.004, 500
 strength = 10.0  # equatorial field strength / r^2
 times = time_step * nbr_steps * np.array([0.25, 0.5, 0.75, 1.0])
 few_particles, many_particles = 25, 100
-
-
-def uniform(value):
-    return lambda x, y: value + 0.0 * x
 
 
 def run(ppc, seed):
@@ -63,14 +60,7 @@ def run(ppc, seed):
         position=(8.0, 8.0), moment=(0.0, -2.0 * np.pi * strength), radius=1.5
     )
     ph.MaxwellianFluidModel(
-        protons={
-            "charge": 1,
-            "density": uniform(1.0),
-            **{f"vbulk{c}": uniform(0.0) for c in "xyz"},
-            **{f"vth{c}": uniform(0.3) for c in "xyz"},
-            "nbr_part_per_cell": ppc,
-            "init": {"seed": seed},
-        },
+        protons=maxwellian_population(ppc=ppc, thermal=0.3, seed=seed),
     )
     ph.ElectronModel(closure="isothermal", Te=0.1)
     ph.ElectromagDiagnostics(quantity="B1", write_timestamps=times)

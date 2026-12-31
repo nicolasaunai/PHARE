@@ -6,7 +6,13 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import numpy as np
-from inflow_common import field_extrema, largest_difference, max_div_b, profile_along, total_particles
+from inflow_common import (
+    field_extrema,
+    largest_difference,
+    max_div_b,
+    profile_along,
+    total_particles,
+)
 
 
 class Cells(NamedTuple):
