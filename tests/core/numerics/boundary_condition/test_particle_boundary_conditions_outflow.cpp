@@ -87,7 +87,8 @@ struct OutflowFaceNodes : testing::Test
     void apply(BoundaryLocation const location, Box<int, 2> const& box,
                ParticleBoundaryStage const stage = ParticleBoundaryStage::Moments)
     {
-        data_type data{domain, patchGhost, stock, *(&rho), F};
+        LevelGhostOwnership<2> const ghostOwnership{grow(domainBox, 1), {}}; // not read
+        data_type data{domain, patchGhost, stock, *(&rho), F, ghostOwnership};
         outflow.apply(stage, data, location, box, layout, 0.);
     }
 

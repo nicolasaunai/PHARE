@@ -6,6 +6,7 @@
 #include "core/numerics/boundary_condition/face_profile.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 #include "core/numerics/interpolator/interpolator.hpp"
+#include "core/numerics/moments/moments.hpp"
 #include "core/utilities/box/box_spans.hpp"
 #include "core/utilities/random.hpp"
 #include "core/def.hpp"
@@ -16,7 +17,6 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <ranges>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -38,10 +38,10 @@ namespace PHARE::core
  *     Init              draw the stock in the box
  *     PredictedRefill   draw the stock of the new time in the box, in a temp stock (the real one
  *                       must stay at the start of the step for the real push), kept for Refill
- *     PredictedMoments  deposit the part of the temp stock in front of the patch's own cells
+ *     PredictedMoments  deposit the temp stock of the ghost cells the patch owns
  *     Refill            empty the box, fill it again (the push left a gap at the far edge): with
  *                       the temp stock if it is for this box and this time, else with a new draw
- *     Moments           deposit the part of the stock in front of the patch's own cells
+ *     Moments           deposit the stock of the ghost cells the patch owns
  *
  * The two parts of the step match:
  *
@@ -55,8 +55,7 @@ namespace PHARE::core
  *
  * Why a temp stock after the push of copies (domain_only): the real stock is still at the start of
  * the step, so depositing it would mix two times and count twice the particles that came in (the
- * updater already deposited their pushed copies). Only the part in front of the patch's own cells
- * is deposited (frontOfOwnCells).
+ * updater already deposited their pushed copies).
  *
  * Why Refill reuses it: draws are keyed by (seed, time, population, cell), and both stages run at
  * the same new time, so a Refill draw would give exactly the particles PredictedRefill drew, in
@@ -161,13 +160,8 @@ public:
                     throw std::runtime_error(
                         "Inflow boundary: PredictedMoments without a PredictedRefill before it.");
 
-                // deposited in place, without a copy: the temp stock has no cell index, so it is
-                // filtered particle by particle
-                auto const ownBox = frontOfOwnCells(ghostBox, gridLayout.AMRBox());
-                auto inFront      = kept->particles | std::views::filter([&](auto const& p) {
-                                   return isIn(Point<int, Super::dimension>{p.iCell}, ownBox);
-                               });
-                interpolator_(inFront, data.density, data.flux, gridLayout);
+                depositOwned(interpolator_, kept->particles, data.density, data.flux, gridLayout,
+                             data.ghostOwnership);
                 break;
             }
             case ParticleBoundaryStage::Refill:
@@ -186,14 +180,12 @@ public:
                 break;
             }
             case ParticleBoundaryStage::Moments:
-            {
-                // the stock has a cell index: only the cells of ownBox are visited, copied out
-                auto const ownBox = frontOfOwnCells(ghostBox, gridLayout.AMRBox());
-                toDeposit_.clear();
-                stock.export_particles(ownBox, toDeposit_, [](auto const& p) { return p; });
-                interpolator_(toDeposit_, data.density, data.flux, gridLayout);
+                // of levelGhostParticles, the stock is what lies in ghostBox
+                stockInBox_.clear();
+                stock.export_particles(ghostBox, stockInBox_, [](auto const& p) { return p; });
+                depositOwned(interpolator_, stockInBox_, data.density, data.flux, gridLayout,
+                             data.ghostOwnership);
                 break;
-            }
             case ParticleBoundaryStage::Leavers:
                 // refined level: the updater keeps no stray (a same-level neighbour's cells are
                 // not in the level ghost layer), and a coarse-fine cell there holds split level
@@ -323,8 +315,8 @@ private:
     std::string populationName_;  //!< for the error messages
     std::uint64_t populationKey_; //!< two populations must not get the same particles
 
-    //! the particles the Moments stage deposits, kept between calls to reuse its memory
-    std::vector<particle_type> toDeposit_;
+    //! the particles the Moments stage deposits from, kept between calls to reuse its memory
+    std::vector<particle_type> stockInBox_;
 
     /** A temp stock drawn by PredictedRefill, deposited by PredictedMoments, used by the Refill
      * of the same box at the same time. One condition serves every patch of its face on this

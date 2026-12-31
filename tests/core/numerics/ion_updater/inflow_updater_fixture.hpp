@@ -236,6 +236,7 @@ struct Patch
     std::vector<std::unique_ptr<Pop>> pops;
     typename S::Ions ions;
     typename S::Boxing_t boxing;
+    LevelGhostOwnership<dim> ghostOwnership;
 
     /** what makeNonLevelGhostBoxFor gives: the patch, plus its particle ghost box cut to each
      * same-level neighbour. Nothing beyond a physical face. */
@@ -249,6 +250,12 @@ struct Patch
                 if (auto const overlap = grow(box, S::ghostWidth) * other)
                     boxes.push_back(*overlap);
         return boxes;
+    }
+
+    /** (box, id) pairs: the boxes differ, so the id never decides */
+    static auto withSameId(std::vector<typename S::Box_t> const& boxes)
+    {
+        return generate_from([](auto const& other) { return std::make_pair(other, 0); }, boxes);
     }
 
     /** where the patch is in the hierarchy, and what is in the plasma */
@@ -291,6 +298,7 @@ struct Patch
                  surroundings.isRootLevel,
                  PlanetCells<typename S::GridLayout>{surroundings.planet, layout},
                  surroundings.coveredByFinerLevel}
+        , ghostOwnership{makeLevelGhostOwnership(box, 0, withSameId(neighbours), S::ghostWidth)}
     {
         E.set_on(em.E);
         B.set_on(em.B);
@@ -364,8 +372,8 @@ struct World
         for (auto const& r : rules[ip])
         {
             auto& P = *patch.pops[r.pop];
-            typename S::Condition_t::data_type data{P.domain, P.patchGhost, P.levelGhost,
-                                                    *P.density, P.flux};
+            typename S::Condition_t::data_type data{P.domain,   P.patchGhost, P.levelGhost,
+                                                    *P.density, P.flux,       patch.ghostOwnership};
             r.condition->apply(stage, data, r.location, r.ghostBox, patch.layout, time);
         }
     }

@@ -221,8 +221,8 @@ public:
     {
         this->model_.lazyMoments.fillDensitiesAndFluxes(
             this->hierarchy_, this->model_.resourcesManager, this->model_.state.ions,
-            lvl.getLevelNumber(), [&](auto& level, double const time) {
-                this->model_.completeMomentsAtPhysicalFaces(level, time);
+            lvl.getLevelNumber(), [&](auto& level, double const time, auto const& ghostOwnership) {
+                this->model_.completeMomentsAtPhysicalFaces(level, time, ghostOwnership);
             });
     }
 

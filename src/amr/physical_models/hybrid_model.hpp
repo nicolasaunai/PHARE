@@ -162,14 +162,17 @@ public:
     /**
      * @brief Adds what the physical faces give to the density and flux of each population, once its
      * particles are deposited and before the border sums, as the time loop does.
+     * @param ghostOwnership by patch, the ghost cells whose ions it deposits
      */
-    void completeMomentsAtPhysicalFaces(level_t& level, double const time)
+    void completeMomentsAtPhysicalFaces(level_t& level, double const time,
+                                        auto const& ghostOwnership)
     {
         for (auto const& pop : state.ions)
         {
             auto faces = particleFacesOf_(pop);
             for (auto const& patch : level)
-                faces.apply(*patch, core::ParticleBoundaryStage::Moments, time);
+                faces.apply(*patch, core::ParticleBoundaryStage::Moments, time,
+                            ghostOwnership.at(patch->getGlobalId()));
         }
     }
 

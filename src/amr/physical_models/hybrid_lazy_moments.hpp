@@ -79,8 +79,8 @@ public:
     }
 
 
-    // completeAtPhysicalFaces(level, time) adds what the faces give to the deposits (ions beyond an
-    // inflow face, nodes an open face cuts)
+    // completeAtPhysicalFaces(level, time, ownership) adds what the faces give to the deposits
+    // (ions beyond an inflow face, nodes an open face cuts)
     void fillDensitiesAndFluxes(auto& hierarchy, std::shared_ptr<ResourcesManager> const& rmPtr,
                                 Ions& ions, int const levelNumber, auto&& completeAtPhysicalFaces)
     {
@@ -94,7 +94,7 @@ public:
                       keepDensitiesAndFluxes_(rm, *level, ions);
                       depositPopulations_(rm, *level, ions, ownership,
                                           [&](auto&... args) { depositDensityAndFlux_(args...); });
-                      completeAtPhysicalFaces(*level, time);
+                      completeAtPhysicalFaces(*level, time, ownership);
                       sumBorders_(densitySums_, level, time);
                       sumBorders_(fluxSums_, level, time);
                       for ([[maybe_unused]] auto& patch : rm.enumerate(*level, ions))
@@ -176,27 +176,18 @@ private:
     {
         for (auto& patch : rm.enumerate(level, ions))
         {
-            auto const layout          = layoutFromPatch<GridLayout>(*patch);
-            auto const* ghostOwnership = levelGhostOwnershipOf_(level, *patch, ownership);
+            auto const layout = layoutFromPatch<GridLayout>(*patch);
             for (auto& pop : ions)
-                deposit(pop, layout, ghostOwnership);
+                deposit(pop, layout, ownership.at(patch->getGlobalId()));
         }
     }
 
-    // none on the root level, which has no level ghost particles
-    static Ownership const* levelGhostOwnershipOf_(auto const& level, auto const& patch,
-                                                   auto const& ownership)
-    {
-        bool const hasLevelGhostParticles = level.getLevelNumber() > 0;
-        return hasLevelGhostParticles ? &ownership.at(patch.getGlobalId()) : nullptr;
-    }
-
-    // `deposit` on the domain particles, then on the level ghost particles the patch owns
-    static void forEachDepositedRange_(auto& pop, Ownership const* ghostOwnership, auto&& deposit)
+    // `deposit` on the domain particles, then on the level ghost particles the patch owns (the root
+    // level has none)
+    static void forEachDepositedRange_(auto& pop, Ownership const& ghostOwnership, auto&& deposit)
     {
         deposit(pop.domainParticles());
-        if (ghostOwnership)
-            deposit(core::owned(pop.levelGhostParticlesOld(), *ghostOwnership));
+        deposit(core::owned(pop.levelGhostParticlesOld(), ghostOwnership));
     }
 
     void keepDensitiesAndFluxes_(ResourcesManager& rm, auto& level, Ions& ions)
@@ -222,7 +213,7 @@ private:
     }
 
     void depositMomentumTensor_(auto& pop, GridLayout const& layout,
-                                Ownership const* ghostOwnership)
+                                Ownership const& ghostOwnership)
     {
         pop.momentumTensor().zero();
         forEachDepositedRange_(pop, ghostOwnership, [&](auto&& particles) {
@@ -231,7 +222,7 @@ private:
     }
 
     void depositDensityAndFlux_(auto& pop, GridLayout const& layout,
-                                Ownership const* ghostOwnership)
+                                Ownership const& ghostOwnership)
     {
         pop.particleDensity().zero();
         pop.flux().zero();
@@ -337,7 +328,7 @@ private:
     }
 
 
-    // which level ghost particles each patch of a refined level deposits
+    // which level ghost particles each patch of a level deposits
     // (core::LevelGhostOwnership), rebuilt when SAMRAI replaces the level; made of boxes only, it
     // does not hold the level
     auto const& ownershipOf_(auto& hierarchy, int const levelNumber)
@@ -347,9 +338,8 @@ private:
         if (isStill_(entry.level, level))
             return entry.ownership;
 
-        entry = LevelOwnership{level, {}};
-        if (levelNumber > 0)
-            entry.ownership = makeLevelGhostOwnershipOfLevel<GridLayout>(hierarchy, levelNumber);
+        entry = LevelOwnership{level,
+                               makeLevelGhostOwnershipOfLevel<GridLayout>(hierarchy, levelNumber)};
         return entry.ownership;
     }
 

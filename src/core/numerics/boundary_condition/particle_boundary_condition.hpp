@@ -3,11 +3,11 @@
 
 #include "core/boundary/boundary_defs.hpp"
 #include "core/data/vecfield/vecfield.hpp"
+#include "core/numerics/moments/level_ghost_ownership.hpp"
 #include "core/utilities/box/box.hpp"
 #include "core/utilities/point/point.hpp"
 #include "core/def.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -79,44 +79,6 @@ enum class ParticleBoundaryStage : int {
 
 
 /**
- * @brief The part of @p ghostBox this patch deposits: the cells in front of its own cells.
- *
- * A box of ghost cells beyond a face also covers, along the face, the cells in front of a
- * same-level neighbour (up to the ghost width). The neighbour holds the same stock there (draws
- * are keyed by cell), so if both deposited it, the border sums would count it twice. Each patch
- * therefore deposits only the cells in front of its own cells, as it does for its domain
- * particles, and the border sums give the rest.
- *
- *              neighbour  │   this patch    │  neighbour
- *     domain   ...........│.................│...........
- *     ──────────────────── face ──────────────────────────
- *     ghostBox        [ g │ o o o o o o o o │ g ]
- *     result              [ o o o o o o o o ]
- *
- * In a direction where the whole box is beyond the patch (the normal of a face, or both normals
- * of a corner box), nothing is cut. In the other directions, the box is cut to the patch.
- *
- * Same-level patches that overlap (non-owned cells) are not handled: on the root level they do
- * not happen in practice.
- */
-template<std::size_t dim>
-NO_DISCARD Box<int, dim> frontOfOwnCells(Box<int, dim> ghostBox, Box<int, dim> const& domainBox)
-{
-    for (std::size_t d = 0; d < dim; ++d)
-    {
-        bool const overlaps = ghostBox.upper[d] >= domainBox.lower[d]
-                              and ghostBox.lower[d] <= domainBox.upper[d];
-        if (overlaps)
-        {
-            ghostBox.lower[d] = std::max(ghostBox.lower[d], domainBox.lower[d]);
-            ghostBox.upper[d] = std::min(ghostBox.upper[d], domainBox.upper[d]);
-        }
-    }
-    return ghostBox;
-}
-
-
-/**
  * @brief The cells of @p box that are not in @p hole, as boxes that do not overlap.
  *
  * Direction by direction, the slabs of @p box below and above @p hole are cut off, and what is
@@ -168,7 +130,7 @@ NO_DISCARD std::vector<Box<int, dim>> boxMinus(Box<int, dim> box, Box<int, dim> 
  * @brief The cells where a stock particle of @p ghostBox may land, after one real push, inside the
  * simulation domain but in front of a same-level neighbour: the "strays".
  *
- * The ghost box of a face also covers the cells in front of a neighbour (see frontOfOwnCells). A
+ * The ghost box of a face also covers, along the face, the cells in front of a neighbour. A
  * stock particle there can move inward, across the face, into a cell of that neighbour. The
  * updater keeps it in levelGhostParticles (it is in the ghost layer and not owned), where nobody
  * would ever deposit or send it. Each condition decides what to do with it at the Leavers moment.
@@ -234,6 +196,11 @@ struct ParticleBoundaryData
     ParticleArrayT& levelGhostParticles; //!< on the root level: the stock beyond the faces
     FieldT& density;                     //!< particle density of the population
     VecFieldT& flux;                     //!< flux of the population
+
+    //! the ghost cells whose stock this patch deposits: every patch in reach of a cell holds its
+    //! stock, one of them deposits it. They hold the same particles (draws are keyed by cell),
+    //! another draw of the same plasma across a periodic seam (there the cell has two indices)
+    LevelGhostOwnership<ParticleArrayT::dimension> const& ghostOwnership;
 };
 
 

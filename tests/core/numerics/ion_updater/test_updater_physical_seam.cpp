@@ -178,7 +178,9 @@ struct Patch
     // what SolverPPC does after the real push, before the exchange
     void leavers(auto& condition)
     {
-        typename Inflow_t::data_type data{domain, patchGhost, levelGhost, *(&density), flux};
+        LevelGhostOwnership<2> const ghostOwnership{faceGhostBox(), {}}; // not read at Leavers
+        typename Inflow_t::data_type data{domain,      patchGhost, levelGhost,
+                                          *(&density), flux,       ghostOwnership};
         condition.apply(Stage::Leavers, data, BoundaryLocation::XLower, faceGhostBox(), layout,
                         0.);
     }

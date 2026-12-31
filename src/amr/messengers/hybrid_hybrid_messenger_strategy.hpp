@@ -449,12 +449,14 @@ namespace amr
             PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::applyParticleBoundaryConditions");
 
             assert(partBoundaryStrats_.size() == ions.size());
+            auto const& ownership = levelGhostOwnership_.at(level.getLevelNumber());
             for (auto& patch : level)
                 for (std::size_t i = 0; i < ions.size(); ++i)
                 {
                     // the strategies were made in the order of the populations
                     assert(partBoundaryStrats_[i]->populationName() == ions[i].name());
-                    partBoundaryStrats_[i]->apply(*patch, stage, time);
+                    partBoundaryStrats_[i]->apply(*patch, stage, time,
+                                                  ownership.at(patch->getGlobalId()));
                 }
         }
 
@@ -781,15 +783,12 @@ namespace amr
         {
             auto const level = hierarchy->getPatchLevel(levelNumber);
 
-            if (levelNumber != rootLevelNumber)
-            {
-                auto& ownership = levelGhostOwnership_[levelNumber];
-                ownership = makeLevelGhostOwnershipOfLevel<GridLayoutT>(*hierarchy, levelNumber);
-                PHARE_DEBUG_DO(checkLevelGhostOwnership<GridLayoutT>(
-                                   *hierarchy, *level, [&](auto const& patch) -> auto const& {
-                                       return ownership.at(patch.getGlobalId());
-                                   });)
-            }
+            auto& ownership = levelGhostOwnership_[levelNumber];
+            ownership       = makeLevelGhostOwnershipOfLevel<GridLayoutT>(*hierarchy, levelNumber);
+            PHARE_DEBUG_DO(checkLevelGhostOwnership<GridLayoutT>(
+                               *hierarchy, *level, [&](auto const& patch) -> auto const& {
+                                   return ownership.at(patch.getGlobalId());
+                               });)
 
             magPatchGhostsRefineSchedules[levelNumber]
                 = BalgoPatchGhost.createSchedule(level, &magneticRefinePatchStrategy_);
@@ -1401,7 +1400,8 @@ namespace amr
         RefOp_ptr levelGhostParticlesOldOp_{std::make_shared<CoarseToFineRefineOpOld>()};
         RefOp_ptr levelGhostParticlesNewOp_{std::make_shared<CoarseToFineRefineOpNew>()};
 
-        // per level and patch, the level ghost particles the patch deposits
+        // per level and patch, the level ghost particles the patch deposits: split from the coarser
+        // level, or the stock beyond an inflow face (the only ones of the root level)
         std::map<int, std::map<SAMRAI::hier::GlobalId,
                                core::LevelGhostOwnership<GridLayoutT::dimension>>>
             levelGhostOwnership_;

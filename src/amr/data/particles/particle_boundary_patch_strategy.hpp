@@ -92,9 +92,10 @@ public:
      * @param patch the patch. Nothing happens if it does not touch a physical face.
      * @param stage the moment of the step.
      * @param time the time of the step.
+     * @param ghostOwnership the ghost cells whose stock @p patch deposits.
      */
     void apply(SAMRAI::hier::Patch const& patch, core::ParticleBoundaryStage const stage,
-               double const time)
+               double const time, core::LevelGhostOwnership<dimension> const& ghostOwnership)
     {
         assertIDsSet_();
 
@@ -109,9 +110,12 @@ public:
                 // the data is reached only here, so a face with nothing to do costs nothing
                 auto& particles = getParticlesData_(patch);
                 auto flux       = vecfield_data_type::getTensorField(patch, fluxId_);
-                data_type data{particles.domainParticles, particles.patchGhostParticles,
+                data_type data{particles.domainParticles,
+                               particles.patchGhostParticles,
                                particles.levelGhostParticles,
-                               *field_data_type::getField(patch, densityId_), flux};
+                               *field_data_type::getField(patch, densityId_),
+                               flux,
+                               ghostOwnership};
 
                 // from the patch: the layout kept in the data has dx = 1 after a restart (see
                 // FieldRefinePatchStrategy)

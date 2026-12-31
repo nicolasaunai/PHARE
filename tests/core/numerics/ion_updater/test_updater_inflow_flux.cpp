@@ -187,7 +187,8 @@ struct Patch
 
     void rule(Stage const stage, double const time)
     {
-        Inflow_t::data_type data{domain, patchGhost, levelGhost, *density, flux};
+        LevelGhostOwnership<1> const alone{stockBox, {}};
+        Inflow_t::data_type data{domain, patchGhost, levelGhost, *density, flux, alone};
         inflow.apply(stage, data, BoundaryLocation::XLower, stockBox, layout, time);
     }
 

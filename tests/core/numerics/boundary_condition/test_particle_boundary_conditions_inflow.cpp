@@ -22,25 +22,6 @@
 using namespace PHARE::core;
 
 
-TEST(FrontOfOwnCells, cutsAFaceBoxToThePatchAlongTheFace)
-{
-    Box<int, 2> const domain{{0, 0}, {9, 7}};
-    // x-lower face, ghost width 1: it also covers the cells in front of the neighbours (y=-1, 8)
-    Box<int, 2> const faceBox{{-1, -1}, {-1, 8}};
-
-    EXPECT_EQ((Box<int, 2>{{-1, 0}, {-1, 7}}), frontOfOwnCells(faceBox, domain));
-}
-
-TEST(FrontOfOwnCells, keepsACornerBoxWhole)
-{
-    Box<int, 2> const domain{{0, 0}, {9, 7}};
-    Box<int, 2> const cornerBox{{-2, -2}, {-1, -1}}; // beyond x-lower and y-lower
-
-    EXPECT_EQ(cornerBox, frontOfOwnCells(cornerBox, domain));
-}
-
-
-
 TEST(BoxMinus, givesTheCellsOutsideTheHoleOnce)
 {
     Box<int, 2> const box{{0, 0}, {9, 9}};
@@ -123,6 +104,13 @@ struct InflowMoments2D : testing::Test
     // x-lower face, with the cells in front of the neighbours along y
     Box<int, 2> const ghostBox{{-1, -1}, {-1, static_cast<int>(nCellsY2D)}};
 
+    // the cells beyond the face that this patch deposits: all but those within reach of its lower
+    // neighbour along y
+    Box<int, 2> const lowerNeighbour{{0, -static_cast<int>(nCellsY2D)},
+                                     {static_cast<int>(nCellsX2D) - 1, -1}};
+    LevelGhostOwnership<2> const ghostOwnership = makeLevelGhostOwnership(
+        layout.AMRBox(), 1, std::vector{std::make_pair(lowerNeighbour, 0)}, 1);
+
     InflowT inflow{density, {1., 0., 0.}, {.3, .3, .3}, ParticleBoundaryInfo{"protons", ppc, 42}};
 
     struct Moments
@@ -152,7 +140,7 @@ struct InflowMoments2D : testing::Test
 
     data_type dataOf(Arrays& a, Moments& m)
     {
-        return data_type{a.domain, a.patchGhost, a.stock, *(&m.rho), m.F};
+        return data_type{a.domain, a.patchGhost, a.stock, *(&m.rho), m.F, ghostOwnership};
     }
 
     void apply(ParticleBoundaryStage stage, Arrays& a, Moments& m, double const t = time)
@@ -261,7 +249,7 @@ TEST_F(InflowMoments2D, predictedMomentsNeedsAPredictedRefillAtTheSameTime)
 //     Init             stock = cells(ghost box) x ppc particles, ppc in each cell, weight n / ppc
 //     PredictedRefill  the real stock is not touched (bit for bit)
 //     Refill x K       still one stock: the box never holds two
-//     Moments          sum of rho = n x (cells in front of the patch), sum of F = that x V
+//     Moments          sum of rho = n x (cells beyond the face the patch owns), sum of F = that x V
 TEST_F(InflowMoments2D, initDrawsPpcParticlesOfWeightNOverPpcInEachCellOfTheBox)
 {
     Arrays arrays{particleBox};
@@ -326,36 +314,35 @@ TEST_F(InflowMoments2D, momentsDepositsTheDensityAndTheFluxOfTheWind)
     apply(ParticleBoundaryStage::Moments, arrays, moments);
 
     // the weights of a particle sum to 1 over the nodes: the sum over the nodes is the sum over
-    // the particles deposited (the cells in front of the patch only)
+    // the particles deposited (the cells the patch owns only)
     auto const sum = [](auto const& field) {
         double s = 0.;
         for (std::size_t i = 0; i < field.size(); ++i)
             s += field.data()[i];
         return s;
     };
-    double const cells = nCellsY2D;
+    std::vector<Particle<2>> owned;
+    std::ranges::copy_if(arrays.stock, std::back_inserter(owned),
+                         [&](auto const& particle) { return ghostOwnership.owns(particle.iCell); });
+    double const cells = static_cast<double>(owned.size()) / ppc;
+    // of the nCellsY2D + 2 cells beyond the face, the two at the lower end are in reach of the
+    // neighbour, which comes first
+    ASSERT_EQ(nCellsY2D, cells);
     EXPECT_NEAR(density * cells, sum(moments.rho), 1e-10);
 
-    // exact, no noise: the deposit is the sum of w v over the particles in front of the patch.
+    // exact, no noise: the deposit is the sum of w v over the particles owned.
     // A particle lost, counted twice or deposited with a wrong weight shows at 1e-10.
-    auto const ownBox = frontOfOwnCells(ghostBox, layout.AMRBox());
     std::array<double, 3> wv{0., 0., 0.};
-    std::size_t deposited = 0;
-    for (auto const& p : arrays.stock)
-        if (isIn(p.iCell, ownBox))
-        {
-            ++deposited;
-            for (std::size_t c = 0; c < 3; ++c)
-                wv[c] += p.weight * p.v[c];
-        }
-    ASSERT_EQ(ownBox.size() * ppc, deposited);
+    for (auto const& particle : owned)
+        for (std::size_t c = 0; c < 3; ++c)
+            wv[c] += particle.weight * particle.v[c];
     for (std::size_t c = 0; c < 3; ++c)
         EXPECT_NEAR(wv[c], sum(moments.F[c]), 1e-10) << "component " << c;
 
     // statistical: those particles are a Maxwellian of mean V = (1, 0, 0), vth = 0.3. The sum of
     // F is n cells <v>, and <v> over N = 400 particles has the noise vth / sqrt(N) = 0.015, so
     // sigma(sum F) = n cells 0.015 = 0.24. Bound: 3 sigma.
-    double const sigma = density * cells * 0.3 / std::sqrt(static_cast<double>(deposited));
+    double const sigma = density * cells * 0.3 / std::sqrt(static_cast<double>(owned.size()));
     EXPECT_NEAR(density * cells * 1., sum(moments.F[0]), 3. * sigma);
     EXPECT_NEAR(0., sum(moments.F[1]), 3. * sigma);
     EXPECT_NEAR(0., sum(moments.F[2]), 3. * sigma);
@@ -377,7 +364,8 @@ std::vector<ParticleArray<2>::value_type> drawOnce(double const time, std::strin
     ParticleArray<2> domain{box}, patchGhost{box}, stock{box};
     Grid2D rho{"rho", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho)};
     UsableTensorField<2, 1> F{"F", layout, HybridQuantity::Vector::V};
-    InflowT::data_type data{domain, patchGhost, stock, *(&rho), F};
+    LevelGhostOwnership<2> const ownsAll{box, {}};
+    InflowT::data_type data{domain, patchGhost, stock, *(&rho), F, ownsAll};
     inflow.apply(ParticleBoundaryStage::Init, data, BoundaryLocation::XLower, ghostBox, layout,
                  time);
     return {stock.begin(), stock.end()};
