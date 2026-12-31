@@ -9,7 +9,7 @@
 //
 // Each step calls the inflow rule as SolverPPC does: PredictedMoments (after the push of copies,
 // which draws the stock of the new time and keeps it), then the real push, then Refill (which
-// reuses that kept stock), Moments, Leavers. E = B = 0, so the particles go in straight lines,
+// reuses that kept stock), Moments. E = B = 0, so the particles go in straight lines,
 // and none leaves the domain during the run.
 //
 // The physics: through a face, a drifting Maxwellian (density n, drift u along the normal,
@@ -163,7 +163,7 @@ struct Patch
         , levelGhostNew{grow(patchBox, mapMargin)}
         , pack{"protons", &domain, &patchGhost, &levelGhost, &levelGhostOld, &levelGhostNew}
         // no neighbour: nonLevelGhostBox is the patch itself
-        , boxing{layout, {patchBox}, {}, true} // root level: levelGhost is the stock
+        , boxing{layout, {patchBox}}
     {
         E.set_on(em.E);
         B.set_on(em.B);
@@ -202,7 +202,6 @@ struct Patch
         updater.updatePopulations(ions, em, boxing, dt, UpdaterMode::all);
         rule(Stage::Refill, newTime);
         rule(Stage::Moments, newTime);
-        rule(Stage::Leavers, newTime);
         patchGhost.clear(); // the exchange empties it
     }
 };

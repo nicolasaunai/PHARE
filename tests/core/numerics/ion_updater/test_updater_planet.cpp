@@ -89,7 +89,7 @@ TEST(PlanetInTheTrialPush, takesTheDomainIonsOutOfTheMomentsWithoutCountingThem)
 TEST(PlanetInTheTrialPush, takesTheLevelGhostIonsOutOfTheMomentsWithoutCountingThem)
 {
     // the planet starts on the first column of the refined patch
-    Patch_t patch{dict, {{7, 0}, {19, 19}}, {}, {.isRootLevel = false, .planet = planet}};
+    Patch_t patch{dict, {{7, 0}, {19, 19}}, {}, {.planet = planet}};
     patch.pops[0]->levelGhost.push_back(enteringThePlanet());
     patch.push(dt, UpdaterMode::domain_only);
 
@@ -138,7 +138,7 @@ TEST(PlanetInTheRealPush, absorbsAnIonLeavingForTheNeighbourBeforeItIsSent)
 
 TEST(PlanetInTheRealPush, leavesTheCountToTheCoarserLevelOutOfTheRefinedOne)
 {
-    Patch_t patch{dict, {{0, 0}, {6, 19}}, {}, {.isRootLevel = false, .planet = planet}};
+    Patch_t patch{dict, {{0, 0}, {6, 19}}, {}, {.planet = planet}};
     patch.pops[0]->domain.push_back(enteringThePlanet());
     patch.push(dt, UpdaterMode::all);
 
@@ -166,7 +166,7 @@ TEST(PlanetInTheRealPush, countsOnceTheLevelGhostIonHeldByTwoPatches)
 {
     // the ghost cell (6, 9) is shared, the ion goes into the cell (7, 9) of the lower patch
     Box_t const lower{{7, 0}, {19, 9}}, upper{{7, 10}, {19, 19}};
-    Surrounding const refined{.isRootLevel = false, .planet = planet};
+    Surrounding const refined{.planet = planet};
     Patch_t patches[]{{dict, lower, {lower, upper}, refined},
                       {dict, upper, {lower, upper}, refined}};
     auto ion     = enteringThePlanet();
@@ -184,7 +184,7 @@ TEST(PlanetInTheRealPush, countsOnceTheLevelGhostIonHeldByTwoPatches)
 TEST(PlanetInTheRealPush, removesTheIonsOfTheGhostLayerWithoutCountingThem)
 {
     // the ghost row y = 13, beyond the refined patch, crosses the planet too
-    Patch_t patch{dict, {{0, 0}, {19, 12}}, {}, {.isRootLevel = false, .planet = planet}};
+    Patch_t patch{dict, {{0, 0}, {19, 12}}, {}, {.planet = planet}};
     Particle_t const ion{0.25, {9, 13}, {0.3, 0.5}, {vx, 0., 0.}};
     ASSERT_TRUE(PlanetCells(planet, patch.layout)(ion.iCell));
     patch.pops[0]->levelGhost.push_back(ion);

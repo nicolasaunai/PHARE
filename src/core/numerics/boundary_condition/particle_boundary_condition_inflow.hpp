@@ -49,10 +49,6 @@ namespace PHARE::core
  *                       refill                      deposit
  *     push of copies    PredictedRefill → temp      PredictedMoments ← temp
  *     real push         Refill ← temp → stock       Moments ← stock
- *     Leavers           erase the strays: stock particles the real push took into a neighbour's
- *                       cells. The neighbour drew the same particle (same key), and took it into
- *                       its domain or keeps it in its own front; this copy would be counted twice
- *                       if it came back (see strayBoxes)
  *
  * Why a temp stock after the push of copies (domain_only): the real stock is still at the start of
  * the step, so depositing it would mix two times and count twice the particles that came in (the
@@ -145,15 +141,6 @@ public:
             case ParticleBoundaryStage::Refill: refill_(stock, ghostBox, gridLayout, time); break;
             case ParticleBoundaryStage::Moments:
                 deposit_(particlesIn_(stock, ghostBox), data, gridLayout);
-                break;
-            case ParticleBoundaryStage::Leavers:
-                // refined level: the updater keeps no stray (a same-level neighbour's cells are
-                // not in the level ghost layer), and a coarse-fine cell there holds split level
-                // ghosts that must stay
-                if (gridLayout.levelNumber() > 0)
-                    break;
-                for (auto const& strays : strayBoxes(ghostBox, gridLayout.AMRBox()))
-                    stock.erase_in(strays);
                 break;
         }
     }

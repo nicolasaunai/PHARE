@@ -125,10 +125,7 @@ TEST(AnIonSource, createsTheMassOfItsRateOnEachLevel)
     {
         int const ratio = 1 << level, nbrSteps = 25 * ratio * ratio;
         double const timeStep = dt / (ratio * ratio);
-        Patch_t patch{dict,
-                      {{0, 0}, {20 * ratio - 1, 20 * ratio - 1}},
-                      {},
-                      {.isRootLevel = level == 0, .level = level}};
+        Patch_t patch{dict, {{0, 0}, {20 * ratio - 1, 20 * ratio - 1}}, {}, {.level = level}};
 
         double nbrExpected = 0., variance = 0.;
         for_each_point(patch.box, [&](auto const& cell) {
@@ -261,7 +258,7 @@ TEST(AnIonSource, createsOtherIonsForEachSeedStepLevelAndPopulation)
 {
     auto const dict = dictWith(uniformRate, {"sodium", "helium"});
     Patch_t patch{dict, wholeDomain}, later{dict, wholeDomain},
-        finer{dict, wholeDomain, {}, {.isRootLevel = false, .level = 1}};
+        finer{dict, wholeDomain, {}, {.level = 1}};
     auto const dictWithOtherSeed = dictWith(uniformRate, {"sodium", "helium"}, 13);
     Patch_t reseeded{dictWithOtherSeed, wholeDomain};
     Births_t{patch.ions, patch.boxing}.create(patch.ions, 0., dt);

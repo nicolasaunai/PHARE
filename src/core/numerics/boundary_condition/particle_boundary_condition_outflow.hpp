@@ -15,8 +15,8 @@ namespace PHARE::core
  * @brief Particle boundary condition for an outflow boundary (hybrid side of the "open" type):
  * particles leave, nothing comes back.
  *
- * Leavers. The ion updater does the work at the real push: a domain particle that crosses the face
- * lands in a ghost cell beyond it, which is not in the non-level-ghost box (nothing beyond a
+ * Particles. The ion updater does the work at the real push: a domain particle that crosses the
+ * face lands in a ghost cell beyond it, which is not in the non-level-ghost box (nothing beyond a
  * physical face is), so it is erased with the other particles that left the domain, and it is not
  * deposited. One case is left to this condition: a stock particle of an inflow face next to this
  * one, which drifts along that face and beyond this one. The updater keeps it, for it is still in a

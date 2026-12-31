@@ -13,21 +13,19 @@
 // stock cell [-1, 5] (in front of Q) is also in P's ghost box, and both patches hold the same
 // stock particle there (draws are keyed by cell). Same for [-1, 4].
 //
-// After the real push the updater keeps, in levelGhostParticles, a stock particle that landed in a
-// neighbour's cells (a "stray", see strayBoxes). At the Leavers moment the inflow rule erases its
-// strays (the neighbour has the same particle). An outflow face keeps no stock: the last test
-// checks that a domain particle crossing it near the seam is erased, by both patches.
+// A stock particle that lands in a neighbour's cells is the neighbour's, which has the same
+// particle: the updater erases this copy at the real push. An outflow face keeps no stock: the last
+// test checks that a domain particle crossing it near the seam is erased, by both patches.
 //
-// The test pushes with the real IonUpdater (E = B = 0, straight lines), calls the rules at the
-// Leavers moment as SolverPPC does, and stands in for the SAMRAI particle exchange: what a patch
-// gets from its neighbour is what the neighbour put in patchGhostParticles in the patch's cells.
+// The test pushes with the real IonUpdater (E = B = 0, straight lines), and stands in for the
+// SAMRAI particle exchange: what a patch gets from its neighbour is what the neighbour put in
+// patchGhostParticles in the patch's cells.
 // A particle is tracked by its unique weight.
 
 #include "phare_core.hpp"
 #include "simulator/simulator_def.hpp"
 
 #include "core/data/ions/ion_population/particle_pack.hpp"
-#include "core/numerics/boundary_condition/particle_boundary_condition_inflow.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition_outflow.hpp"
 #include "core/numerics/ion_updater/ion_updater.hpp"
 #include "core/utilities/box/box.hpp"
@@ -61,7 +59,6 @@ using Boxing_t      = UpdaterSelectionBoxing<IonUpdater_t, GridLayout>;
 using Box_t         = Box<int, dim>;
 using Particle_t    = ParticleArray::value_type;
 using Field_t       = Grid::field_type;
-using Inflow_t      = ParticleBoundaryConditionInflow<ParticleArray, Field_t, GridLayout>;
 using Outflow_t     = ParticleBoundaryConditionOutflow<ParticleArray, Field_t, GridLayout>;
 using Stage         = ParticleBoundaryStage;
 
@@ -138,10 +135,7 @@ struct Patch
         , pack{"protons", &domain, &patchGhost, &levelGhost, &levelGhostOld, &levelGhostNew}
         // what makeNonLevelGhostBoxFor gives: the patch, plus its particle ghost box cut to the
         // same-level neighbour. Nothing beyond the physical face.
-        , boxing{layout,
-                 {box, *(grow(box, GridLayout::options.particle_ghost_width) * neighbour)},
-                 {},
-                 true} // root level: levelGhost is the stock
+        , boxing{layout, {box, *(grow(box, GridLayout::options.particle_ghost_width) * neighbour)}}
     {
         E.set_on(em.E);
         B.set_on(em.B);
@@ -169,31 +163,9 @@ struct Patch
         updater.updatePopulations(ions, em, boxing, dt, UpdaterMode::all);
     }
 
-    // the cells of this patch's x-lower face ghost box: what Refill empties (erase_in)
-    Box_t faceGhostBox() const
-    {
-        return Box_t{{-1, layout.AMRBox().lower[1] - 1}, {-1, layout.AMRBox().upper[1] + 1}};
-    }
-
-    // what SolverPPC does after the real push, before the exchange
-    void leavers(auto& condition)
-    {
-        LevelGhostOwnership<2> const ghostOwnership{faceGhostBox(), {}}; // not read at Leavers
-        typename Inflow_t::data_type data{domain,      patchGhost, levelGhost,
-                                          *(&density), flux,       ghostOwnership};
-        condition.apply(Stage::Leavers, data, BoundaryLocation::XLower, faceGhostBox(), layout,
-                        0.);
-    }
-
     // what the exchange does after sending
     void exchanged() { patchGhost.clear(); }
 };
-
-Inflow_t makeInflow()
-{
-    return Inflow_t{1., {0., 0., 0.}, {.1, .1, .1}, ParticleBoundaryInfo{"protons", 1, 1}};
-}
-
 
 std::size_t countTracked(auto const& particles, auto&& where)
 {
@@ -245,28 +217,15 @@ TEST(StockParticleNearASeam, entersTheNeighbourOnce)
     EXPECT_EQ(0u, countTracked(P.domain));
     EXPECT_EQ(0u, exchanged(P, boxQ)); // P did not send it: it was never P's domain particle
 
-    // but the updater keeps P's copy: [0, 5] is in P's ghost layer. Refill would not erase it
-    // there: it is not in the face ghost box
-    EXPECT_EQ(1u, countTracked(P.levelGhost));
-    for (auto const& p : P.levelGhost)
-        if (p.weight == tracked)
-        {
-            EXPECT_FALSE(isIn(p.iCell, P.faceGhostBox()));
-        }
-
-    // the inflow rule erases it at the Leavers moment
-    auto inflow = makeInflow();
-    P.leavers(inflow);
-    Q.leavers(inflow);
+    // the updater erased P's copy
     EXPECT_EQ(0u, countTracked(P.levelGhost));
-    EXPECT_EQ(1u, countTracked(Q.domain));
 }
 
 
 
 // Same start, then the particle turns back into P (here: vy flips for every copy, as a field
-// would do it to all of them). P then gets the particle twice: from Q through the exchange, and
-// from its own stale stock copy, exported to its domain by the updater.
+// would do it to all of them). P gets it from Q through the exchange, and must not have kept its
+// own copy: the updater would export it to P's domain as well.
 TEST(StockParticleNearASeam, turnsBackIntoThePatchItCameFromAndIsCountedOnce)
 {
     Patch P{boxP, boxQ};
@@ -276,12 +235,9 @@ TEST(StockParticleNearASeam, turnsBackIntoThePatchItCameFromAndIsCountedOnce)
     P.levelGhost.push_back(s);
     Q.levelGhost.push_back(s);
 
-    // step 1: into Q's cell [0, 5]. Then the Leavers moment, then the exchange
+    // step 1: into Q's cell [0, 5]. Then the exchange
     P.push();
     Q.push();
-    auto inflow = makeInflow();
-    P.leavers(inflow);
-    Q.leavers(inflow);
     P.exchanged();
     Q.exchanged();
 

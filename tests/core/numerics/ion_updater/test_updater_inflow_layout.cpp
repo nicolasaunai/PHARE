@@ -1,6 +1,6 @@
 // The inflow face does not depend on where the patch borders fall, and leaves the ghost cells
 // clean. 2D, order 1 and 2, real IonUpdater, E = B = 0, each step played as SolverPPC does it
-// (push of copies, real push, Refill, Moments, Leavers, exchange: see inflow_updater_fixture.hpp).
+// (push of copies, real push, Refill, Moments, exchange: see inflow_updater_fixture.hpp).
 //
 // Domain: cells x in [0, 19], y in [0, 15], empty at the start, inflow face x-lower, open faces
 // y-lower and y-upper. Cut in three ways:
@@ -58,7 +58,7 @@ struct InflowWorld
 {
     using S = Setup2D<interp>;
 
-    // vth large along y: many stock particles cross into the neighbour's cells (strays)
+    // vth large along y: many stock particles cross into the neighbour's cells
     typename S::Inflow_t inflow{
         1., {0.5, 0.3, 0.}, {1., 2., 1.}, ParticleBoundaryInfo{"protons", ppc, 1234}};
     ParticleBoundaryConditionOutflow<typename S::ParticleArray, typename S::Field_t,
@@ -153,7 +153,7 @@ TYPED_TEST(InflowLayout, theParticlesThatComeInDoNotDependOnThePatches)
 
 // C2: after each step, in every patch that touches the face:
 //   - the stock (levelGhostParticles) is exactly one draw: cells(face ghost box) x ppc particles,
-//     all inside the face ghost box (no stray left in a neighbour's cells);
+//     all inside the face ghost box (none left in a neighbour's cells);
 //   - no domain particle outside the patch;
 //   - no patch ghost particle beyond the face (the exchange would send it nowhere).
 TYPED_TEST(InflowLayout, theGhostCellsHoldOnlyTheStockAfterEachStep)
@@ -175,7 +175,6 @@ TYPED_TEST(InflowLayout, theGhostCellsHoldOnlyTheStockAfterEachStep)
             p->push(world.dt, UpdaterMode::all);
         world.applyAll(ParticleBoundaryStage::Refill, t);
         world.applyAll(ParticleBoundaryStage::Moments, t);
-        world.applyAll(ParticleBoundaryStage::Leavers, t);
 
         for (std::size_t ip = 0; ip < world.patches.size(); ++ip)
         {

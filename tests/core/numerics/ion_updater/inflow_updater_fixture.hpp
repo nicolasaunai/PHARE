@@ -8,7 +8,6 @@
 //
 //     push of copies (domain_only)   PredictedRefill, PredictedMoments
 //     real push (all)                Refill, Moments
-//                                    Leavers
 //     exchange (stand-in)            a patch ghost particle in a neighbour's cells goes to the
 //                                    neighbour's domain; all patch ghosts are then emptied
 //
@@ -261,7 +260,6 @@ struct Patch
     /** where the patch is in the hierarchy, and what is in the plasma */
     struct Surroundings
     {
-        bool isRootLevel = true;
         std::optional<Planet<dim>> planet{};
         std::vector<typename S::Box_t> coveredByFinerLevel{};
         std::vector<typename S::Box_t> nonOwnedBoxes{};
@@ -295,7 +293,6 @@ struct Patch
         , boxing{layout,
                  nonLevelGhostBoxes(box, neighbours),
                  surroundings.nonOwnedBoxes,
-                 surroundings.isRootLevel,
                  PlanetCells<typename S::GridLayout>{surroundings.planet, layout},
                  surroundings.coveredByFinerLevel}
         , ghostOwnership{makeLevelGhostOwnership(box, 0, withSameId(neighbours), S::ghostWidth)}
@@ -402,7 +399,6 @@ struct World
             p->push(dt, UpdaterMode::all);
         applyAll(Stage::Refill, newTime);
         applyAll(Stage::Moments, newTime);
-        applyAll(Stage::Leavers, newTime);
         exchange();
     }
 

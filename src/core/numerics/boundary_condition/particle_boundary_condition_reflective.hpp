@@ -22,11 +22,11 @@ public:
     using Super     = IParticleBoundaryCondition<ParticleArrayT, FieldT, GridLayoutT>;
     using data_type = Super::data_type;
 
-    /** @brief Reflective acts at PredictedMoments, Moments and Leavers. */
+    /** @brief Reflective acts at PredictedMoments and Moments. */
     bool actsAt(ParticleBoundaryStage const stage) const override
     {
         return stage == ParticleBoundaryStage::PredictedMoments
-               or stage == ParticleBoundaryStage::Moments or stage == ParticleBoundaryStage::Leavers;
+               or stage == ParticleBoundaryStage::Moments;
     }
 
     ParticleBoundaryConditionType getType() const override
@@ -45,10 +45,8 @@ public:
             case ParticleBoundaryStage::Moments:
                 // TODO: make density and flux symmetric about the face: add each ghost node
                 // to its mirror node inside, then copy the result back to the ghost node.
-                break;
-            case ParticleBoundaryStage::Leavers:
-                // TODO: mirror the particles that just left through the face, and move those
-                // that land in the patch back to domainParticles.
+                // TODO: mirror the particles that leave through the face, which the updater
+                // erases.
                 break;
             case ParticleBoundaryStage::PredictedRefill:
             case ParticleBoundaryStage::Refill: break; // reflective does not act then

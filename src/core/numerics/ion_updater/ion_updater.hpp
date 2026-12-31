@@ -164,9 +164,6 @@ struct UpdaterSelectionBoxing
     std::vector<Box_t> const nonLevelGhostBox;
     // domain cells owned by an overlapping same-level patch, usually empty
     std::vector<Box_t> const nonOwnedBoxes{};
-    // true on the root level: there, levelGhostParticles is the stock beyond the physical faces,
-    // not particles split from a coarser level (see inLevelGhostLayer)
-    bool const levelGhostIsStock = false;
     // an ion pushed into one of these cells is absorbed: inOwnedDomain, inNonLevelGhostBox and
     // inLevelGhostLayer reject it
     PlanetCells<GridLayout> const insidePlanet{};
@@ -230,26 +227,16 @@ struct UpdaterSelectionBoxing
               });
           };
 
-    // the level ghost particles to keep after the real push.
-    // Refined level: the ghost cells outside the level. Cells of a same-level neighbour's domain
-    // are excluded: a level ghost particle entering one is that neighbour's (it holds its own
-    // copy, split from the same coarse particle).
-    // Root level: the ghost cells outside the domain, so a stock particle entering a same-level
-    // neighbour's cells (a "stray") is kept. Not every stock has a copy on the neighbour (a
-    // Daughton draw): the face condition decides at the Leavers moment
-    // whether to erase the stray (inflow: the neighbour drew the same particle) or to hand it
-    // to the neighbour.
-    Selector_t const inLevelGhostLayer =
-        [ghostBox = ghostBox, domainBox = domainBox, nonLevelGhostBox = nonLevelGhostBox,
-         levelGhostIsStock = levelGhostIsStock, insidePlanet = insidePlanet](auto& particleRange) {
-            return particleRange.array().partition(particleRange, [&](auto const& cell) {
-                if (insidePlanet(cell))
-                    return false;
-                if (levelGhostIsStock)
-                    return isIn(cell, ghostBox) and !isIn(cell, domainBox);
-                return isIn(cell, ghostBox) and !isIn(cell, nonLevelGhostBox);
-            });
-        };
+    // the level ghost particles to keep after the real push: those still in a ghost cell that no
+    // patch of the level covers, outside the level or beyond a physical face. One that enters the
+    // domain of a same-level neighbour is that neighbour's, which holds its own copy: split from
+    // the same coarse particle, or drawn beyond the face with the same key.
+    Selector_t const inLevelGhostLayer = [ghostBox = ghostBox, nonLevelGhostBox = nonLevelGhostBox,
+                                          insidePlanet = insidePlanet](auto& particleRange) {
+        return particleRange.array().partition(particleRange, [&](auto const& cell) {
+            return isIn(cell, ghostBox) and !isIn(cell, nonLevelGhostBox) and !insidePlanet(cell);
+        });
+    };
 
     Selector_t const outsideGhostBox = [ghostBox = ghostBox](auto& particleRange) {
         return particleRange.array().partition(

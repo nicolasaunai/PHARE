@@ -230,7 +230,6 @@ private:
                     amr::to_string(patch->getGlobalId()),
                     Boxing_t{layout, amr::makeNonLevelGhostBoxFor<GridLayout>(*patch, neighbors),
                              amr::makeNonOwnedBoxesFor<GridLayout::dimension>(*patch, neighbors),
-                             level->getLevelNumber() == 0,
                              core::PlanetCells<GridLayout>{model.planet, layout},
                              coveredByFinerLevel});
                 !suc)
@@ -797,9 +796,6 @@ void SolverPPC<HybridModel, AMR_Types>::exchangeLeavingIons_(level_t& level, Hyb
                     if (!boxesOf_(*patch).isOwned(particle.iCell))
                         throw std::runtime_error("domain particle outside owned cells");
     })
-
-    // must come before fillIonGhostParticles, which empties patchGhostParticles
-    model.applyParticleBoundaryConditions(level, core::ParticleBoundaryStage::Leavers, newTime);
 
     fromCoarser.fillIonGhostParticles(ions, level, newTime);
 
