@@ -118,21 +118,26 @@ struct IonDrift
         return S > 0 ? ne / S : 0.;
     }
 
-    // G on every node
+    // G on every node, both of its sums from the populations, as w: under a finer level
+    // ions.chargeFlux() is not the sum of theirs, and G would not be 0 without drift
     template<typename Ions, typename VecField>
     static void drift(Ions const& ions, VecField& G)
     {
-        auto const& Fq = ions.chargeFlux();
-
         for (std::size_t i = 0; i < ions.chargeDensity().size(); ++i)
         {
             auto const w = weightAt(ions, i);
-            auto Q2      = std::array{0., 0., 0.}; // sum_k q_k^2 F_k
+            std::array sumQ2F{0., 0., 0.}; // sum_s q_s^2 F_s
+            std::array sumQF{0., 0., 0.};  // sum_k q_k F_k
             for (auto const& pop : ions)
                 for (std::size_t c = 0; c < 3; ++c)
-                    Q2[c] += pop.charge() * pop.charge() * pop.flux()[c].data()[i];
+                {
+                    auto const q = pop.charge();
+                    auto const F = pop.flux()[c].data()[i];
+                    sumQ2F[c] += q * q * F;
+                    sumQF[c] += q * F;
+                }
             for (std::size_t c = 0; c < 3; ++c)
-                G[c].data()[i] = w * Q2[c] - Fq[c].data()[i];
+                G[c].data()[i] = w * sumQ2F[c] - sumQF[c];
         }
     }
 };

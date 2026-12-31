@@ -453,6 +453,35 @@ TYPED_TEST(IonFrictionTest, WeightIsBoundedWhenTheTotalDensityComesFromTheFinerL
 
 
 
+// on such a coarse level the charge flux comes from the finer particles too. Populations that move
+// together have no drift, whatever the difference between the moments of the two levels
+TYPED_TEST(IonFrictionTest, IonDriftIsZeroWithoutDriftWhenTheTotalFluxComesFromTheFinerLevel)
+{
+    auto constexpr finerOverCoarse = 1.1;
+    auto const V                   = std::array{6., -2., 0.5};
+
+    auto const ionsPtr = this->ions({1., 2.}); // noisy densities
+    auto& ions         = *ionsPtr;
+    for (auto& pop : ions.pops)
+        for (std::size_t c = 0; c < 3; ++c)
+            this->layout.evalOnGhostBox(
+                pop.n, [&](auto const&... ijk) { pop.F[c](ijk...) = pop.n(ijk...) * V[c]; });
+    this->sumMoments(ions);
+    for (auto& value : ions.ne)
+        value *= finerOverCoarse;
+    for (auto& component : ions.Fq)
+        for (auto& value : component)
+            value *= finerOverCoarse;
+
+    auto G = this->vector("G", HybridQuantity::Vector::V);
+    IonDrift::drift(ions, G);
+    for (auto const& component : G)
+        EXPECT_LT(this->maxAbsInner(component, [&](auto... ijk) { return component(ijk...); }),
+                  1e-13);
+}
+
+
+
 // the differential drift term of Ohm's law is computed only when the charges differ
 TYPED_TEST(IonFrictionTest, IonDriftOnlyWithMixedCharges)
 {
