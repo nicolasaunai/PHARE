@@ -371,9 +371,8 @@ structure is the energy-conserving form of the vorticity term of the shallow-wat
 a staggered grid (Sadourny, *J. Atmos. Sci.* 32, 680–689, 1975), with :math:`\mathbf{G}` in the
 role of the mass flux and :math:`B/n` in that of the potential vorticity.
 
-Code: ``Ohm::ideal_`` and ``throughB_``, one B-node term each
-(:src:`src/core/numerics/ohm/ohm.hpp#L171-L222`). The intermediate
-:math:`\hat{\mathbf{E}}` is never stored: each E value sums its two B-node terms directly.
+Code: ``IdealTerm`` (:src:`src/core/numerics/ohm/ideal_term.hpp`). It makes the products of a patch
+once, on the B nodes, then each E value averages the two it needs.
 
 The zero is a sum, not a local property
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -525,8 +524,8 @@ fix 1 needs it. Both brackets of the budget vanish.
 * The ion current: ``Ions::computeChargeFluxOnENodes`` averages the charge flux
   :math:`\sum_s q_s\mathbf{F}_s` to the E edges, up to one node beyond the patch
   (:src:`src/core/data/ions/ions.hpp#L198-L209`, :src:`src/core/data/ions/ions.hpp#L324-L335`).
-* The electrons: :math:`\mathbf{G} = \mathbf{J}_i - \mathbf{J}` on the E edges
-  (:src:`src/core/data/electrons/electrons.hpp#L80-L98`).
+* The electrons: :math:`\mathbf{G} = \mathbf{J}_i - \mathbf{J}` on the E edges, formed by
+  ``IdealTerm`` (:src:`src/core/numerics/ohm/ideal_term.hpp`).
 
 B is read like E
 ----------------
