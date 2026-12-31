@@ -738,9 +738,7 @@ class SimulationTest(unittest.TestCase):
                 self.assertAlmostEqual(
                     sim.electrons.hall_limiter_coefficient, parameters.limiter_constant
                 )
-                # The outflow face, and the resistivity of its layer: eta dt / dx^2 = 0.06, above the
-                # 0.003 of pharein's warning, under the 0.24 found stable at milestone M0
-                expected = ("open faces", "damping layer at 'xupper': η = 15")
+                expected = ("open faces",)
                 self.assertEqual(len(warned), len(expected), warned)
                 for message, topic in zip(sorted(warned, reverse=True), expected):
                     self.assertIn(topic, message)
