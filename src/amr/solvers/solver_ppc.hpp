@@ -762,37 +762,11 @@ void SolverPPC<HybridModel, AMR_Types>::average_(level_t& level, HybridModel& mo
 }
 
 
-void _debug_log_move_ions(auto& level, auto& model)
-{
-    auto& rm                              = *model.resourcesManager;
-    std::size_t nbrLevelGhostOldParticles = 0;
-    std::size_t nbrLevelGhostParticles    = 0;
-
-    for (auto& patch : rm.enumerate(level, model.state.ions))
-    {
-        for (auto& pop : model.state.ions)
-        {
-            nbrLevelGhostOldParticles += pop.levelGhostParticlesOld().size();
-            nbrLevelGhostParticles += pop.levelGhostParticles().size();
-
-            if (nbrLevelGhostOldParticles < nbrLevelGhostParticles
-                and nbrLevelGhostOldParticles > 0)
-                throw std::runtime_error("Error - there are less old level ghost particles ("
-                                         + std::to_string(nbrLevelGhostOldParticles)
-                                         + ") than pushable ("
-                                         + std::to_string(nbrLevelGhostParticles) + ")");
-        }
-    }
-}
-
-
 template<typename HybridModel, typename AMR_Types>
 void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& model,
                                                   Messenger& fromCoarser, double const currentTime,
                                                   double const newTime, core::UpdaterMode mode)
 {
-    PHARE_DEBUG_DO(_debug_log_move_ions(level, model);)
-
     TimeSetter setTime{level, model, newTime};
     auto& rm                = *model.resourcesManager;
     auto const& levelBoxing = boxing[level.getLevelNumber()].patches;
