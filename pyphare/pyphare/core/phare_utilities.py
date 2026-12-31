@@ -92,6 +92,19 @@ def not_in_keywords_list(kwd_list, **kwargs):
     return wrong_kwds
 
 
+def check_keys(owner, given, required=(), optional=()):
+    """
+    refuse a dict with a key its owner does not take, or without a required one
+    """
+    expected = [*required, *optional]
+    unexpected = [key for key in given if key not in expected]
+    if unexpected:
+        raise ValueError(f"{owner} does not take {unexpected}; expected keys: {expected}")
+    for key in required:
+        if key not in given:
+            raise KeyError(f"{owner} requires '{key}'")
+
+
 def check_mandatory_keywords(mandatory_kwd_list, **kwargs):
     """
     return those of mandatory_kwd_list not found in the kwargs keys

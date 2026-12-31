@@ -8,26 +8,20 @@ the Simulation is declared (check_layers), and given to C++ by damping_layers an
 
 import numbers
 
-from ..core.phare_utilities import is_finite_number
+from ..core.phare_utilities import check_keys, is_finite_number
 from .face import Face
 
 
-def _checked_thickness(location, layer_kind, layer, keys):
+def _checked_thickness(location, layer_kind, layer, optional):
     """Check the keys of the `layer_kind` dict ('damping_layer', 'mask_layer') of a face and
     return its 'thickness': a whole number of level-0 cells >= 1."""
+    owner = f"'{layer_kind}' at '{location}'"
     if not isinstance(layer, dict):
-        raise TypeError(
-            f"'{layer_kind}' at '{location}' must be a dict with keys {keys}, got {layer!r}"
-        )
-    unexpected = [key for key in layer if key not in keys]
-    if unexpected:
-        raise ValueError(
-            f"'{layer_kind}' at '{location}' does not take {unexpected}; expected keys: {keys}"
-        )
-    if "thickness" not in layer:
-        raise KeyError(f"'{layer_kind}' at '{location}' requires 'thickness' (in cells)")
+        raise TypeError(f"{owner} must be a dict, got {layer!r}")
+    check_keys(owner, layer, required=("thickness",), optional=optional)
     thickness = layer["thickness"]
-    if isinstance(thickness, bool) or not isinstance(thickness, numbers.Integral) or thickness < 1:
+    is_whole_number = isinstance(thickness, numbers.Integral) and not isinstance(thickness, bool)
+    if not is_whole_number or thickness < 1:
         raise ValueError(
             f"'thickness' of the {_in_words(layer_kind)} at '{location}' must be a whole "
             f"number of cells >= 1, got {thickness!r}"
@@ -48,9 +42,9 @@ def read_damping_layer(location, layer):
     the resistivity and the hyper-resistivity at the face, with the ramp max * (1 - d/L)^2 (d the
     distance to the face, L the thickness): 0 at the inner edge, the max at the face. Each
     defaults to 0, at least one must be > 0. Returns a dict with the three keys."""
-    keys = ("thickness", "eta_max", "nu_max")
-    checked = {"thickness": _checked_thickness(location, "damping_layer", layer, keys)}
-    for key in ("eta_max", "nu_max"):
+    maxima = ("eta_max", "nu_max")
+    checked = {"thickness": _checked_thickness(location, "damping_layer", layer, maxima)}
+    for key in maxima:
         value = layer.get(key, 0.0)
         if not is_finite_number(value) or value < 0:
             raise ValueError(
@@ -83,8 +77,7 @@ def read_mask_layer(location, layer):
     (n, V the population's density and bulk velocity at the particle, n0, V0 those of the face):
     the bulk departure from the wind is damped, the thermal spread is kept.
     Returns a dict with the three keys."""
-    keys = ("thickness", "strength", "ions")
-    thickness = _checked_thickness(location, "mask_layer", layer, keys)
+    thickness = _checked_thickness(location, "mask_layer", layer, ("strength", "ions"))
     strength = layer.get("strength", 0.01)
     if not is_finite_number(strength) or not 0 < strength <= 1:
         raise ValueError(
