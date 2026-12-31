@@ -74,7 +74,7 @@ public:
     static boundary_ptr_type create(BoundaryLocation location, initializer::PHAREDict const& dict,
                                     scalar_quantity_list_type const& scalars,
                                     vector_quantity_list_type const& vectors,
-                                    double const gamma                              = 0.0,
+                                    double const gamma                                   = 0.0,
                                     std::vector<ParticleBoundaryInfo> const& populations = {})
     {
         BoundaryType const type = cppdict::get_value(dict, "type", BoundaryType::None);

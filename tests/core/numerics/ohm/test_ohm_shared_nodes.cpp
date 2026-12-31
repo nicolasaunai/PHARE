@@ -1,7 +1,7 @@
 // Two patches that share a face must hold the same bits on its nodes. With FMA instructions this
 // takes more than the same inputs: gcc chooses which products of a sum it fuses, and may choose
 // otherwise in the vectorized loop, in its remainder, and in the loop of a patch no damping layer
-// reaches (fixed_fma.hpp). Hence its own instruction set (CMakeLists.txt), and patches of many sizes.
+// reaches (fixed_fma.hpp). Hence its own instruction set (CMakeLists.txt) and patches of all sizes.
 #include "tests/core/numerics/ohm/noisy_patch.hpp"
 
 #include "gtest/gtest.h"

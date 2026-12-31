@@ -135,9 +135,9 @@ TYPED_TEST(InflowLayout, theParticlesThatComeInDoNotDependOnThePatches)
         results.push_back(std::move(all));
     }
 
-    std::cout << "[measured] C4 order " << interp << ": particles in, 1 / 2 / 4 patches: "
-              << results[0].size() << " / " << results[1].size() << " / " << results[2].size()
-              << "\n";
+    std::cout << "[measured] C4 order " << interp
+              << ": particles in, 1 / 2 / 4 patches: " << results[0].size() << " / "
+              << results[1].size() << " / " << results[2].size() << "\n";
     ASSERT_GT(results[0].size(), 0u);
     for (std::size_t c = 1; c < results.size(); ++c)
     {

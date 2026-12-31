@@ -131,8 +131,9 @@ Result run(int const nPatches, int const ppc = 50, int const extent = nCells)
         for (std::uint32_t ix = 0; ix < shape[0]; ++ix)
             for (std::uint32_t iy = 0; iy < shape[1]; ++iy)
             {
-                std::array<int, 2> const amr{static_cast<int>(ix) - static_cast<int>(s0) + patch->box.lower[0],
-                                             static_cast<int>(iy) - static_cast<int>(s1) + patch->box.lower[1]};
+                std::array<int, 2> const amr{
+                    static_cast<int>(ix) - static_cast<int>(s0) + patch->box.lower[0],
+                    static_cast<int>(iy) - static_cast<int>(s1) + patch->box.lower[1]};
                 auto& v = r.nodes[amr];
                 v[0] += rho(ix, iy);
                 for (std::size_t c = 0; c < 3; ++c)
@@ -203,9 +204,9 @@ struct OutflowLayout : testing::Test
 {
     static constexpr std::size_t interp = T::value;
 };
-using Orders = testing::Types<std::integral_constant<std::size_t, 1>,
-                              std::integral_constant<std::size_t, 2>,
-                              std::integral_constant<std::size_t, 3>>;
+using Orders
+    = testing::Types<std::integral_constant<std::size_t, 1>, std::integral_constant<std::size_t, 2>,
+                     std::integral_constant<std::size_t, 3>>;
 TYPED_TEST_SUITE(OutflowLayout, Orders);
 
 
@@ -217,11 +218,11 @@ TYPED_TEST(OutflowLayout, theMomentsAfterTheBorderSumsDoNotDependOnThePatches)
     for (int const nPatches : {2, 4})
     {
         SCOPED_TRACE(std::to_string(nPatches) + " patches, order " + std::to_string(interp));
-        auto const other = run<interp>(nPatches);
+        auto const other  = run<interp>(nPatches);
         double const diff = largestDifference(one.nodes, other.nodes);
-        std::cout << "[measured] C3 order " << interp << ", " << nPatches
-                  << " patches: particles " << other.nParticles << " (1 patch: "
-                  << one.nParticles << ") | largest node difference " << diff << "\n";
+        std::cout << "[measured] C3 order " << interp << ", " << nPatches << " patches: particles "
+                  << other.nParticles << " (1 patch: " << one.nParticles
+                  << ") | largest node difference " << diff << "\n";
         EXPECT_EQ(one.nParticles, other.nParticles);
         EXPECT_LT(diff, 1e-12); // round-off only: the sums are added in another order
     }
@@ -242,9 +243,8 @@ TYPED_TEST(OutflowLayout, theCornerNodeIsCompletedByBothFaces)
     double const t        = 5 * 0.01;
     for (auto const& [i, j] : {std::pair{0, 0}, std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}})
     {
-        double const expected
-            = completedNode1D(interp, i, Outflow::insideFraction(i), 0.3, t)
-              * completedNode1D(interp, j, Outflow::insideFraction(j), 0.2, t);
+        double const expected = completedNode1D(interp, i, Outflow::insideFraction(i), 0.3, t)
+                                * completedNode1D(interp, j, Outflow::insideFraction(j), 0.2, t);
         double const measured = r.nodes.at({i, j})[0];
         std::cout << "[measured] C4 order " << interp << " node (" << i << ", " << j << "): n "
                   << measured << " (expected " << expected << ")\n";

@@ -122,12 +122,12 @@ class IParticleBoundaryCondition
 public:
     static constexpr std::size_t dimension = GridLayoutT::dimension;
 
-    using particle_array_type = ParticleArrayT;
-    using field_type          = FieldT;
-    using grid_layout_type    = GridLayoutT;
+    using particle_array_type    = ParticleArrayT;
+    using field_type             = FieldT;
+    using grid_layout_type       = GridLayoutT;
     using physical_quantity_type = decltype(GridLayoutT::options.field_options)::Quantity;
     using vector_field_type      = VecField<FieldT, physical_quantity_type>;
-    using data_type = ParticleBoundaryData<ParticleArrayT, FieldT, vector_field_type>;
+    using data_type              = ParticleBoundaryData<ParticleArrayT, FieldT, vector_field_type>;
 
     virtual ~IParticleBoundaryCondition() = default;
 

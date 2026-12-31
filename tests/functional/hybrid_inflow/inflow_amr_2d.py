@@ -27,12 +27,11 @@ Usage:  mpirun -n 4 python3 inflow_amr_2d.py [--static]
 import argparse
 
 import numpy as np
+from inflow_common import profile_along
 
 import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
-
-from inflow_common import profile_along
 
 ph.NO_GUI()
 

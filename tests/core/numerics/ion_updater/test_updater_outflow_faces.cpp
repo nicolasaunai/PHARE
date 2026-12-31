@@ -149,7 +149,8 @@ double bspline(std::size_t const order, double const s)
         return a < 1. ? 1. - a : 0.;
     if (order == 2)
         return a <= 0.5 ? 0.75 - a * a : (a < 1.5 ? 0.5 * (1.5 - a) * (1.5 - a) : 0.);
-    return a <= 1. ? 2. / 3. - a * a + 0.5 * a * a * a : (a < 2. ? (2. - a) * (2. - a) * (2. - a) / 6. : 0.);
+    return a <= 1. ? 2. / 3. - a * a + 0.5 * a * a * a
+                   : (a < 2. ? (2. - a) * (2. - a) * (2. - a) / 6. : 0.);
 }
 
 /** what a node k cells from the face reads for a profile f(d) (d in cells from the face, f = 0
@@ -159,11 +160,11 @@ template<typename Fn>
 double completedNode(std::size_t const order, std::size_t const k, double const insideFraction,
                      Fn&& f)
 {
-    int constexpr nq    = 40000;
-    double const lo     = std::max(0., static_cast<double>(k) - 2.);
-    double const hi     = static_cast<double>(k) + 2.;
-    double const h      = (hi - lo) / nq;
-    double sum          = 0.;
+    int constexpr nq = 40000;
+    double const lo  = std::max(0., static_cast<double>(k) - 2.);
+    double const hi  = static_cast<double>(k) + 2.;
+    double const h   = (hi - lo) / nq;
+    double sum       = 0.;
     for (int q = 0; q < nq; ++q)
     {
         double const d = lo + (q + 0.5) * h;
@@ -199,9 +200,9 @@ struct OutflowFaces : testing::Test
         auto& pop() { return *world.patches[0]->pops[0]; }
     };
 };
-using Orders = testing::Types<std::integral_constant<std::size_t, 1>,
-                              std::integral_constant<std::size_t, 2>,
-                              std::integral_constant<std::size_t, 3>>;
+using Orders
+    = testing::Types<std::integral_constant<std::size_t, 1>, std::integral_constant<std::size_t, 2>,
+                     std::integral_constant<std::size_t, 3>>;
 TYPED_TEST_SUITE(OutflowFaces, Orders);
 
 
@@ -360,12 +361,12 @@ TYPED_TEST(OutflowFaces, theFaceNodesReadTheFreeStreamingProfile)
             }
             meanN /= (jHi - jLo + 1);
             meanF /= (jHi - jLo + 1);
-            double const f     = Outflow::insideFraction(k);
-            double const expN  = completedNode(interp, k, f, density);
-            double const expF  = completedNode(interp, k, f, flux);
+            double const f    = Outflow::insideFraction(k);
+            double const expN = completedNode(interp, k, f, density);
+            double const expF = completedNode(interp, k, f, flux);
             std::cout << "[measured] P3 order " << interp << " " << face.name << " node " << k
-                      << ": n " << meanN << " (expected " << expN << ") | F out " << meanF
-                      << " (" << expF << ")\n";
+                      << ": n " << meanN << " (expected " << expN << ") | F out " << meanF << " ("
+                      << expF << ")\n";
             EXPECT_NEAR(expN, meanN, 0.03) << "node " << k;
             EXPECT_NEAR(expF, meanF, 0.04) << "node " << k;
         }

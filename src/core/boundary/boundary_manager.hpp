@@ -145,9 +145,9 @@ public:
         for (auto const& [key, subdict] : dict)
         {
             auto const location   = getBoundaryLocationFromString(key);
-            boundaries_[location] = boundary_factory_type::create(
-                location, *subdict, scalarQuantities, vectorQuantities, gamma_,
-                options.populations);
+            boundaries_[location]
+                = boundary_factory_type::create(location, *subdict, scalarQuantities,
+                                                vectorQuantities, gamma_, options.populations);
         }
     }
 

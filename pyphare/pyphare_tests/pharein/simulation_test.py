@@ -4,13 +4,12 @@ from unittest import mock
 import numpy as np
 from declared_faces import OPEN, hybrid_inflow, opposite
 
+from pyphare import pharein as ph
 from pyphare.core import phare_utilities
 from pyphare.pharein import global_vars, simulation, tagging
 from pyphare.pharein.initialize import general, hybrid, mhd
 from pyphare.pharein.maxwellian_fluid_model import MaxwellianFluidModel
 from pyphare.pharein.mhd_model import MHDModel
-
-from pyphare import pharein as ph
 
 
 class TestSimulation(unittest.TestCase):

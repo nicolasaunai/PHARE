@@ -40,10 +40,10 @@ using namespace PHARE::core::inflow_test;
 
 namespace
 {
-int constexpr nNormal = 20; // cells along the normal
-int constexpr nAlong  = 24; // cells along the face
-int constexpr stripLo = 10;
-int constexpr stripHi = 13;
+int constexpr nNormal     = 20; // cells along the normal
+int constexpr nAlong      = 24; // cells along the face
+int constexpr stripLo     = 10;
+int constexpr stripHi     = 13;
 int constexpr stripLength = stripHi - stripLo + 1;
 
 /** The plasma of one population of the wind, in the frame of the face. */
@@ -70,8 +70,8 @@ struct Wind
 struct Measured
 {
     double number = 0., momentum = 0., energy = 0.;
-    double meanVn = 0.;             // mean inward normal velocity of the particles that came in
-    double meanVt = 0., sdVt = 0.;  // along the face
+    double meanVn = 0.;            // mean inward normal velocity of the particles that came in
+    double meanVt = 0., sdVt = 0.; // along the face
     double meanVz = 0., sdVz = 0.;
     std::size_t count = 0;
     std::vector<std::size_t> perStep;
@@ -148,9 +148,9 @@ std::vector<Measured> runStrip(Face const& face, std::vector<Wind> const& winds,
     double const toFlux = (dx * dx) / (stripLength * dx) / (nSteps * dt);
     for (std::size_t i = 0; i < winds.size(); ++i)
     {
-        auto& m          = out[i];
-        auto const& dom  = world.patches[0]->pops[i]->domain;
-        m.count          = dom.size();
+        auto& m         = out[i];
+        auto const& dom = world.patches[0]->pops[i]->domain;
+        m.count         = dom.size();
         double sumVt2 = 0., sumVz2 = 0.;
         for (auto const& p : dom)
         {
@@ -191,8 +191,8 @@ void print(char const* what, std::size_t interp, Face const& face, Measured cons
     std::cout << "[measured] " << what << " order " << interp << " " << face.name
               << ": particles in " << m.count << " | flux " << m.number << " (expected "
               << expected.number() << ") | momentum " << m.momentum << " (" << expected.momentum()
-              << ") | energy " << m.energy << " (" << expected.energy() << ") | <vn> "
-              << m.meanVn << " (" << expected.meanVn() << ")\n";
+              << ") | energy " << m.energy << " (" << expected.energy() << ") | <vn> " << m.meanVn
+              << " (" << expected.meanVn() << ")\n";
 }
 
 } // namespace
@@ -204,9 +204,9 @@ struct InflowFaces : testing::Test
 {
     static constexpr std::size_t interp = T::value;
 };
-using Orders = testing::Types<std::integral_constant<std::size_t, 1>,
-                              std::integral_constant<std::size_t, 2>,
-                              std::integral_constant<std::size_t, 3>>;
+using Orders
+    = testing::Types<std::integral_constant<std::size_t, 1>, std::integral_constant<std::size_t, 2>,
+                     std::integral_constant<std::size_t, 3>>;
 TYPED_TEST_SUITE(InflowFaces, Orders);
 
 

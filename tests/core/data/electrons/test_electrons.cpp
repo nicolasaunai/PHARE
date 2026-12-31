@@ -223,7 +223,7 @@ struct ElectronsTest : public ::testing::Test
                      chargeFluxE)}
         , electrons{createDict<dim>(hallLimiter)["electrons"], ions}
     {
-        auto&& emm = std::get<0>(electrons.getCompileTimeResourcesViewList());
+        auto&& emm                = std::get<0>(electrons.getCompileTimeResourcesViewList());
         auto&& pc                 = std::get<1>(emm.getCompileTimeResourcesViewList());
         auto const& [_, P, Pterm] = pc.getCompileTimeResourcesViewList();
         P.setBuffer(&Pe);

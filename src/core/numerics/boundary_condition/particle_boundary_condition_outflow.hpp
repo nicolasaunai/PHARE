@@ -92,9 +92,9 @@ public:
         return ParticleBoundaryConditionType::Outflow;
     }
 
-    void apply(ParticleBoundaryStage const stage, data_type& data,
-               BoundaryLocation const location, Box<int, dimension> const& ghostBox,
-               GridLayoutT const& gridLayout, double const /*time*/) override
+    void apply(ParticleBoundaryStage const stage, data_type& data, BoundaryLocation const location,
+               Box<int, dimension> const& ghostBox, GridLayoutT const& gridLayout,
+               double const /*time*/) override
     {
         if (stage == ParticleBoundaryStage::Refill)
         {

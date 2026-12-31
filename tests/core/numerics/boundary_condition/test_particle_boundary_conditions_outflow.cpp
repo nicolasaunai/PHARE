@@ -46,8 +46,8 @@ struct OutflowFaceNodes : testing::Test
 {
     static constexpr std::size_t order = OrderT::order;
     using LayoutT                      = OutflowLayout<order>;
-    using OutflowT       = ParticleBoundaryConditionOutflow<ParticleArray<2>, Field2D, LayoutT>;
-    using data_type      = OutflowT::data_type;
+    using OutflowT  = ParticleBoundaryConditionOutflow<ParticleArray<2>, Field2D, LayoutT>;
+    using data_type = OutflowT::data_type;
 
     // 1e-12: order 1 is exact with particles at the middle of equal parts of a cell. Orders 2
     // and 3: the particles sample the shape, a small error is left
@@ -74,10 +74,8 @@ struct OutflowFaceNodes : testing::Test
             for (int j = domainBox.lower[1]; j <= domainBox.upper[1]; ++j)
                 for (std::uint32_t a = 0; a < perSide; ++a)
                     for (std::uint32_t b = 0; b < perSide; ++b)
-                        domain.push_back(Particle<2>{weight,
-                                                     {i, j},
-                                                     {(a + 0.5) / perSide, (b + 0.5) / perSide},
-                                                     bulkVel});
+                        domain.push_back(Particle<2>{
+                            weight, {i, j}, {(a + 0.5) / perSide, (b + 0.5) / perSide}, bulkVel});
 
         Interpolator<2, order> interpolate;
         interpolate(domain, rho, F, layout);

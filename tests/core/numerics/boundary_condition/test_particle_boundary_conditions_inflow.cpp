@@ -28,7 +28,7 @@ struct InflowMoments2D : testing::Test
     using InflowT        = ParticleBoundaryConditionInflow<ParticleArrayT, Field2D, GridLayout2D>;
     using data_type      = InflowT::data_type;
 
-    static constexpr double density = 2.;
+    static constexpr double density    = 2.;
     static constexpr std::uint32_t ppc = 50;
     static constexpr double time       = 0.37;
 
@@ -336,8 +336,8 @@ TEST(InflowKeyedDraws, sameKeySameParticlesAnyOtherKeyOtherParticles)
 // velocities would then run silently.
 TEST(InflowConstructor, refusesAWindWithoutMeaning)
 {
-    using InflowT  = ParticleBoundaryConditionInflow<ParticleArray<2>, Field2D, GridLayout2D>;
-    auto const pop = ParticleBoundaryInfo{"protons", 10, 42};
+    using InflowT    = ParticleBoundaryConditionInflow<ParticleArray<2>, Field2D, GridLayout2D>;
+    auto const pop   = ParticleBoundaryInfo{"protons", 10, 42};
     double const nan = std::numeric_limits<double>::quiet_NaN();
     double const inf = std::numeric_limits<double>::infinity();
     std::array<double, 3> const V{1., 0., 0.}, vth{.3, .3, .3};

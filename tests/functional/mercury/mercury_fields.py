@@ -24,7 +24,6 @@ See ImageDipoleStart, and derive_start_field.py for the sympy version.
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import pi, prod, sqrt
-from typing import Optional
 
 import numpy as np
 
@@ -220,8 +219,8 @@ class ImageDipoleStart:
     x_plane: float
     transition_width: float
     density_at_rest: float
-    mesh_size: Optional[tuple] = None
-    sides: Optional[MagnetosphereSides] = None
+    mesh_size: tuple | None = None
+    sides: MagnetosphereSides | None = None
 
     def __post_init__(self):
         if self.sides is not None:

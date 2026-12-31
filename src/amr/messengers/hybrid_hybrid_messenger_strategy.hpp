@@ -944,7 +944,6 @@ namespace amr
             chargeFluxPatchGhostsRefiners_.addStaticRefiner(
                 info->modelIonChargeFlux, vecFieldRefineOp_, info->modelIonChargeFlux,
                 nonOverwriteInteriorTFfillPattern);
-
         }
 
 

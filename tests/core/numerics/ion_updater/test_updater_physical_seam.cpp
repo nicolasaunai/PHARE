@@ -78,10 +78,10 @@ PHARE::initializer::PHAREDict makeDict()
 {
     PHARE::initializer::PHAREDict dict;
     dict["simulation"]["algo"]["ion_updater"]["pusher"]["name"] = std::string{"modified_boris"};
-    dict["ions"]["nbrPopulations"]                               = std::size_t{1};
-    dict["ions"]["pop0"]["name"]                                 = std::string{"protons"};
-    dict["ions"]["pop0"]["mass"]                                 = 1.;
-    dict["ions"]["pop0"]["particle_initializer"]["charge"]       = 1.;
+    dict["ions"]["nbrPopulations"]                              = std::size_t{1};
+    dict["ions"]["pop0"]["name"]                                = std::string{"protons"};
+    dict["ions"]["pop0"]["mass"]                                = 1.;
+    dict["ions"]["pop0"]["particle_initializer"]["charge"]      = 1.;
     return dict;
 }
 auto const dict = makeDict();
@@ -148,7 +148,7 @@ struct Patch
         cd.setBuffer(&ionChargeDensity);
         md.setBuffer(&ionMassDensity);
 
-        auto& pops                           = ions.getRunTimeResourcesViewList();
+        auto& pops                             = ions.getRunTimeResourcesViewList();
         auto const& [F, popm, d, c, particles] = pops[0].getCompileTimeResourcesViewList();
         d.setBuffer(&density);
         c.setBuffer(&chargeDensity);
@@ -204,7 +204,8 @@ TEST(StockParticleNearASeam, entersTheNeighbourOnce)
     Patch P{boxP, boxQ};
     Patch Q{boxQ, boxP};
 
-    // cell [-1, 4]: in P's ownBox and in Q's overhang. (-1, 4) + (0.8, 0.8) + (0.5, 0.5) = (0.3, 5.3)
+    // cell [-1, 4]: in P's ownBox and in Q's overhang.
+    // (-1, 4) + (0.8, 0.8) + (0.5, 0.5) = (0.3, 5.3)
     Particle_t const s{tracked, {-1, 4}, {0.8, 0.8}, {v, v, 0.}};
     P.levelGhost.push_back(s);
     Q.levelGhost.push_back(s);

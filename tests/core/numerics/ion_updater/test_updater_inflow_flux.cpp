@@ -86,10 +86,10 @@ PHARE::initializer::PHAREDict makeDict()
 {
     PHARE::initializer::PHAREDict dict;
     dict["simulation"]["algo"]["ion_updater"]["pusher"]["name"] = std::string{"modified_boris"};
-    dict["ions"]["nbrPopulations"]                               = std::size_t{1};
-    dict["ions"]["pop0"]["name"]                                 = std::string{"protons"};
-    dict["ions"]["pop0"]["mass"]                                 = 1.;
-    dict["ions"]["pop0"]["particle_initializer"]["charge"]       = 1.;
+    dict["ions"]["nbrPopulations"]                              = std::size_t{1};
+    dict["ions"]["pop0"]["name"]                                = std::string{"protons"};
+    dict["ions"]["pop0"]["mass"]                                = 1.;
+    dict["ions"]["pop0"]["particle_initializer"]["charge"]      = 1.;
     return dict;
 }
 auto const dict = makeDict();

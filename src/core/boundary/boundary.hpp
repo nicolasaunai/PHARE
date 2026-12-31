@@ -39,7 +39,7 @@ public:
     using vector_field_type           = VecField<field_type, physical_quantity_type>;
     using scalar_field_condition_type = IFieldBoundaryCondition<field_type, GridLayoutT>;
     using vector_field_condition_type = IFieldBoundaryCondition<vector_field_type, GridLayoutT>;
-    using particle_array_type = ParticleArrayT;
+    using particle_array_type         = ParticleArrayT;
     using particle_condition_type
         = IParticleBoundaryCondition<particle_array_type, field_type, GridLayoutT>;
 
@@ -148,8 +148,7 @@ private:
     std::unordered_map<vector_quantity_type, std::shared_ptr<vector_field_condition_type>>
         vector_field_conditions_;
     /** The list of registered particle boundary conditions on the boundary */
-    std::unordered_map<std::string, std::shared_ptr<particle_condition_type>>
-        particle_conditions_;
+    std::unordered_map<std::string, std::shared_ptr<particle_condition_type>> particle_conditions_;
 };
 
 } // namespace PHARE::core

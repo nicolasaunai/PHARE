@@ -35,9 +35,8 @@ public:
     }
 
     void apply(ParticleBoundaryStage const stage, data_type& /*data*/,
-               BoundaryLocation const /*location*/,
-               Box<int, Super::dimension> const& /*ghostBox*/, GridLayoutT const& /*gridLayout*/,
-               double const /*time*/) override
+               BoundaryLocation const /*location*/, Box<int, Super::dimension> const& /*ghostBox*/,
+               GridLayoutT const& /*gridLayout*/, double const /*time*/) override
     {
         switch (stage)
         {

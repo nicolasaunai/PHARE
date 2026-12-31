@@ -146,10 +146,9 @@ public:
     }
 
 private:
-    using particle_type = ParticleArrayT::value_type;
-    using interpolator_type
-        = Interpolator<Super::dimension, GridLayoutT::options.interp_order>;
-    using box_type = Box<int, Super::dimension>;
+    using particle_type     = ParticleArrayT::value_type;
+    using interpolator_type = Interpolator<Super::dimension, GridLayoutT::options.interp_order>;
+    using box_type          = Box<int, Super::dimension>;
 
     //! the real stock is still at the start of the step: the one of @p time is drawn apart
     void keepPredictedStock_(box_type const& box, GridLayoutT const& gridLayout, double const time)
