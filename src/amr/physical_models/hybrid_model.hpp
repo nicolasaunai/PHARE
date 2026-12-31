@@ -159,7 +159,8 @@ public:
 
     /**
      * @brief Empties the planet of the ions the level was just given: loaded, split from the
-     * coarser level or taken from the level it replaces. They are not counted as absorbed.
+     * coarser level, redrawn from the finer one or taken from the level it replaces. They are not
+     * counted as absorbed.
      */
     void removeIonsInsidePlanet(level_t& level)
     {

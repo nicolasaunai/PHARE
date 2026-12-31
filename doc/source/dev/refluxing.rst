@@ -140,7 +140,7 @@ field redone with it.
 
 * The coarse B is never coarsened from the fine B: B is not in any
   synchronizer, only E, charge density, the charge flux and some ions are
-  (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L1003-L1015`).
+  (:src:`src/amr/messengers/hybrid_hybrid_messenger_strategy.hpp#L994-L1011`).
   The coarse edge E is an average of fine edges or a copy, so the change of the
   flux through a coarse face is the sum of the changes of its fine faces
   (:src:`src/amr/data/field/coarsening/electric_field_coarsener.hpp#L45-L145`).

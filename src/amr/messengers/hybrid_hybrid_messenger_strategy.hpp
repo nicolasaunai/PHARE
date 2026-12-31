@@ -270,8 +270,8 @@ namespace amr
         void beforeLevelRemoval(hierarchy_ptr const& hierarchy, int const levelNumber,
                                 IPhysicalModel& model) override
         {
-            auto& ions = dynamic_cast<HybridModel&>(model).state.ions;
-            ionRedraw_.redrawEverywhere(ions, *hierarchy, hierarchy->getPatchLevel(levelNumber));
+            ionRedraw_.redrawEverywhere(dynamic_cast<HybridModel&>(model), *hierarchy,
+                                        hierarchy->getPatchLevel(levelNumber));
         }
 
 
@@ -292,7 +292,7 @@ namespace amr
             // before anything reads the coarse ions: the new level is split from them where the
             // old one was not, and they are alone where the old level was and the new one is not
             if (levelNumber != rootLevelNumber)
-                ionRedraw_.redrawEverywhere(hybridModel.state.ions, *hierarchy, oldLevel);
+                ionRedraw_.redrawEverywhere(hybridModel, *hierarchy, oldLevel);
 
             magneticRegriding_(hierarchy, level, oldLevel, hybridModel, initDataTime);
             electricInitRefiners_.regrid(hierarchy, levelNumber, oldLevel, initDataTime);
@@ -773,7 +773,7 @@ namespace amr
             fillIonMomentsBeyondFaces_(level, time);
             averageChargeFluxToENodes_(hybridModel.state.ions, level);
 
-            ionRedraw_.redrawNearBorder(hybridModel.state.ions, level);
+            ionRedraw_.redrawNearBorder(hybridModel, level);
         }
 
     private:

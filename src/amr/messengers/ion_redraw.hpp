@@ -114,17 +114,18 @@ public:
     }
 
 
-    void redrawNearBorder(Ions& ions, level_t& coarse)
+    void redrawNearBorder(HybridModel& model, level_t& coarse)
     {
         PHARE_LOG_SCOPE(1, "IonRedraw::redrawNearBorder");
 
         auto const fineNumber = coarse.getLevelNumber() + 1;
-        redraw_(ions, coarse, nearBorder_.at(fineNumber), [&] { synchronizers_.sync(fineNumber); });
+        redraw_(model, coarse, nearBorder_.at(fineNumber),
+                [&] { synchronizers_.sync(fineNumber); });
     }
 
 
     // fine is not in the hierarchy anymore if it is being replaced
-    void redrawEverywhere(Ions& ions, hierarchy_t const& hierarchy, level_ptr const& fine)
+    void redrawEverywhere(HybridModel& model, hierarchy_t const& hierarchy, level_ptr const& fine)
     {
         PHARE_LOG_SCOPE(1, "IonRedraw::redrawEverywhere");
 
@@ -132,13 +133,14 @@ public:
         auto const cover  = coverOf_(hierarchy, *fine);
         auto const cells  = redrawnCells_(
             hierarchy, *fine, [&](auto const& coarseBox) { return coveredIn_(coarseBox, cover); });
-        redraw_(ions, *coarse, cells, [&] { synchronizers_.syncTransient(coarse, fine); });
+        redraw_(model, *coarse, cells, [&] { synchronizers_.syncTransient(coarse, fine); });
     }
 
 
 private:
-    void redraw_(Ions& ions, level_t& coarse, RedrawnCells const& cells, auto&& coarsenIons)
+    void redraw_(HybridModel& model, level_t& coarse, RedrawnCells const& cells, auto&& coarsenIons)
     {
+        auto& ions             = model.state.ions;
         auto const eraseIonsIn = [&](PatchCells<dim> const& cellsOfPatches) {
             for (auto& patch : resourcesManager_->enumerate(coarse, ions))
                 ions.eraseDomainParticlesIn(cellsOfPatches.at(patch->getGlobalId()));
@@ -148,6 +150,10 @@ private:
         *cellsToCoarsen_ = cells.ofFinePatches;
         coarsenIons();
         eraseIonsIn(cells.notOwned); // overlapping patches have received the same ions
+
+        // the planet is a set of whole cells on each level: a coarse cell in it may cover fine
+        // cells that are not, and receive their ions
+        model.removeIonsInsidePlanet(coarse);
     }
 
 

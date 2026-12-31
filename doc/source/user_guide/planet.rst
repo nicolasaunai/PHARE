@@ -68,9 +68,10 @@ level covering the cell where it is absorbed.
 the ``write_timestamps`` you give. They cannot be used with the ``fine_dump_lvl_max`` option of the
 diagnostics.
 
-Ions removed for another reason are not counted: those not loaded inside, and those that the
+Ions removed for another reason are not counted: those not loaded inside, those that the
 splitting of coarse ions puts inside when a refined level is created, moves, or is fed at its
-border. The budget of a run with refined levels is thus not closed to round-off.
+border, and those that the redraw of the coarse ions from the fine ones (:doc:`amr`) puts inside.
+The budget of a run with refined levels is thus not closed to round-off.
 
 .. note::
 

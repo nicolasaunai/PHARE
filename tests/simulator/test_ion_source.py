@@ -74,7 +74,14 @@ class IonsFlyingAcrossARefinedLevelTest(IonSourceTest):
         n(x) = S (x / V + dt / 2),        dt the time step of the level.
 
     The ions that a refined level (dt / 4) gets from the coarse one follow n = S x / V at its
-    border, on average over its sub-steps: its line is 3/8 S dt below that of the coarse level."""
+    border, on average over its sub-steps: its line is 3/8 S dt below that of the coarse level.
+
+    Past the refined level, the coarse ions come from it: they are redrawn from the fine ones near
+    its border. k coarse steps after their last redraw, k births have been added to them,
+
+        n(x) = S ((x - k V dt) / V + dt / 8) + k S dt = S (x / V + dt / 8),
+
+    the line of the refined level goes on."""
 
     length, time_step = 40, 0.1
     V = 5.0  # half a coarse cell per step
@@ -141,7 +148,7 @@ class IonsFlyingAcrossARefinedLevelTest(IonSourceTest):
         regions = [
             (0, (2, self.refined[0] - 2), 1 / 2),
             (1, (self.refined[0] + 2, self.refined[1] - 1), 1 / 8),
-            (0, (self.refined[1] + 3, self.length - 2), 1 / 2),
+            (0, (self.refined[1] + 3, self.length - 2), 1 / 8),
         ]
         offsets = []
         for _ in range(nbr_times):
