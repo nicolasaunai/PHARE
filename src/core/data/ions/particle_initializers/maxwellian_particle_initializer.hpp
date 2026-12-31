@@ -81,36 +81,6 @@ void loadMaxwellianInCell(ParticleArray& particles, std::array<int, dim> const& 
 }
 
 
-/**
- * @brief Draw @p nbrParticlesPerCell particles in each cell of @p box, from one uniform
- * Maxwellian (density @p n, bulk velocity @p V, thermal velocity @p Vth), and add them to
- * @p particles.
- *
- * Used by the inflow boundary to fill the ghost box beyond the face. Like
- * MaxwellianParticleInitializer::loadParticles, each cell has its own random generator, keyed by
- * (@p seed, @p populationKey, @p level, global cell index): the particles of a cell do not depend
- * on which patch or MPI rank draws them.
- *
- * @param particles where the new particles are added.
- * @param box the cells to fill, in AMR indices.
- * @param seed the key base. To get new particles at each call, mix the time into it.
- */
-template<typename ParticleArray, std::size_t dim>
-void loadMaxwellianInBox(ParticleArray& particles, Box<int, dim> const& box, double const n,
-                         std::array<double, 3> const& V, std::array<double, 3> const& Vth,
-                         std::uint32_t const nbrParticlesPerCell, std::uint64_t const seed,
-                         std::uint64_t const populationKey, int const level)
-{
-    particles.reserve(particles.size() + box.size() * nbrParticlesPerCell);
-
-    for_each_point(box, [&](auto const& point) {
-        auto const iCell = for_N_make_array<dim>([&](auto i) { return point[i]; });
-        loadMaxwellianInCell(particles, iCell, n, V, Vth, nbrParticlesPerCell,
-                             cell_key(seed, populationKey, level, iCell));
-    });
-}
-
-
 /** @brief The Maxwellian of each cell of a box: one value per cell, in the order for_each_point
  *  visits the box. */
 struct MaxwellianPerCell
@@ -121,9 +91,17 @@ struct MaxwellianPerCell
 };
 
 /**
- * @brief Like the loadMaxwellianInBox of one uniform Maxwellian, with the Maxwellian of each cell
- * given by @p maxwellians. A cell gets the same random numbers in both: with the same values in
- * every cell, the particles are the same, bit for bit. A cell with no density draws nothing.
+ * @brief Draw @p nbrParticlesPerCell particles in each cell of @p box, from the Maxwellian
+ * @p maxwellians gives there, and add them to @p particles. A cell with no density draws nothing.
+ *
+ * Used by the inflow boundary to fill the ghost box beyond the face. Like
+ * MaxwellianParticleInitializer::loadParticles, each cell has its own random generator, keyed by
+ * (@p seed, @p populationKey, @p level, global cell index): the particles of a cell do not depend
+ * on which patch or MPI rank draws them.
+ *
+ * @param particles where the new particles are added.
+ * @param box the cells to fill, in AMR indices.
+ * @param seed the key base. To get new particles at each call, mix the time into it.
  */
 template<typename ParticleArray, std::size_t dim>
 void loadMaxwellianInBox(ParticleArray& particles, Box<int, dim> const& box,

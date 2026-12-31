@@ -16,7 +16,8 @@
 // Why a strip: a particle that enters near the end of the face would leave the patch along the
 // face, and the count of what came in would be wrong. With the strip, nothing leaves: every domain
 // particle came in through the face. The stock particles that drift along the face out of the
-// strip are erased after each step, as the Leavers of a neighbour face box would.
+// strip are erased after each step, as they would be by the updater if a neighbour patch were
+// there.
 //
 // The stock is particle_ghost_width cells thick: 1 at order 1, 2 at orders 2 and 3. Here
 // (u + 5 vth) dt = 0.055 < dx = 0.1: no particle can come from further than the stock.

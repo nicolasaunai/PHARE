@@ -56,8 +56,7 @@ struct OutflowFaceNodes : testing::Test
     LayoutT layout{{0.1, 0.1}, {nCellsX2D, nCellsY2D}, {0.0, 0.0}};
     Box<int, 2> const domainBox = layout.AMRBox();
 
-    ParticleArray<2> domain{grow(domainBox, 1)}, patchGhost{grow(domainBox, 1)},
-        stock{grow(domainBox, 1)};
+    ParticleArray<2> domain{grow(domainBox, 1)}, stock{grow(domainBox, 1)};
     Grid2D rho{"rho", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho)};
     UsableTensorField<2, 1> F{"F", layout, HybridQuantity::Vector::V};
 
@@ -87,7 +86,8 @@ struct OutflowFaceNodes : testing::Test
     void apply(BoundaryLocation const location, Box<int, 2> const& box,
                ParticleBoundaryStage const stage = ParticleBoundaryStage::Moments)
     {
-        data_type data{domain, patchGhost, stock, *(&rho), F};
+        LevelGhostOwnership<2> const ghostOwnership{grow(domainBox, 1), {}}; // not read
+        data_type data{stock, *(&rho), F, ghostOwnership};
         outflow.apply(stage, data, location, box, layout, 0.);
     }
 
@@ -183,8 +183,7 @@ TYPED_TEST(OutflowFaceNodes, cornerBoxesAndOtherStagesChangeNothing)
 
     auto const lo = this->domainBox.lower, up = this->domainBox.upper;
     Box<int, 2> const xLowerFace{{lo[0] - 1, lo[1] - 1}, {lo[0] - 1, up[1] + 1}};
-    for (auto const stage : {ParticleBoundaryStage::Init, ParticleBoundaryStage::PredictedRefill,
-                             ParticleBoundaryStage::Refill, ParticleBoundaryStage::Leavers})
+    for (auto const stage : {ParticleBoundaryStage::PredictedRefill, ParticleBoundaryStage::Refill})
         this->apply(BoundaryLocation::XLower, xLowerFace, stage);
 
     this->forEachPhysicalNode(

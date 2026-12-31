@@ -14,6 +14,9 @@ x-upper open, y periodic. The box starts with the wind, so n = 1 is the answer a
     the wind carries away (regrids).
     Measured: n on level 1 at its 3 nodes next to the face (mean over y), worst over
     t = 0.1 .. 0.5; target |n - 1| <= 0.08, the bound of the steady test on level 0.
+    With --static, also n at each node of the face, mean over the times: the first and the last
+    one, where level 1 ends along the face, take a quarter of their ions from the wind beyond the
+    face in front of level ghost cells.
     kaa, 2026-12-14: 0.022 (tagging), 0.038 (static). It needs the inflow stock on level 1
     (559643a0) and the split mirror at the face (9617c7d3): without it, 0.185.
     hyper_resistivity is 0.001: 0.01 is unstable on level 1 (dx = 0.1).
@@ -91,7 +94,7 @@ def amr_setup(static):
         },
     )
     ph.ElectronModel(closure="isothermal", Te=0.1)
-    timestamps = 0.1 * np.arange(0, 6)
+    timestamps = 0.02 * np.arange(0, 26)
     ph.FluidDiagnostics(quantity="charge_density", write_timestamps=timestamps)
     return sim, timestamps, diag_dir
 
@@ -124,6 +127,32 @@ def amr_check(timestamps, diag_dir):
     assert worst <= tolerance, "level 1 does not get the wind at the inflow face"
 
 
+def density_at_the_nodes_of_the_face(run, timestamps):
+    """{y index: n on level 1 at x = 0, mean over the timestamps}"""
+    values = {}
+    for t in timestamps:
+        for patch in run.GetNi(t).level(1).patches:
+            if patch.box.lower[0] == 0:
+                on_face = np.asarray(patch.patch_datas["value"][patch.box])[0]
+                for j, n in enumerate(on_face, start=patch.box.lower[1]):
+                    values.setdefault(j, []).append(float(n))
+    return {j: np.mean(n) for j, n in sorted(values.items())}
+
+
+def check_each_node_of_the_face(timestamps, diag_dir):
+    from pyphare.pharesee.run import Run
+
+    # Noise of a mean, one standard deviation: 0.067 at a time (100 particles per cell, linear
+    # shape). Half of the ions of a node are redrawn at each step, the others stay 0.2, the time to
+    # cross a cell: 0.067 sqrt((1/25 + 1/2.5) / 2) = 0.031 over these 25 times. 4 of them:
+    tolerance = 0.12
+    density = density_at_the_nodes_of_the_face(Run(diag_dir), timestamps[1:])
+    print("\nlevel 1, n at the nodes of the face, mean over the times:")
+    print("  ".join(f"{j}: {n:.3f}" for j, n in density.items()))
+    wrong = {j: round(n, 3) for j, n in density.items() if abs(n - 1.0) > tolerance}
+    assert not wrong, f"n is not 1 +- {tolerance} at the nodes {wrong} of the face"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--static", action="store_true", help="a fixed level-1 box, no tagging")
@@ -132,6 +161,8 @@ def main():
     Simulator(sim).run()
     if cpp.mpi_rank() == 0:
         amr_check(timestamps, diag_dir)
+        if args.static:  # by tagging the level moves
+            check_each_node_of_the_face(timestamps, diag_dir)
 
 
 if __name__ == "__main__":

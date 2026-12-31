@@ -22,91 +22,6 @@
 using namespace PHARE::core;
 
 
-TEST(FrontOfOwnCells, cutsAFaceBoxToThePatchAlongTheFace)
-{
-    Box<int, 2> const domain{{0, 0}, {9, 7}};
-    // x-lower face, ghost width 1: it also covers the cells in front of the neighbours (y=-1, 8)
-    Box<int, 2> const faceBox{{-1, -1}, {-1, 8}};
-
-    EXPECT_EQ((Box<int, 2>{{-1, 0}, {-1, 7}}), frontOfOwnCells(faceBox, domain));
-}
-
-TEST(FrontOfOwnCells, keepsACornerBoxWhole)
-{
-    Box<int, 2> const domain{{0, 0}, {9, 7}};
-    Box<int, 2> const cornerBox{{-2, -2}, {-1, -1}}; // beyond x-lower and y-lower
-
-    EXPECT_EQ(cornerBox, frontOfOwnCells(cornerBox, domain));
-}
-
-
-
-TEST(BoxMinus, givesTheCellsOutsideTheHoleOnce)
-{
-    Box<int, 2> const box{{0, 0}, {9, 9}};
-    Box<int, 2> const hole{{3, 4}, {5, 6}};
-
-    auto const parts = boxMinus(box, hole);
-
-    std::size_t cells = 0;
-    for (auto const& part : parts)
-    {
-        cells += part.size();
-        EXPECT_FALSE(part * hole); // no cell of the hole
-        for (auto const& other : parts)
-            if (&other != &part)
-            {
-                EXPECT_FALSE(part * other); // no cell twice
-            }
-    }
-    EXPECT_EQ(box.size() - hole.size(), cells);
-}
-
-TEST(BoxMinus, keepsTheBoxWhenTheHoleIsElsewhere)
-{
-    Box<int, 2> const box{{0, 0}, {3, 3}};
-    auto const parts = boxMinus(box, Box<int, 2>{{10, 10}, {12, 12}});
-    ASSERT_EQ(1u, parts.size());
-    EXPECT_EQ(box, parts[0]);
-}
-
-
-
-TEST(StrayBoxes, areTheCellsInsideInFrontOfTheNeighbours)
-{
-    Box<int, 2> const domain{{0, 0}, {9, 7}};
-
-    // x-lower face, ghost width 2: x in [-2, -1], y in front of the patch and 2 cells beyond
-    auto const lower = strayBoxes(Box<int, 2>{{-2, -2}, {-1, 9}}, domain);
-    ASSERT_EQ(2u, lower.size());
-    EXPECT_EQ((Box<int, 2>{{0, -2}, {1, -1}}), lower[0]);
-    EXPECT_EQ((Box<int, 2>{{0, 8}, {1, 9}}), lower[1]);
-
-    // x-upper face, ghost width 1
-    auto const upper = strayBoxes(Box<int, 2>{{10, -1}, {10, 8}}, domain);
-    ASSERT_EQ(2u, upper.size());
-    EXPECT_EQ((Box<int, 2>{{9, -1}, {9, -1}}), upper[0]);
-    EXPECT_EQ((Box<int, 2>{{9, 8}, {9, 8}}), upper[1]);
-}
-
-TEST(StrayBoxes, noneForACornerBox)
-{
-    Box<int, 2> const domain{{0, 0}, {9, 7}};
-    EXPECT_TRUE(strayBoxes(Box<int, 2>{{-2, -2}, {-1, -1}}, domain).empty());
-}
-
-TEST(StrayBoxes, anEdgeBoxIn3DCanHaveStraysAlongItsLength)
-{
-    Box<int, 3> const domain{{0, 0, 0}, {9, 7, 5}};
-    // beyond x-lower and y-lower (codim 2), along z also in front of the z-neighbours
-    auto const strays = strayBoxes(Box<int, 3>{{-1, -1, -1}, {-1, -1, 6}}, domain);
-    ASSERT_EQ(2u, strays.size());
-    EXPECT_EQ((Box<int, 3>{{0, 0, -1}, {0, 0, -1}}), strays[0]);
-    EXPECT_EQ((Box<int, 3>{{0, 0, 6}, {0, 0, 6}}), strays[1]);
-}
-
-
-
 struct InflowMoments2D : testing::Test
 {
     using ParticleArrayT = ParticleArray<2>;
@@ -122,6 +37,13 @@ struct InflowMoments2D : testing::Test
 
     // x-lower face, with the cells in front of the neighbours along y
     Box<int, 2> const ghostBox{{-1, -1}, {-1, static_cast<int>(nCellsY2D)}};
+
+    // the cells beyond the face that this patch deposits: all but those within reach of its lower
+    // neighbour along y
+    Box<int, 2> const lowerNeighbour{{0, -static_cast<int>(nCellsY2D)},
+                                     {static_cast<int>(nCellsX2D) - 1, -1}};
+    LevelGhostOwnership<2> const ghostOwnership = makeLevelGhostOwnership(
+        layout.AMRBox(), 1, std::vector{std::make_pair(lowerNeighbour, 0)}, 1);
 
     InflowT inflow{density, {1., 0., 0.}, {.3, .3, .3}, ParticleBoundaryInfo{"protons", ppc, 42}};
 
@@ -142,17 +64,15 @@ struct InflowMoments2D : testing::Test
     struct Arrays
     {
         Arrays(Box<int, 2> const& box)
-            : domain{box}
-            , patchGhost{box}
-            , stock{box}
+            : stock{box}
         {
         }
-        ParticleArrayT domain, patchGhost, stock;
+        ParticleArrayT stock;
     };
 
     data_type dataOf(Arrays& a, Moments& m)
     {
-        return data_type{a.domain, a.patchGhost, a.stock, *(&m.rho), m.F};
+        return data_type{a.stock, *(&m.rho), m.F, ghostOwnership};
     }
 
     void apply(ParticleBoundaryStage stage, Arrays& a, Moments& m, double const t = time)
@@ -178,10 +98,10 @@ struct InflowMoments2D : testing::Test
 
 TEST_F(InflowMoments2D, predictedMomentsDepositsWhatMomentsDepositsAfterARefill)
 {
-    // all push: the stock is drawn at `time` (here by Init, as Refill would), then deposited
+    // all push: the stock is drawn at `time`, then deposited
     Arrays refilled{particleBox};
     Moments fromStock{layout};
-    apply(ParticleBoundaryStage::Init, refilled, fromStock);
+    apply(ParticleBoundaryStage::Refill, refilled, fromStock);
     apply(ParticleBoundaryStage::Moments, refilled, fromStock);
 
     // push of copies: the real stock is empty here (it would be at the start of the step)
@@ -211,12 +131,12 @@ TEST_F(InflowMoments2D, refillAfterPredictedRefillGivesTheStockOfARefillAlone)
     InflowT alone{density, {1., 0., 0.}, {.3, .3, .3}, ParticleBoundaryInfo{"protons", ppc, 42}};
     Arrays expected{particleBox};
     Moments unused{layout};
-    apply(alone, ParticleBoundaryStage::Init, expected, unused, start);
+    apply(alone, ParticleBoundaryStage::Refill, expected, unused, start);
     apply(alone, ParticleBoundaryStage::Refill, expected, unused);
 
     Arrays reused{particleBox};
     Moments moments{layout};
-    apply(ParticleBoundaryStage::Init, reused, moments, start);
+    apply(ParticleBoundaryStage::Refill, reused, moments, start);
     apply(ParticleBoundaryStage::PredictedRefill, reused, moments);
     apply(ParticleBoundaryStage::PredictedMoments, reused, moments);
     apply(ParticleBoundaryStage::Refill, reused, moments);
@@ -258,19 +178,17 @@ TEST_F(InflowMoments2D, predictedMomentsNeedsAPredictedRefillAtTheSameTime)
 
 // C1: what each stage puts where, counted.
 //
-//     Init             stock = cells(ghost box) x ppc particles, ppc in each cell, weight n / ppc
+//     Refill           stock = cells(ghost box) x ppc particles, ppc in each cell, weight n / ppc
 //     PredictedRefill  the real stock is not touched (bit for bit)
 //     Refill x K       still one stock: the box never holds two
-//     Moments          sum of rho = n x (cells in front of the patch), sum of F = that x V
-TEST_F(InflowMoments2D, initDrawsPpcParticlesOfWeightNOverPpcInEachCellOfTheBox)
+//     Moments          sum of rho = n x (cells beyond the face the patch owns), sum of F = that x V
+TEST_F(InflowMoments2D, refillDrawsPpcParticlesOfWeightNOverPpcInEachCellOfTheBox)
 {
     Arrays arrays{particleBox};
     Moments moments{layout};
-    apply(ParticleBoundaryStage::Init, arrays, moments);
+    apply(ParticleBoundaryStage::Refill, arrays, moments);
 
     EXPECT_EQ(ghostBox.size() * ppc, arrays.stock.size());
-    EXPECT_EQ(0u, arrays.domain.size());
-    EXPECT_EQ(0u, arrays.patchGhost.size());
 
     std::map<std::array<int, 2>, std::size_t> perCell;
     for (auto const& p : arrays.stock)
@@ -288,7 +206,7 @@ TEST_F(InflowMoments2D, predictedRefillDoesNotTouchTheRealStock)
 {
     Arrays arrays{particleBox};
     Moments moments{layout};
-    apply(ParticleBoundaryStage::Init, arrays, moments, time - 0.01);
+    apply(ParticleBoundaryStage::Refill, arrays, moments, time - 0.01);
     std::vector<ParticleArrayT::value_type> const before(arrays.stock.begin(), arrays.stock.end());
 
     apply(ParticleBoundaryStage::PredictedRefill, arrays, moments);
@@ -296,7 +214,6 @@ TEST_F(InflowMoments2D, predictedRefillDoesNotTouchTheRealStock)
     ASSERT_EQ(before.size(), arrays.stock.size());
     for (std::size_t i = 0; i < before.size(); ++i)
         EXPECT_EQ(before[i], arrays.stock[i]) << "particle " << i;
-    EXPECT_EQ(0u, arrays.domain.size());
 }
 
 TEST_F(InflowMoments2D, refillKeepsOneStockStepAfterStep)
@@ -304,7 +221,7 @@ TEST_F(InflowMoments2D, refillKeepsOneStockStepAfterStep)
     Arrays arrays{particleBox};
     Moments moments{layout};
     double const dt = 0.01;
-    apply(ParticleBoundaryStage::Init, arrays, moments, 0.);
+    apply(ParticleBoundaryStage::Refill, arrays, moments, 0.);
     for (std::size_t step = 1; step <= 10; ++step)
     {
         double const t = step * dt;
@@ -322,40 +239,39 @@ TEST_F(InflowMoments2D, momentsDepositsTheDensityAndTheFluxOfTheWind)
 {
     Arrays arrays{particleBox};
     Moments moments{layout};
-    apply(ParticleBoundaryStage::Init, arrays, moments);
+    apply(ParticleBoundaryStage::Refill, arrays, moments);
     apply(ParticleBoundaryStage::Moments, arrays, moments);
 
     // the weights of a particle sum to 1 over the nodes: the sum over the nodes is the sum over
-    // the particles deposited (the cells in front of the patch only)
+    // the particles deposited (the cells the patch owns only)
     auto const sum = [](auto const& field) {
         double s = 0.;
         for (std::size_t i = 0; i < field.size(); ++i)
             s += field.data()[i];
         return s;
     };
-    double const cells = nCellsY2D;
+    std::vector<Particle<2>> owned;
+    std::ranges::copy_if(arrays.stock, std::back_inserter(owned),
+                         [&](auto const& particle) { return ghostOwnership.owns(particle.iCell); });
+    double const cells = static_cast<double>(owned.size()) / ppc;
+    // of the nCellsY2D + 2 cells beyond the face, the two at the lower end are in reach of the
+    // neighbour, which comes first
+    ASSERT_EQ(nCellsY2D, cells);
     EXPECT_NEAR(density * cells, sum(moments.rho), 1e-10);
 
-    // exact, no noise: the deposit is the sum of w v over the particles in front of the patch.
+    // exact, no noise: the deposit is the sum of w v over the particles owned.
     // A particle lost, counted twice or deposited with a wrong weight shows at 1e-10.
-    auto const ownBox = frontOfOwnCells(ghostBox, layout.AMRBox());
     std::array<double, 3> wv{0., 0., 0.};
-    std::size_t deposited = 0;
-    for (auto const& p : arrays.stock)
-        if (isIn(p.iCell, ownBox))
-        {
-            ++deposited;
-            for (std::size_t c = 0; c < 3; ++c)
-                wv[c] += p.weight * p.v[c];
-        }
-    ASSERT_EQ(ownBox.size() * ppc, deposited);
+    for (auto const& particle : owned)
+        for (std::size_t c = 0; c < 3; ++c)
+            wv[c] += particle.weight * particle.v[c];
     for (std::size_t c = 0; c < 3; ++c)
         EXPECT_NEAR(wv[c], sum(moments.F[c]), 1e-10) << "component " << c;
 
     // statistical: those particles are a Maxwellian of mean V = (1, 0, 0), vth = 0.3. The sum of
     // F is n cells <v>, and <v> over N = 400 particles has the noise vth / sqrt(N) = 0.015, so
     // sigma(sum F) = n cells 0.015 = 0.24. Bound: 3 sigma.
-    double const sigma = density * cells * 0.3 / std::sqrt(static_cast<double>(deposited));
+    double const sigma = density * cells * 0.3 / std::sqrt(static_cast<double>(owned.size()));
     EXPECT_NEAR(density * cells * 1., sum(moments.F[0]), 3. * sigma);
     EXPECT_NEAR(0., sum(moments.F[1]), 3. * sigma);
     EXPECT_NEAR(0., sum(moments.F[2]), 3. * sigma);
@@ -374,11 +290,12 @@ std::vector<ParticleArray<2>::value_type> drawOnce(double const time, std::strin
     using InflowT = ParticleBoundaryConditionInflow<ParticleArray<2>, Field2D, GridLayout2D>;
     InflowT inflow{2., {1., 0., 0.}, {.3, .3, .3}, ParticleBoundaryInfo{name, 20, seed}};
     auto const box = grow(layout.AMRBox(), 2);
-    ParticleArray<2> domain{box}, patchGhost{box}, stock{box};
+    ParticleArray<2> stock{box};
     Grid2D rho{"rho", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho)};
     UsableTensorField<2, 1> F{"F", layout, HybridQuantity::Vector::V};
-    InflowT::data_type data{domain, patchGhost, stock, *(&rho), F};
-    inflow.apply(ParticleBoundaryStage::Init, data, BoundaryLocation::XLower, ghostBox, layout,
+    LevelGhostOwnership<2> const ownsAll{box, {}};
+    InflowT::data_type data{stock, *(&rho), F, ownsAll};
+    inflow.apply(ParticleBoundaryStage::Refill, data, BoundaryLocation::XLower, ghostBox, layout,
                  time);
     return {stock.begin(), stock.end()};
 }
@@ -484,7 +401,7 @@ TEST_F(InflowMoments2D, drawsInEachCellThePlasmaOfThatCellAtThatTime)
     Arrays arrays{particleBox};
     Moments moments{layout};
 
-    apply(varying, ParticleBoundaryStage::Init, arrays, moments, time);
+    apply(varying, ParticleBoundaryStage::Refill, arrays, moments, time);
 
     EXPECT_EQ(ghostBox.size() * ppc, arrays.stock.size());
     double const dy = 0.1;
@@ -506,8 +423,8 @@ TEST_F(InflowMoments2D, functionsThatGiveTheNumbersDrawTheSameParticles)
     Arrays fromNumbers{particleBox}, drawn{particleBox};
     Moments moments{layout};
 
-    apply(inflow, ParticleBoundaryStage::Init, fromNumbers, moments);
-    apply(fromFunctions, ParticleBoundaryStage::Init, drawn, moments);
+    apply(inflow, ParticleBoundaryStage::Refill, fromNumbers, moments);
+    apply(fromFunctions, ParticleBoundaryStage::Refill, drawn, moments);
 
     expectSameParticles(fromNumbers.stock, drawn.stock); // bit for bit
 }
@@ -522,7 +439,7 @@ TEST_F(InflowMoments2D, aCellWithNoDensityDrawsNothing)
     Arrays arrays{particleBox};
     Moments moments{layout};
 
-    apply(jet, ParticleBoundaryStage::Init, arrays, moments);
+    apply(jet, ParticleBoundaryStage::Refill, arrays, moments);
 
     ASSERT_FALSE(arrays.stock.size() == 0);
     for (auto const& particle : arrays.stock)
@@ -543,11 +460,11 @@ TEST_F(InflowMoments2D, refusesAFunctionThatGivesAPlasmaWithoutMeaning)
 
     InflowT negativeDensity{profileOf([](double, double y, double) { return 0.3 - y; }), V, vth,
                             pop};
-    EXPECT_THROW(apply(negativeDensity, ParticleBoundaryStage::Init, arrays, moments),
+    EXPECT_THROW(apply(negativeDensity, ParticleBoundaryStage::Refill, arrays, moments),
                  std::runtime_error);
 
     InflowT nanVelocity{Profile2D{1.}, {profileOf(nan), Profile2D{0.}, Profile2D{0.}}, vth, pop};
-    EXPECT_THROW(apply(nanVelocity, ParticleBoundaryStage::Init, arrays, moments),
+    EXPECT_THROW(apply(nanVelocity, ParticleBoundaryStage::Refill, arrays, moments),
                  std::runtime_error);
 
     InflowT negativeVth{
@@ -555,7 +472,7 @@ TEST_F(InflowMoments2D, refusesAFunctionThatGivesAPlasmaWithoutMeaning)
         V,
         {Profile2D{.3}, profileOf([](double, double, double) { return -0.1; }), Profile2D{.3}},
         pop};
-    EXPECT_THROW(apply(negativeVth, ParticleBoundaryStage::Init, arrays, moments),
+    EXPECT_THROW(apply(negativeVth, ParticleBoundaryStage::Refill, arrays, moments),
                  std::runtime_error);
 }
 

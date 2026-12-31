@@ -121,12 +121,7 @@ private:
             boundary->template registerFieldCondition<FieldBoundaryConditionType::None>(quantity);
         for (auto const quantity : quantities.vectors)
             boundary->template registerFieldCondition<FieldBoundaryConditionType::None>(quantity);
-        if constexpr (!std::is_void_v<ParticleArrayT>)
-        {
-            for (auto const& pop : quantities.populations)
-                boundary->template registerParticleCondition<ParticleBoundaryConditionType::None>(
-                    pop.name);
-        }
+        register_particles_<ParticleBoundaryConditionType::None>(boundary, quantities);
     }
 
     /** @brief Register boundary conditions to make a reflective boundary */
@@ -364,7 +359,7 @@ private:
 
             auto const Vq
                 = windChargeVelocity<dimension>(data["populations"], quantities.populations);
-            auto const B = face_B_(data);
+            auto const B = faceProfiles<dimension>(data, "B");
 
             register_scalars_zero_gradient_(boundary, quantities);
             for (auto const quantity : quantities.vectors)
@@ -395,12 +390,6 @@ private:
             }
             register_hybrid_inflow_particles_(boundary, data["populations"], quantities);
         }
-    }
-
-    //! the "B" of a hybrid inflow face, each component a number or a function (FaceProfile)
-    static std::array<FaceProfile<dimension>, 3> face_B_(initializer::PHAREDict const& data)
-    {
-        return faceProfiles<dimension>(data, "B");
     }
 
     /** @brief A typo in a wind population name would silently give no wind: refuse it, naming
@@ -482,16 +471,15 @@ private:
                 quantity);
     }
 
-    /** @brief Register the particle condition @p type, built from @p args, for every population.
+    /** @brief Register the particle condition @p type for every population.
      *  Does nothing when the boundary has no particle array type. */
-    template<ParticleBoundaryConditionType type, typename... Args>
-    static void register_particles_(boundary_ptr_type& boundary,
-                                    _model_menu_type const& quantities, Args const&... args)
+    template<ParticleBoundaryConditionType type>
+    static void register_particles_(boundary_ptr_type& boundary, _model_menu_type const& quantities)
     {
         if constexpr (!std::is_void_v<ParticleArrayT>)
         {
             for (auto const& pop : quantities.populations)
-                boundary->template registerParticleCondition<type>(pop.name, args...);
+                boundary->template registerParticleCondition<type>(pop.name);
         }
     }
 };

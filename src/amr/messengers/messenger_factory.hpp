@@ -123,8 +123,9 @@ private:
             auto& hybridCoarseModel = dynamic_cast<HybridModel const&>(coarseModel);
             auto& resourcesManager  = hybridCoarseModel.resourcesManager;
             auto& boundaryManager   = hybridCoarseModel.boundaryManager;
-            auto messengerStrategy  = std::make_unique<Strategy>(resourcesManager, boundaryManager,
-                                                                 firstLevel, refinementConfig_);
+            auto messengerStrategy  = std::make_unique<Strategy>(
+                resourcesManager, boundaryManager, hybridCoarseModel.levelGhostOwnerships,
+                firstLevel, refinementConfig_);
             return std::make_unique<HybridMessenger<HybridModel>>(std::move(messengerStrategy));
         }
         else if constexpr (std::is_same_v<Strategy, MHDMessenger<MHDModel>>)

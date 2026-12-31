@@ -1,9 +1,9 @@
 // The inflow face does not depend on where the patch borders fall, and leaves the ghost cells
 // clean. 2D, order 1 and 2, real IonUpdater, E = B = 0, each step played as SolverPPC does it
-// (push of copies, real push, Refill, Moments, Leavers, exchange: see inflow_updater_fixture.hpp).
+// (push of copies, real push, Refill, Moments, exchange: see inflow_updater_fixture.hpp).
 //
-// Domain: cells x in [0, 19], y in [0, 15], empty at the start, inflow face x-lower. Cut in three
-// ways:
+// Domain: cells x in [0, 19], y in [0, 15], empty at the start, inflow face x-lower, open faces
+// y-lower and y-upper. Cut in three ways:
 //
 //      1 patch            2 patches            4 patches
 //     ┌─────────┐        ┌─────────┐        ┌────┬────┐
@@ -17,6 +17,8 @@
 // bit, whatever the cut. A particle counted twice at a seam, or lost there, shows.
 
 #include "inflow_updater_fixture.hpp"
+
+#include "core/numerics/boundary_condition/particle_boundary_condition_outflow.hpp"
 
 #include "gtest/gtest.h"
 
@@ -46,25 +48,60 @@ std::vector<Boxes<interp>> cuts()
     };
 }
 
-/** a World on @p boxes with an inflow face x-lower on the patches that touch it */
+template<std::size_t interp>
+typename Setup2D<interp>::Box_t const domainBox{{0, 0}, {19, 15}};
+
+/** a World on @p boxes with an inflow face x-lower and open faces y-lower and y-upper, on the
+ * patches that touch them */
 template<std::size_t interp>
 struct InflowWorld
 {
     using S = Setup2D<interp>;
 
-    // vth large along y: many stock particles cross into the neighbour's cells (strays)
+    // vth large along y: many stock particles cross into the neighbour's cells
     typename S::Inflow_t inflow{
         1., {0.5, 0.3, 0.}, {1., 2., 1.}, ParticleBoundaryInfo{"protons", ppc, 1234}};
+    ParticleBoundaryConditionOutflow<typename S::ParticleArray, typename S::Field_t,
+                                     typename S::GridLayout>
+        outflow;
     World<interp> world;
 
     InflowWorld(Boxes<interp> const& boxes)
         : world{{"protons"}, boxes}
     {
         for (std::size_t ip = 0; ip < boxes.size(); ++ip)
-            if (boxes[ip].lower[0] == 0)
-                world.rules[ip].push_back(
-                    {&inflow, 0, BoundaryLocation::XLower,
-                     faceGhostBox(boxes[ip], faces2D[0], S::ghostWidth)});
+        {
+            auto const& box                              = boxes[ip];
+            auto const& [xLower, xUpper, yLower, yUpper] = faces2D;
+
+            // the corners go to the y faces, as BoundaryManager chooses
+            if (touchesInflow(ip))
+                addRule_(ip, inflow, xLower,
+                         *(faceGhostBox(box, xLower, S::ghostWidth) * betweenYFaces_()));
+            if (box.lower[1] == domainBox<interp>.lower[1])
+                addRule_(ip, outflow, yLower, faceGhostBox(box, yLower, S::ghostWidth));
+            if (box.upper[1] == domainBox<interp>.upper[1])
+                addRule_(ip, outflow, yUpper, faceGhostBox(box, yUpper, S::ghostWidth));
+        }
+    }
+
+    bool touchesInflow(std::size_t const ip) const
+    {
+        return world.patches[ip]->box.lower[0] == domainBox<interp>.lower[0];
+    }
+
+private:
+    static typename S::Box_t betweenYFaces_()
+    {
+        auto box = domainBox<interp>;
+        box.lower[0] -= S::ghostWidth;
+        return box;
+    }
+
+    void addRule_(std::size_t const ip, typename S::Condition_t& condition, Face const& face,
+                  typename S::Box_t const& ghostBox)
+    {
+        world.rules[ip].push_back({&condition, 0, face.location, ghostBox});
     }
 };
 
@@ -116,7 +153,7 @@ TYPED_TEST(InflowLayout, theParticlesThatComeInDoNotDependOnThePatches)
 
 // C2: after each step, in every patch that touches the face:
 //   - the stock (levelGhostParticles) is exactly one draw: cells(face ghost box) x ppc particles,
-//     all inside the face ghost box (no stray left in a neighbour's cells);
+//     all inside the face ghost box (none left in a neighbour's cells);
 //   - no domain particle outside the patch;
 //   - no patch ghost particle beyond the face (the exchange would send it nowhere).
 TYPED_TEST(InflowLayout, theGhostCellsHoldOnlyTheStockAfterEachStep)
@@ -138,7 +175,6 @@ TYPED_TEST(InflowLayout, theGhostCellsHoldOnlyTheStockAfterEachStep)
             p->push(world.dt, UpdaterMode::all);
         world.applyAll(ParticleBoundaryStage::Refill, t);
         world.applyAll(ParticleBoundaryStage::Moments, t);
-        world.applyAll(ParticleBoundaryStage::Leavers, t);
 
         for (std::size_t ip = 0; ip < world.patches.size(); ++ip)
         {
@@ -151,7 +187,7 @@ TYPED_TEST(InflowLayout, theGhostCellsHoldOnlyTheStockAfterEachStep)
             for (auto const& p : pop.patchGhost)
                 ASSERT_GE(p.iCell[0], 0) << "a patch ghost beyond the face";
 
-            if (world.rules[ip].empty())
+            if (!w.touchesInflow(ip))
             {
                 EXPECT_EQ(0u, pop.levelGhost.size());
                 continue;

@@ -9,7 +9,7 @@
 //
 // Each step calls the inflow rule as SolverPPC does: PredictedMoments (after the push of copies,
 // which draws the stock of the new time and keeps it), then the real push, then Refill (which
-// reuses that kept stock), Moments, Leavers. E = B = 0, so the particles go in straight lines,
+// reuses that kept stock), Moments. E = B = 0, so the particles go in straight lines,
 // and none leaves the domain during the run.
 //
 // The physics: through a face, a drifting Maxwellian (density n, drift u along the normal,
@@ -163,7 +163,7 @@ struct Patch
         , levelGhostNew{grow(patchBox, mapMargin)}
         , pack{"protons", &domain, &patchGhost, &levelGhost, &levelGhostOld, &levelGhostNew}
         // no neighbour: nonLevelGhostBox is the patch itself
-        , boxing{layout, {patchBox}, {}, true} // root level: levelGhost is the stock
+        , boxing{layout, {patchBox}}
     {
         E.set_on(em.E);
         B.set_on(em.B);
@@ -187,7 +187,8 @@ struct Patch
 
     void rule(Stage const stage, double const time)
     {
-        Inflow_t::data_type data{domain, patchGhost, levelGhost, *density, flux};
+        LevelGhostOwnership<1> const alone{stockBox, {}};
+        Inflow_t::data_type data{levelGhost, *density, flux, alone};
         inflow.apply(stage, data, BoundaryLocation::XLower, stockBox, layout, time);
     }
 
@@ -201,7 +202,6 @@ struct Patch
         updater.updatePopulations(ions, em, boxing, dt, UpdaterMode::all);
         rule(Stage::Refill, newTime);
         rule(Stage::Moments, newTime);
-        rule(Stage::Leavers, newTime);
         patchGhost.clear(); // the exchange empties it
     }
 };
@@ -213,7 +213,7 @@ struct Patch
 TEST(InflowFlux, theFaceLetsInTheThermalFluxOfADriftingMaxwellian)
 {
     Patch P;
-    P.rule(Stage::Init, 0.);
+    P.rule(Stage::Refill, 0.);
 
     std::vector<std::size_t> enteredPerStep;
     for (std::size_t step = 1; step <= nSteps; ++step)
@@ -281,7 +281,7 @@ TEST(InflowFlux, theFaceLetsInTheThermalFluxOfADriftingMaxwellian)
 TEST(InflowFlux, theDomainFillsWithTheFreeStreamingProfile)
 {
     Patch P;
-    P.rule(Stage::Init, 0.);
+    P.rule(Stage::Refill, 0.);
     for (std::size_t step = 1; step <= nSteps; ++step)
         P.realStep(step * dt);
     double const t = nSteps * dt;

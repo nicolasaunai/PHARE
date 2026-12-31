@@ -10,13 +10,13 @@
 #include "core/numerics/ampere/ampere.hpp"
 #include "core/numerics/ion_friction/ion_friction.hpp"
 #include "core/utilities/algorithm.hpp"
-#include "core/utilities/logic.hpp"
 #include "mpi/mpi_utils.hpp"
 #include "core/data/vecfield/vecfield.hpp"
 #include "core/numerics/ion_updater/ion_births.hpp"
 #include "core/numerics/ion_updater/ion_updater.hpp"
 #include "core/numerics/riemann_solvers/mhd_speeds.hpp"
 
+#include "amr/solvers/ion_push_field.hpp"
 #include "amr/solvers/solver.hpp"
 #include "amr/messengers/hybrid_messenger.hpp"
 #include "amr/resources_manager/amr_utils.hpp"
@@ -31,7 +31,6 @@
 #include <array>
 #include <memory>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
@@ -53,7 +52,6 @@ private:
     using Ions             = HybridModel::ions_type;
     using ParticleArray    = Ions::particle_array_type;
     using VecFieldT        = HybridModel::vecfield_type;
-    using FieldT           = HybridModel::field_type;
     using GridLayout       = HybridModel::gridlayout_type;
     using Scalar           = GridLayout::Scalar;
     using ResourcesManager = HybridModel::resources_manager_type;
@@ -73,38 +71,11 @@ private:
     VecFieldT Bold_{this->name() + "_Bold", core::HybridQuantity::Vector::B};
     VecFieldT fluxSumE_{this->name() + "_fluxSumE", core::HybridQuantity::Vector::E};
 
-    // ion push without the resistive part of E (core/numerics/ion_friction),
-    // registered and allocated only when something is resistive (pushesWithCorrectedE_)
-    Electromag electromagIons_{"EMIons"};
-    VecFieldT Javg_{this->name() + "_Javg", core::HybridQuantity::Vector::J};
-
-    // the friction terms W and P of each population on the moment nodes (keepsFrictionTerms_),
-    // kept from the trial push and averaged with the predicted ones for the real push
-    // (core::FrictionPush)
-    struct FrictionTerms
-    {
-        FieldT W;
-        std::vector<VecFieldT> P; // one per population, never resized once registered
-
-        NO_DISCARD bool isUsable() const
-        {
-            return W.isUsable() and core::all(P, [](auto const& p) { return p.isUsable(); });
-        }
-        NO_DISCARD bool isSettable() const
-        {
-            return W.isSettable() and core::all(P, [](auto const& p) { return p.isSettable(); });
-        }
-        // const too: allocate() is const (as Electromag)
-        NO_DISCARD auto getCompileTimeResourcesViewList() { return std::forward_as_tuple(W); }
-        NO_DISCARD auto getCompileTimeResourcesViewList() const { return std::forward_as_tuple(W); }
-        NO_DISCARD auto& getRunTimeResourcesViewList() { return P; }
-        NO_DISCARD auto const& getRunTimeResourcesViewList() const { return P; }
-    };
-    FrictionTerms frictionTerms_{{this->name() + "_frictionW", core::HybridQuantity::Scalar::rho},
-                                 {}};
     std::unordered_map<std::size_t, double> oldTime_;
 
     core::OhmInfo ohm_info;
+    //! registered and allocated only when something is resistive
+    IonPushField<HybridModel> ionPushField_{this->name(), ohm_info};
     //! mask layers of the hybrid inflow faces (none: B is never masked)
     core::MaskLayers<dimension> maskLayers_;
     IonUpdater_t ionUpdater_;
@@ -196,36 +167,44 @@ private:
                   double const currentTime, double const newTime);
 
 
-    // the ions are pushed with E minus its resistive parts, which are no force on them: the
-    // electron friction, whose reaction they feel, and the eta_m J of the mantle of a planet
-    bool pushesWithCorrectedE_(HybridModel const& model) const
-    {
-        return ohm_info.isResistive or (model.planet and model.planet->isResistive());
-    }
-    // the friction terms kept between the pushes: read with two populations or more, in a
-    // resistive plasma (the mantle of a planet takes no part in the friction between them)
-    bool keepsFrictionTerms_(HybridModel const& model) const
-    {
-        return ohm_info.isResistive and model.state.ions.size() > 1;
-    }
-
-    // on the current patch
-    void pushIonsWithSolverE_(Ions& ions, auto const& externalField, auto const& boxing,
-                              double const dt, core::UpdaterMode mode)
-    {
-        // in place: average_ sets B average again before the next push
-        core::addExternalField(externalField, electromagAvg_.B);
-        ionUpdater_.updatePopulations(ions, electromagAvg_, boxing, dt, mode);
-    }
-
-    void moveIonsWithCorrectedE_(level_t& level, HybridModel& model, auto const& levelBoxing,
-                                 double const dt, core::UpdaterMode mode);
+    void pushIons_(level_t& level, HybridModel& model, double const dt, core::UpdaterMode mode);
 
     void moveIons_(level_t& level, HybridModel& model, Messenger& fromCoarser,
                    double const currentTime, double const newTime, core::UpdaterMode mode);
 
     void createIons_(level_t& level, HybridModel& model, double const currentTime,
                      double const newTime);
+
+    void completeAtPhysicalFaces_(level_t& level, HybridModel& model, double const newTime,
+                                  core::UpdaterMode mode);
+
+    void exchangeLeavingIons_(level_t& level, HybridModel& model, Messenger& fromCoarser,
+                              double const newTime);
+
+    // does nothing without a mask layer
+    void maskMagneticField_(level_t& level, HybridModel& model, double const dt, double const time)
+    {
+        if (maskLayers_.empty())
+            return;
+
+        PHARE_LOG_SCOPE(1, "SolverPPC::maskMagneticField_");
+        auto& B = model.state.electromag.B;
+        for (auto& patch : model.resourcesManager->enumerate(level, B))
+            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), B, maskLayers_.steps(dt), time);
+    }
+
+    // does nothing without a mask layer that masks the ions
+    void maskIons_(level_t& level, HybridModel& model, double const dt, double const time)
+    {
+        if (not maskLayers_.masksIons())
+            return;
+
+        PHARE_LOG_SCOPE(1, "SolverPPC::maskIons_");
+        auto& ions = model.state.ions;
+        for (auto& patch : model.resourcesManager->enumerate(level, ions))
+            maskLayers_.maskIons(amr::layoutFromPatch<GridLayout>(*patch), ions,
+                                 maskLayers_.steps(dt), time);
+    }
 
 
     void make_boxes(hierarchy_t const& hierarchy, level_ptr const& level, HybridModel const& model)
@@ -251,7 +230,6 @@ private:
                     amr::to_string(patch->getGlobalId()),
                     Boxing_t{layout, amr::makeNonLevelGhostBoxFor<GridLayout>(*patch, neighbors),
                              amr::makeNonOwnedBoxesFor<GridLayout::dimension>(*patch, neighbors),
-                             level->getLevelNumber() == 0,
                              core::PlanetCells<GridLayout>{model.planet, layout},
                              coveredByFinerLevel});
                 !suc)
@@ -273,6 +251,7 @@ private:
             make_boxes(hierarchy, level, model);
             prepareIonBirths_(boxing[levelNumber], model.state.ions);
         }
+        model.levelGhostOwnerships->update(hierarchy, levelNumber);
         return *level;
     }
 
@@ -317,6 +296,12 @@ private:
     };
     std::unordered_map<int /*level*/, LevelBoxing> boxing;
 
+    auto const& boxesOf_(patch_t const& patch) const
+    {
+        return boxing.at(patch.getPatchLevelNumber())
+            .patches.at(amr::to_string(patch.getGlobalId()));
+    }
+
     // Python gives the rates: here, once per set of patches, and not at each step
     static void prepareIonBirths_(LevelBoxing& levelBoxing, Ions const& ions)
     {
@@ -338,12 +323,6 @@ private:
     }
 
 
-    // the moments of moveIons_ where the particle boundary conditions act, in this order: refill,
-    // then deposit. After the push of copies (domain_only) the particle arrays have not moved, and
-    // must not: the Predicted stages (see core::ParticleBoundaryStage)
-    using Stage                               = core::ParticleBoundaryStage;
-    static constexpr std::array afterCopyPush = {Stage::PredictedRefill, Stage::PredictedMoments};
-    static constexpr std::array afterRealPush = {Stage::Refill, Stage::Moments};
 
 
 }; // end solverPPC
@@ -364,19 +343,10 @@ void SolverPPC<HybridModel, AMR_Types>::registerResources(IPhysicalModel_t& mode
     hmodel.resourcesManager->registerResources(Bold_);
     hmodel.resourcesManager->registerResources(fluxSumE_);
 
-    // registered under the same conditions as they are allocated
-    if (pushesWithCorrectedE_(hmodel))
+    if (ionPushField_.isNeeded(hmodel))
     {
-        hmodel.resourcesManager->registerResources(electromagIons_);
-        hmodel.resourcesManager->registerResources(Javg_);
-    }
-    if (keepsFrictionTerms_(hmodel) and frictionTerms_.P.empty())
-    {
-        frictionTerms_.P.reserve(hmodel.state.ions.size());
-        for (auto const& pop : hmodel.state.ions)
-            frictionTerms_.P.emplace_back(this->name() + "_frictionP_" + pop.name(),
-                                          core::HybridQuantity::Vector::V);
-        hmodel.resourcesManager->registerResources(frictionTerms_);
+        ionPushField_.makeFrictionTerms(hmodel.state.ions);
+        hmodel.resourcesManager->registerResources(ionPushField_);
     }
 }
 
@@ -394,14 +364,8 @@ void SolverPPC<HybridModel, AMR_Types>::allocate(IPhysicalModel_t& model, patch_
     hmodel.resourcesManager->allocate(Bold_, patch, allocateTime);
     hmodel.resourcesManager->allocate(fluxSumE_, patch, allocateTime);
 
-    // as registerResources
-    if (pushesWithCorrectedE_(hmodel))
-    {
-        hmodel.resourcesManager->allocate(electromagIons_, patch, allocateTime);
-        hmodel.resourcesManager->allocate(Javg_, patch, allocateTime);
-    }
-    if (keepsFrictionTerms_(hmodel))
-        hmodel.resourcesManager->allocate(frictionTerms_, patch, allocateTime);
+    if (ionPushField_.isNeeded(hmodel)) // as registerResources
+        hmodel.resourcesManager->allocate(ionPushField_, patch, allocateTime);
 }
 
 
@@ -489,12 +453,7 @@ void SolverPPC<HybridModel, AMR_Types>::reflux(IPhysicalModel_t& model, level_t&
     Faraday_t{level, hybridModel}(Bold_, Eavg, B, dt);
 
     // the reflux redoes B from Bold over the whole level: the mask of this step is redone too
-    if (!maskLayers_.empty())
-    {
-        auto& rm = *hybridModel.resourcesManager;
-        for (auto& patch : rm.enumerate(level, B))
-            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), B, maskLayers_.steps(dt), time);
-    }
+    maskMagneticField_(level, hybridModel, dt, time);
 
     hybridMessenger.fillMagneticGhosts(B, level, time);
 }
@@ -576,16 +535,9 @@ void SolverPPC<HybridModel, AMR_Types>::advanceLevel(hierarchy_t const& hierarch
 
     average_(level, model, fromCoarser, currentTime, newTime);
 
-    if (maskLayers_.masksIons())
-    {
-        // the ion mask: on the particles at n, with the predicted moments of
-        // the domain_only push; the push below then deposits moments that agree with them
-        PHARE_LOG_SCOPE(1, "SolverPPC::advanceLevel.mask_ions");
-        auto& rm = *model.resourcesManager;
-        for (auto& patch : rm.enumerate(level, model.state.ions))
-            maskLayers_.maskIons(amr::layoutFromPatch<GridLayout>(*patch), model.state.ions,
-                                 maskLayers_.steps(newTime - currentTime), currentTime);
-    }
+    // on the particles at n, with the predicted moments: the push below then deposits moments that
+    // agree with them
+    maskIons_(level, model, newTime - currentTime, currentTime);
 
     moveIons_(level, model, fromCoarser, currentTime, newTime, core::UpdaterMode::all);
 
@@ -694,15 +646,8 @@ void SolverPPC<HybridModel, AMR_Types>::corrector_(level_t& level, HybridModel& 
         faraday(electromag.B, electromagAvg_.E, electromag.B, dt);
         setTime(model.state.electromag.B);
     }
-    if (!maskLayers_.empty())
-    {
-        // once per step, on the final B (Li et al. 2022 mask at the last field substep)
-        PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.mask_layers");
-        auto& rm = *model.resourcesManager;
-        for (auto& patch : rm.enumerate(level, electromag.B))
-            maskLayers_(amr::layoutFromPatch<GridLayout>(*patch), electromag.B,
-                        maskLayers_.steps(newTime - currentTime), newTime);
-    }
+    // once per step, on the final B (Li et al. 2022 mask at the last field substep)
+    maskMagneticField_(level, model, newTime - currentTime, newTime);
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::corrector_.faraday::schedules");
         fromCoarser.fillMagneticGhosts(model.state.electromag.B, level, newTime);
@@ -762,137 +707,36 @@ void SolverPPC<HybridModel, AMR_Types>::average_(level_t& level, HybridModel& mo
 }
 
 
-void _debug_log_move_ions(auto& level, auto& model)
-{
-    auto& rm                              = *model.resourcesManager;
-    std::size_t nbrLevelGhostOldParticles = 0;
-    std::size_t nbrLevelGhostParticles    = 0;
-
-    for (auto& patch : rm.enumerate(level, model.state.ions))
-    {
-        for (auto& pop : model.state.ions)
-        {
-            nbrLevelGhostOldParticles += pop.levelGhostParticlesOld().size();
-            nbrLevelGhostParticles += pop.levelGhostParticles().size();
-
-            if (nbrLevelGhostOldParticles < nbrLevelGhostParticles
-                and nbrLevelGhostOldParticles > 0)
-                throw std::runtime_error("Error - there are less old level ghost particles ("
-                                         + std::to_string(nbrLevelGhostOldParticles)
-                                         + ") than pushable ("
-                                         + std::to_string(nbrLevelGhostParticles) + ")");
-        }
-    }
-}
-
-
 template<typename HybridModel, typename AMR_Types>
 void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& model,
                                                   Messenger& fromCoarser, double const currentTime,
                                                   double const newTime, core::UpdaterMode mode)
 {
-    PHARE_DEBUG_DO(_debug_log_move_ions(level, model);)
+    auto& ions            = model.state.ions;
+    bool const isRealPush = mode == core::UpdaterMode::all;
 
-    TimeSetter setTime{level, model, newTime};
-    auto& rm                = *model.resourcesManager;
-    auto const& levelBoxing = boxing[level.getLevelNumber()].patches;
-
-    auto& ions          = model.state.ions;
-    auto& externalField = model.externalFieldManager.state();
-    try
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons");
-        auto dt = newTime - currentTime;
-        if (pushesWithCorrectedE_(model))
-        {
-            moveIonsWithCorrectedE_(level, model, levelBoxing, dt, mode);
-        }
-        else
-        {
-            for (auto& patch : rm.enumerate(level, ions, electromagAvg_, externalField))
-                pushIonsWithSolverE_(ions, externalField,
-                                     levelBoxing.at(amr::to_string(patch->getGlobalId())), dt,
-                                     mode);
-        }
-    }
-    catch (core::DictionaryException const& ex)
-    {
-        PHARE_LOG_ERROR(ex());
-    }
-    if (mpi::any_errors())
-        throw core::DictionaryException{}("ID", "Updater::updatePopulations");
+    pushIons_(level, model, newTime - currentTime, mode);
 
     // this needs to be done before calling the messenger
+    TimeSetter setTime{level, model, newTime};
     setTime(ions);
 
     // level ghost particles are deposited by one patch each, the border sums then add them up
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonPopMomentGhosts");
-        fromCoarser.fillIonPopMomentGhosts(ions, level, newTime);
-    }
-
-    if (mode != core::UpdaterMode::domain_only)
+    fromCoarser.fillIonPopMomentGhosts(ions, level, newTime);
+    if (isRealPush)
         createIons_(level, model, currentTime, newTime);
+    // after every deposit: on a refined level an open face scales a cut node with its level ghost
+    // part
+    completeAtPhysicalFaces_(level, model, newTime, mode);
+    fromCoarser.fillFluxBorders(ions, level, newTime);
+    fromCoarser.fillDensityBorders(ions, level, newTime);
 
-    // particle boundary conditions, after every deposit (an outflow face scales a cut node with
-    // its level ghost part, refined levels) and before the border sums: only the faces that act
-    // at each moment do something
-    std::span<Stage const> const stages = mode == core::UpdaterMode::domain_only
-                                              ? std::span<Stage const>{afterCopyPush}
-                                              : std::span<Stage const>{afterRealPush};
-    for (auto const stage : stages)
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::particleBC");
-        fromCoarser.applyParticleBoundaryConditions(ions, level, newTime, stage);
-    }
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillFluxBorders");
-        fromCoarser.fillFluxBorders(ions, level, newTime);
-    }
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillDensityBorders");
-        fromCoarser.fillDensityBorders(ions, level, newTime);
-    }
+    if (isRealPush)
+        exchangeLeavingIons_(level, model, fromCoarser, newTime);
 
-    if (mode != core::UpdaterMode::domain_only)
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonGhostParticles");
-
-        // the filter below is exact only if the updater kept owned domain particles only
-        PHARE_DEBUG_DO({
-            for (auto& patch : rm.enumerate(level, ions))
-            {
-                auto const& boxes = levelBoxing.at(amr::to_string(patch->getGlobalId()));
-                for (auto const& pop : ions)
-                    for (auto const& particle : pop.domainParticles())
-                        if (!boxes.isOwned(particle.iCell))
-                            throw std::runtime_error("domain particle outside owned cells");
-            }
-        })
-
-        {
-            // must come before fillIonGhostParticles, which empties patchGhostParticles
-            PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::particleBC::Leavers");
-            fromCoarser.applyParticleBoundaryConditions(ions, level, newTime, Stage::Leavers);
-        }
-
-        fromCoarser.fillIonGhostParticles(ions, level, newTime);
-
-        // the exchange hands a leaving particle to every patch whose domain contains its
-        // cell; on overlapping patches only the owner keeps it
-        for (auto& patch : rm.enumerate(level, ions))
-            ions.eraseDomainParticlesIn(
-                levelBoxing.at(amr::to_string(patch->getGlobalId())).nonOwnedBoxes);
-    }
-
-    for ([[maybe_unused]] auto& patch : rm.enumerate(level, ions))
+    for ([[maybe_unused]] auto& patch : model.resourcesManager->enumerate(level, ions))
         ionUpdater_.updateIons(ions);
-
-    {
-        PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonMomentGhosts");
-        fromCoarser.fillIonMomentGhosts(ions, level, newTime);
-    }
-    // no need to update time, since it has been done before
+    fromCoarser.fillIonMomentGhosts(ions, level, newTime);
 }
 
 
@@ -916,117 +760,95 @@ void SolverPPC<HybridModel, AMR_Types>::createIons_(level_t& level, HybridModel&
 }
 
 
-/* With a resistive Ohm's law, E holds eta J, the friction of the ions on the electrons. Each
- * population is pushed with E plus the reaction of that friction on it (IonFriction): E - eta J
- * for a single population. J is curl of B average, as the eta J held by E average: of the evolved
- * field alone, the external field B0 is added to the B that pushes the ions after that curl.
- * With two populations or more the correction also depends on the moments. The trial push
- * (domain_only) reads the time-n moments and keeps its terms; the real push restarts from the
- * time-n particles, so it uses the average of these and of the terms of the predicted moments,
- * centered as E average is (core::FrictionPush).
- * The eta_m J of the mantle of a planet (PlanetOhm) is no friction of the ions: every population is
- * pushed with E - eta_m J there.
- */
+// refill the ghost cells beyond the faces, then deposit. After the push of copies the particle
+// arrays have not moved, and must not: the Predicted stages (core::ParticleBoundaryStage)
 template<typename HybridModel, typename AMR_Types>
-void SolverPPC<HybridModel, AMR_Types>::moveIonsWithCorrectedE_(level_t& level, HybridModel& model,
-                                                                auto const& levelBoxing,
-                                                                double const dt,
-                                                                core::UpdaterMode mode)
+void SolverPPC<HybridModel, AMR_Types>::completeAtPhysicalFaces_(level_t& level, HybridModel& model,
+                                                                 double const newTime,
+                                                                 core::UpdaterMode mode)
 {
-    PHARE_LOG_SCOPE(1, "SolverPPC::moveIonsWithCorrectedE_");
+    PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::particleBC");
+
+    using Stage             = core::ParticleBoundaryStage;
+    bool const pushedCopies = mode == core::UpdaterMode::domain_only;
+    for (auto const stage : pushedCopies
+                                ? std::array{Stage::PredictedRefill, Stage::PredictedMoments}
+                                : std::array{Stage::Refill, Stage::Moments})
+        model.applyParticleBoundaryConditions(level, stage, newTime);
+}
+
+
+template<typename HybridModel, typename AMR_Types>
+void SolverPPC<HybridModel, AMR_Types>::exchangeLeavingIons_(level_t& level, HybridModel& model,
+                                                             Messenger& fromCoarser,
+                                                             double const newTime)
+{
+    PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillIonGhostParticles");
+
+    auto& rm   = *model.resourcesManager;
+    auto& ions = model.state.ions;
+
+    // the filter below is exact only if the updater kept owned domain particles only
+    PHARE_DEBUG_DO({
+        for (auto& patch : rm.enumerate(level, ions))
+            for (auto const& pop : ions)
+                for (auto const& particle : pop.domainParticles())
+                    if (!boxesOf_(*patch).isOwned(particle.iCell))
+                        throw std::runtime_error("domain particle outside owned cells");
+    })
+
+    fromCoarser.fillIonGhostParticles(ions, level, newTime);
+
+    // the exchange hands a leaving particle to every patch whose domain contains its
+    // cell; on overlapping patches only the owner keeps it
+    for (auto& patch : rm.enumerate(level, ions))
+        ions.eraseDomainParticlesIn(boxesOf_(*patch).nonOwnedBoxes);
+}
+
+
+template<typename HybridModel, typename AMR_Types>
+void SolverPPC<HybridModel, AMR_Types>::pushIons_(level_t& level, HybridModel& model,
+                                                  double const dt, core::UpdaterMode mode)
+{
+    PHARE_LOG_SCOPE(1, "SolverPPC::moveIons");
 
     auto& rm            = *model.resourcesManager;
     auto& ions          = model.state.ions;
     auto& externalField = model.externalFieldManager.state();
 
-    // per patch: J = curl of B average on the ghost box shrunk by one (B average ghosts are
-    // filled), the push fields take B average, plus the external field. eta is read where Ohm's law
-    // reads it: with the damping layers (OhmInfo::etaNuAt), else the ions in a layer would feel
-    // (eta(x) - eta) J. Not in the planet, where Ohm's law is not used
-    auto const prepare = [&](auto const& layout, auto const& planetOhm) {
-        core::Ampere<GridLayout, core::AmpereBox{core::AmpereMode::ShrinkedGhost, 1}>{layout}(
-            electromagAvg_.B, Javg_);
-        electromagIons_.B.copyData(electromagAvg_.B);
-        core::addExternalField(externalField, electromagIons_.B);
-        auto const etaAt = [&info = ohm_info, layout, planetOhm](auto const& Ec,
-                                                                 auto const&... ijk) {
-            if (planetOhm.isInPlanet(Ec, ijk...))
-                return 0.;
-            if (!info.hasLayers())
-                return info.eta;
-            return info
-                .etaNuAt(layout.fieldNodeCoordinates(
-                    Ec, layout.localToAMR(core::Point{ijk...}.as_signed())))
-                .first;
-        };
-        return core::IonFriction<GridLayout, decltype(etaAt)>{layout, etaAt};
+    auto const pushWith = [&](auto const& electricFieldOf, auto const& boxes) {
+        // in place: average_ sets B average again before the next push
+        core::addExternalField(externalField, electromagAvg_.B);
+        ionUpdater_.updatePopulations(ions, electricFieldOf, electromagAvg_.B, boxes, dt, mode);
     };
 
-    // the ions next to the planet feel some E points of its mantle
-    auto const removeMantleEtaJ = [&](auto const& layout, auto const& planetOhm) {
-        if (not planetOhm.actsOnPatch())
-            return;
-        auto const mantleEtaAt = [&](auto const& Ec, auto const&... ijk) {
-            return planetOhm.isInPlanet(Ec, ijk...) ? planetOhm.resistivityAt(Ec, ijk...) : 0.;
-        };
-        core::IonFriction<GridLayout, decltype(mantleEtaAt)>{layout, mantleEtaAt}.minusEtaJ(
-            Javg_, electromagIons_.E, electromagIons_.E);
-    };
-
-    // most patches, with a resistive planet in a plasma that is not
-    auto const hasNothingToCorrect = [&](auto const& planetOhm) {
-        return not ohm_info.isResistive and not planetOhm.actsOnPatch();
-    };
-
-    if (not keepsFrictionTerms_(model)) // E - eta J: no moment read
+    try
     {
-        for (auto& patch :
-             rm.enumerate(level, ions, electromagAvg_, electromagIons_, Javg_, externalField))
+        if (ionPushField_.isNeeded(model))
         {
-            auto const& boxing = levelBoxing.at(amr::to_string(patch->getGlobalId()));
-            core::PlanetOhm const planetOhm{model.planet, boxing.layout};
-            if (hasNothingToCorrect(planetOhm))
+            auto const push = mode == core::UpdaterMode::domain_only ? core::FrictionPush::trial
+                                                                     : core::FrictionPush::real;
+            for (auto& patch :
+                 rm.enumerate(level, ions, electromagAvg_, ionPushField_, externalField))
             {
-                pushIonsWithSolverE_(ions, externalField, boxing, dt, mode);
-                continue;
+                auto const& boxes = boxesOf_(*patch);
+                pushWith(ionPushField_.onPatch(boxes.layout, model, electromagAvg_, push), boxes);
             }
-            prepare(boxing.layout, planetOhm).minusEtaJ(Javg_, electromagAvg_.E, electromagIons_.E);
-            removeMantleEtaJ(boxing.layout, planetOhm);
-            ionUpdater_.updatePopulations(ions, electromagIons_, boxing, dt, mode);
         }
-        return;
+        else
+        {
+            auto const ohmField = [&](auto const&) -> VecFieldT const& { return electromagAvg_.E; };
+            for (auto& patch : rm.enumerate(level, ions, electromagAvg_, externalField))
+                pushWith(ohmField, boxesOf_(*patch));
+        }
     }
-
-    auto const push = mode == core::UpdaterMode::domain_only ? core::FrictionPush::trial
-                                                             : core::FrictionPush::real;
-    auto& W         = frictionTerms_.W;
-    auto& P         = frictionTerms_.P;
-    for (auto& patch : rm.enumerate(level, ions, electromagAvg_, electromagIons_, Javg_,
-                                    frictionTerms_, externalField))
+    catch (core::DictionaryException const& ex)
     {
-        auto const& boxing = levelBoxing.at(amr::to_string(patch->getGlobalId()));
-        core::PlanetOhm const planetOhm{model.planet, boxing.layout};
-        auto const friction = prepare(boxing.layout, planetOhm);
-
-        // the terms read the moments: all are set before the updater resets them
-        friction.weight(ions, W, push);
-        auto Ps = std::begin(P);
-        for (auto const& pop : ions)
-            friction.populationTerm(pop, ions, *Ps++, push);
-
-        ionUpdater_.updatePopulations(
-            ions,
-            [&](auto const& pop) -> Electromag const& {
-                // P is ordered as the populations, held in a vector
-                auto const& Pk = P[static_cast<std::size_t>(&pop - &*std::begin(ions))];
-                friction.field(pop.charge(), W, Pk, Javg_, electromagAvg_.E, electromagIons_.E);
-                removeMantleEtaJ(boxing.layout, planetOhm);
-                return electromagIons_;
-            },
-            boxing, dt, mode);
+        PHARE_LOG_ERROR(ex());
     }
+    if (mpi::any_errors())
+        throw core::DictionaryException{}("ID", "Updater::updatePopulations");
 }
-
 
 
 } // namespace PHARE::solver

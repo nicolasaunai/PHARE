@@ -7,6 +7,8 @@
 #include "core/utilities/box/box.hpp"
 #include "core/utilities/meta/for_N.hpp"
 
+#include "mpi/mpi_utils.hpp"
+
 #include "SAMRAI/hier/BoundaryBox.h"
 #include "SAMRAI/hier/Box.h"
 #include "SAMRAI/hier/IntVector.h"
@@ -39,8 +41,6 @@ struct PhysicalBoundaryBox
     core::BoundaryLocation location;
 
     BoundaryT& boundary; //!< the boundary found at @c location
-
-    std::size_t codim; //!< 1 for a face, 2 or 3 where several non-periodic faces meet
 };
 
 
@@ -52,6 +52,10 @@ struct PhysicalBoundaryBox
  * boundary condition on a patch, for fields and for particles. Boxes of codimension 2 and 3 only
  * exist where two or three non-periodic boundaries meet; the boundary manager chooses which one
  * rules them.
+ *
+ * A condition may refuse what a user function returns, on the ranks that hold the face only. The
+ * other ranks would then wait for their messages for ever: the error is logged, this rank goes on,
+ * and all of them stop at the next mpi::any_errors(), in the push or at the end of the step.
  *
  * @tparam dim Dimension of the patch.
  * @param patch The patch. Nothing is called if it does not touch a non-periodic boundary.
@@ -95,8 +99,15 @@ void forEachPhysicalBoundaryBox(SAMRAI::hier::Patch const& patch,
             if (!boundary)
                 throw std::runtime_error("Boundary not found.");
 
-            fn(PhysicalBoundaryBox<dim, boundary_type>{phare_box_from<dim>(fillBox),
-                                                       masterLocation, *boundary, codim});
+            try
+            {
+                fn(PhysicalBoundaryBox<dim, boundary_type>{phare_box_from<dim>(fillBox),
+                                                           masterLocation, *boundary});
+            }
+            catch (std::exception const& ex)
+            {
+                PHARE_LOG_ERROR(ex.what());
+            }
         }
     });
 }

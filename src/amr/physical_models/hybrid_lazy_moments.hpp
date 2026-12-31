@@ -8,6 +8,7 @@
 #include "core/utilities/logic.hpp"
 
 #include "amr/resources_manager/amr_utils.hpp"
+#include "amr/resources_manager/level_ghost_ownerships.hpp"
 #include "mpi/mpi_utils.hpp"
 #include "amr/messengers/refiner.hpp"
 #include "amr/data/field/field_variable_fill_pattern.hpp"
@@ -62,15 +63,22 @@ class HybridLazyMoments
     using Ownership  = core::LevelGhostOwnership<dimension>;
 
 public:
+    explicit HybridLazyMoments(
+        std::shared_ptr<LevelGhostOwnerships<GridLayout>> const& levelGhostOwnerships)
+        : levelGhostOwnerships_{levelGhostOwnerships}
+    {
+    }
+
+
     // keyed on the ions' own time stamp: callers may not know the state time (the diagnostics
     // compute before the writer records the dump time)
     void fillMomentumTensors(auto& hierarchy, std::shared_ptr<ResourcesManager> const& rmPtr,
                              Ions& ions, int const levelNumber)
     {
         fillOnce_(tensorsDone_, hierarchy, rmPtr, ions, levelNumber,
-                  [&](auto const& level, auto const& ownership, double const time) {
+                  [&](auto const& level, double const time) {
                       auto& rm = *rmPtr;
-                      depositPopulations_(rm, *level, ions, ownership,
+                      depositPopulations_(rm, *level, ions,
                                           [&](auto&... args) { depositMomentumTensor_(args...); });
                       sumBorders_(tensorSums_, level, time);
                       for ([[maybe_unused]] auto& patch : rm.enumerate(*level, ions))
@@ -89,10 +97,10 @@ public:
             return;
 
         fillOnce_(densitiesAndFluxesDone_, hierarchy, rmPtr, ions, levelNumber,
-                  [&](auto const& level, auto const& ownership, double const time) {
+                  [&](auto const& level, double const time) {
                       auto& rm = *rmPtr;
                       keepDensitiesAndFluxes_(rm, *level, ions);
-                      depositPopulations_(rm, *level, ions, ownership,
+                      depositPopulations_(rm, *level, ions,
                                           [&](auto&... args) { depositDensityAndFlux_(args...); });
                       completeAtPhysicalFaces(*level, time);
                       sumBorders_(densitySums_, level, time);
@@ -130,7 +138,7 @@ private:
     };
     using DoneByLevel = std::map<int, Done>;
 
-    // compute(level, ownership of its level ghost particles, time), unless `done` says that it was
+    // compute(level, time), unless `done` says that it was
     // called for this level at this time
     void fillOnce_(DoneByLevel& done, auto& hierarchy,
                    std::shared_ptr<ResourcesManager> const& rmPtr, Ions& ions,
@@ -142,7 +150,8 @@ private:
             return;
 
         declareSums_(rmPtr, ions);
-        compute(level, ownershipOf_(hierarchy, levelNumber), time);
+        levelGhostOwnerships_->update(hierarchy, levelNumber);
+        compute(level, time);
 
         done[levelNumber] = Done{level, time};
     }
@@ -171,32 +180,22 @@ private:
 
     // each patch deposits, per population, its domain particles and the level ghost particles it
     // owns
-    void depositPopulations_(ResourcesManager& rm, auto& level, Ions& ions, auto const& ownership,
-                             auto&& deposit)
+    void depositPopulations_(ResourcesManager& rm, auto& level, Ions& ions, auto&& deposit)
     {
         for (auto& patch : rm.enumerate(level, ions))
         {
-            auto const layout          = layoutFromPatch<GridLayout>(*patch);
-            auto const* ghostOwnership = levelGhostOwnershipOf_(level, *patch, ownership);
+            auto const layout = layoutFromPatch<GridLayout>(*patch);
             for (auto& pop : ions)
-                deposit(pop, layout, ghostOwnership);
+                deposit(pop, layout, levelGhostOwnerships_->of(*patch));
         }
     }
 
-    // none on the root level, which has no level ghost particles
-    static Ownership const* levelGhostOwnershipOf_(auto const& level, auto const& patch,
-                                                   auto const& ownership)
-    {
-        bool const hasLevelGhostParticles = level.getLevelNumber() > 0;
-        return hasLevelGhostParticles ? &ownership.at(patch.getGlobalId()) : nullptr;
-    }
-
-    // `deposit` on the domain particles, then on the level ghost particles the patch owns
-    static void forEachDepositedRange_(auto& pop, Ownership const* ghostOwnership, auto&& deposit)
+    // `deposit` on the domain particles, then on the level ghost particles the patch owns (the root
+    // level has none)
+    static void forEachDepositedRange_(auto& pop, Ownership const& ghostOwnership, auto&& deposit)
     {
         deposit(pop.domainParticles());
-        if (ghostOwnership)
-            deposit(core::owned(pop.levelGhostParticlesOld(), *ghostOwnership));
+        deposit(core::owned(pop.levelGhostParticlesOld(), ghostOwnership));
     }
 
     void keepDensitiesAndFluxes_(ResourcesManager& rm, auto& level, Ions& ions)
@@ -222,7 +221,7 @@ private:
     }
 
     void depositMomentumTensor_(auto& pop, GridLayout const& layout,
-                                Ownership const* ghostOwnership)
+                                Ownership const& ghostOwnership)
     {
         pop.momentumTensor().zero();
         forEachDepositedRange_(pop, ghostOwnership, [&](auto&& particles) {
@@ -231,7 +230,7 @@ private:
     }
 
     void depositDensityAndFlux_(auto& pop, GridLayout const& layout,
-                                Ownership const* ghostOwnership)
+                                Ownership const& ghostOwnership)
     {
         pop.particleDensity().zero();
         pop.flux().zero();
@@ -337,38 +336,15 @@ private:
     }
 
 
-    // which level ghost particles each patch of a refined level deposits
-    // (core::LevelGhostOwnership), rebuilt when SAMRAI replaces the level; made of boxes only, it
-    // does not hold the level
-    auto const& ownershipOf_(auto& hierarchy, int const levelNumber)
-    {
-        auto const level = hierarchy.getPatchLevel(levelNumber);
-        auto& entry      = ownership_[levelNumber];
-        if (isStill_(entry.level, level))
-            return entry.ownership;
-
-        entry = LevelOwnership{level, {}};
-        if (levelNumber > 0)
-            entry.ownership = makeLevelGhostOwnershipOfLevel<GridLayout>(hierarchy, levelNumber);
-        return entry.ownership;
-    }
-
-
-    struct LevelOwnership
-    {
-        std::weak_ptr<SAMRAI::hier::PatchLevel> level;
-        std::map<SAMRAI::hier::GlobalId, Ownership> ownership;
-    };
-
     // a copy of the density and flux components of the populations, one after the other
     using KeptFields = std::vector<std::vector<typename Ions::Float>>;
 
+    std::shared_ptr<LevelGhostOwnerships<GridLayout>> levelGhostOwnerships_;
     core::Interpolator<dimension, interp_order> interpolateDensityAndFlux_;
     core::MomentumTensorInterpolator<dimension, interp_order> interpolateMomentumTensor_;
     std::vector<DensitySum> densitySums_;
     std::vector<FluxSum> fluxSums_;
     std::vector<TensorSum> tensorSums_;
-    std::map<int, LevelOwnership> ownership_;
     DoneByLevel densitiesAndFluxesDone_;
     // held only while outputs are written
     std::map<int, std::map<SAMRAI::hier::GlobalId, KeptFields>> timeLoopMoments_;

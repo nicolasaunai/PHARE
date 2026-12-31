@@ -8,7 +8,6 @@
 //
 //     push of copies (domain_only)   PredictedRefill, PredictedMoments
 //     real push (all)                Refill, Moments
-//                                    Leavers
 //     exchange (stand-in)            a patch ghost particle in a neighbour's cells goes to the
 //                                    neighbour's domain; all patch ghosts are then emptied
 //
@@ -236,6 +235,7 @@ struct Patch
     std::vector<std::unique_ptr<Pop>> pops;
     typename S::Ions ions;
     typename S::Boxing_t boxing;
+    LevelGhostOwnership<dim> ghostOwnership;
 
     /** what makeNonLevelGhostBoxFor gives: the patch, plus its particle ghost box cut to each
      * same-level neighbour. Nothing beyond a physical face. */
@@ -251,10 +251,15 @@ struct Patch
         return boxes;
     }
 
+    /** (box, id) pairs: the boxes differ, so the id never decides */
+    static auto withSameId(std::vector<typename S::Box_t> const& boxes)
+    {
+        return generate_from([](auto const& other) { return std::make_pair(other, 0); }, boxes);
+    }
+
     /** where the patch is in the hierarchy, and what is in the plasma */
     struct Surroundings
     {
-        bool isRootLevel = true;
         std::optional<Planet<dim>> planet{};
         std::vector<typename S::Box_t> coveredByFinerLevel{};
         std::vector<typename S::Box_t> nonOwnedBoxes{};
@@ -285,12 +290,10 @@ struct Patch
         , chargeFluxE{"chargeFluxE", layout, HybridQuantity::Vector::J}
         , M{"momentumTensor", layout, HybridQuantity::Tensor::M}
         , ions{dict["ions"]}
-        , boxing{layout,
-                 nonLevelGhostBoxes(box, neighbours),
-                 surroundings.nonOwnedBoxes,
-                 surroundings.isRootLevel,
+        , boxing{layout, nonLevelGhostBoxes(box, neighbours), surroundings.nonOwnedBoxes,
                  PlanetCells<typename S::GridLayout>{surroundings.planet, layout},
                  surroundings.coveredByFinerLevel}
+        , ghostOwnership{makeLevelGhostOwnership(box, 0, withSameId(neighbours), S::ghostWidth)}
     {
         E.set_on(em.E);
         B.set_on(em.B);
@@ -364,8 +367,8 @@ struct World
         for (auto const& r : rules[ip])
         {
             auto& P = *patch.pops[r.pop];
-            typename S::Condition_t::data_type data{P.domain, P.patchGhost, P.levelGhost,
-                                                    *P.density, P.flux};
+            typename S::Condition_t::data_type data{P.levelGhost, *P.density, P.flux,
+                                                    patch.ghostOwnership};
             r.condition->apply(stage, data, r.location, r.ghostBox, patch.layout, time);
         }
     }
@@ -375,7 +378,7 @@ struct World
             apply(ip, stage, time);
     }
 
-    void init(double const time) { applyAll(Stage::Init, time); }
+    void init(double const time) { applyAll(Stage::Refill, time); }
 
     /** one step to @p newTime, as SolverPPC does it */
     void step(double const newTime)
@@ -394,7 +397,6 @@ struct World
             p->push(dt, UpdaterMode::all);
         applyAll(Stage::Refill, newTime);
         applyAll(Stage::Moments, newTime);
-        applyAll(Stage::Leavers, newTime);
         exchange();
     }
 
