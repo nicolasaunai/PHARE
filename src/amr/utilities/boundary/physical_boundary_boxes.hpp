@@ -41,8 +41,6 @@ struct PhysicalBoundaryBox
     core::BoundaryLocation location;
 
     BoundaryT& boundary; //!< the boundary found at @c location
-
-    std::size_t codim; //!< 1 for a face, 2 or 3 where several non-periodic faces meet
 };
 
 
@@ -104,7 +102,7 @@ void forEachPhysicalBoundaryBox(SAMRAI::hier::Patch const& patch,
             try
             {
                 fn(PhysicalBoundaryBox<dim, boundary_type>{phare_box_from<dim>(fillBox),
-                                                           masterLocation, *boundary, codim});
+                                                           masterLocation, *boundary});
             }
             catch (std::exception const& ex)
             {

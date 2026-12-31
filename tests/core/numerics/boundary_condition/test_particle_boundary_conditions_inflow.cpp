@@ -64,17 +64,15 @@ struct InflowMoments2D : testing::Test
     struct Arrays
     {
         Arrays(Box<int, 2> const& box)
-            : domain{box}
-            , patchGhost{box}
-            , stock{box}
+            : stock{box}
         {
         }
-        ParticleArrayT domain, patchGhost, stock;
+        ParticleArrayT stock;
     };
 
     data_type dataOf(Arrays& a, Moments& m)
     {
-        return data_type{a.domain, a.patchGhost, a.stock, *(&m.rho), m.F, ghostOwnership};
+        return data_type{a.stock, *(&m.rho), m.F, ghostOwnership};
     }
 
     void apply(ParticleBoundaryStage stage, Arrays& a, Moments& m, double const t = time)
@@ -191,8 +189,6 @@ TEST_F(InflowMoments2D, refillDrawsPpcParticlesOfWeightNOverPpcInEachCellOfTheBo
     apply(ParticleBoundaryStage::Refill, arrays, moments);
 
     EXPECT_EQ(ghostBox.size() * ppc, arrays.stock.size());
-    EXPECT_EQ(0u, arrays.domain.size());
-    EXPECT_EQ(0u, arrays.patchGhost.size());
 
     std::map<std::array<int, 2>, std::size_t> perCell;
     for (auto const& p : arrays.stock)
@@ -218,7 +214,6 @@ TEST_F(InflowMoments2D, predictedRefillDoesNotTouchTheRealStock)
     ASSERT_EQ(before.size(), arrays.stock.size());
     for (std::size_t i = 0; i < before.size(); ++i)
         EXPECT_EQ(before[i], arrays.stock[i]) << "particle " << i;
-    EXPECT_EQ(0u, arrays.domain.size());
 }
 
 TEST_F(InflowMoments2D, refillKeepsOneStockStepAfterStep)
@@ -295,11 +290,11 @@ std::vector<ParticleArray<2>::value_type> drawOnce(double const time, std::strin
     using InflowT = ParticleBoundaryConditionInflow<ParticleArray<2>, Field2D, GridLayout2D>;
     InflowT inflow{2., {1., 0., 0.}, {.3, .3, .3}, ParticleBoundaryInfo{name, 20, seed}};
     auto const box = grow(layout.AMRBox(), 2);
-    ParticleArray<2> domain{box}, patchGhost{box}, stock{box};
+    ParticleArray<2> stock{box};
     Grid2D rho{"rho", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho)};
     UsableTensorField<2, 1> F{"F", layout, HybridQuantity::Vector::V};
     LevelGhostOwnership<2> const ownsAll{box, {}};
-    InflowT::data_type data{domain, patchGhost, stock, *(&rho), F, ownsAll};
+    InflowT::data_type data{stock, *(&rho), F, ownsAll};
     inflow.apply(ParticleBoundaryStage::Refill, data, BoundaryLocation::XLower, ghostBox, layout,
                  time);
     return {stock.begin(), stock.end()};

@@ -56,8 +56,7 @@ struct OutflowFaceNodes : testing::Test
     LayoutT layout{{0.1, 0.1}, {nCellsX2D, nCellsY2D}, {0.0, 0.0}};
     Box<int, 2> const domainBox = layout.AMRBox();
 
-    ParticleArray<2> domain{grow(domainBox, 1)}, patchGhost{grow(domainBox, 1)},
-        stock{grow(domainBox, 1)};
+    ParticleArray<2> domain{grow(domainBox, 1)}, stock{grow(domainBox, 1)};
     Grid2D rho{"rho", HybridQuantity::Scalar::rho, layout.allocSize(HybridQuantity::Scalar::rho)};
     UsableTensorField<2, 1> F{"F", layout, HybridQuantity::Vector::V};
 
@@ -88,7 +87,7 @@ struct OutflowFaceNodes : testing::Test
                ParticleBoundaryStage const stage = ParticleBoundaryStage::Moments)
     {
         LevelGhostOwnership<2> const ghostOwnership{grow(domainBox, 1), {}}; // not read
-        data_type data{domain, patchGhost, stock, *(&rho), F, ghostOwnership};
+        data_type data{stock, *(&rho), F, ghostOwnership};
         outflow.apply(stage, data, location, box, layout, 0.);
     }
 

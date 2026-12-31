@@ -104,12 +104,8 @@ public:
                 // the data is reached only here, so a face with nothing to do costs nothing
                 auto& particles = getParticlesData_(patch);
                 auto flux       = vecfield_data_type::getTensorField(patch, fluxId_);
-                data_type data{particles.domainParticles,
-                               particles.patchGhostParticles,
-                               particles.levelGhostParticles,
-                               *field_data_type::getField(patch, densityId_),
-                               flux,
-                               ghostOwnership};
+                data_type data{particles.levelGhostParticles,
+                               *field_data_type::getField(patch, densityId_), flux, ghostOwnership};
 
                 // from the patch: the layout kept in the data has dx = 1 after a restart (see
                 // FieldRefinePatchStrategy)

@@ -19,11 +19,13 @@
 namespace PHARE::amr
 {
 /**
- * @brief The ghost cells whose ions each patch deposits (core::LevelGhostOwnership), for every level.
+ * @brief The ghost cells whose ions each patch deposits (core::LevelGhostOwnership), for every
+ * level.
  *
  * The model holds the only one, for all those who deposit such ions: the messenger (split from the
- * coarser level), the boundary conditions (the stock beyond an inflow face) and the outputs. Whoever
- * starts to work on a level updates it first. It is made of boxes, and keeps no level alive.
+ * coarser level), the boundary conditions (the stock beyond an inflow face) and the outputs.
+ * Whoever starts to work on a level updates it first. It is made of boxes, and keeps no level
+ * alive.
  */
 template<typename GridLayoutT>
 class LevelGhostOwnerships
@@ -40,9 +42,9 @@ public:
             return;
 
         ofLevel = {level, makeLevelGhostOwnershipOfLevel<GridLayoutT>(hierarchy, levelNumber)};
-        PHARE_DEBUG_DO(checkLevelGhostOwnership<GridLayoutT>(
-                           hierarchy, *level,
-                           [&](auto const& patch) -> auto const& { return of(patch); });)
+        PHARE_DEBUG_DO(
+            checkLevelGhostOwnership<GridLayoutT>(
+                hierarchy, *level, [&](auto const& patch) -> auto const& { return of(patch); });)
     }
 
     NO_DISCARD Ownership const& of(SAMRAI::hier::Patch const& patch) const

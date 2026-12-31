@@ -94,8 +94,6 @@ struct ParticleBoundaryInfo
 template<typename ParticleArrayT, typename FieldT, typename VecFieldT>
 struct ParticleBoundaryData
 {
-    ParticleArrayT& domainParticles;     //!< particles inside the patch
-    ParticleArrayT& patchGhostParticles; //!< copies of the particles that just left the patch
     ParticleArrayT& levelGhostParticles; //!< on the root level: the stock beyond the faces
     FieldT& density;                     //!< particle density of the population
     VecFieldT& flux;                     //!< flux of the population

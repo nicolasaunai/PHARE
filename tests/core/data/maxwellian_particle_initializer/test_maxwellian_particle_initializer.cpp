@@ -339,7 +339,12 @@ std::uint64_t const popKey = fnv1a64("protons");
 ParticleArrayT load(std::uint32_t const ppc, std::uint64_t const seed)
 {
     ParticleArrayT particles{grow(ghostBox, 1)};
-    loadMaxwellianInBox(particles, ghostBox, n, V, Vth, ppc, seed, popKey, 0);
+    auto const inEachCell
+        = [](double const value) { return std::vector<double>(ghostBox.size(), value); };
+    MaxwellianPerCell const uniform{inEachCell(n),
+                                    {inEachCell(V[0]), inEachCell(V[1]), inEachCell(V[2])},
+                                    {inEachCell(Vth[0]), inEachCell(Vth[1]), inEachCell(Vth[2])}};
+    loadMaxwellianInBox(particles, ghostBox, uniform, ppc, seed, popKey, 0);
     return particles;
 }
 

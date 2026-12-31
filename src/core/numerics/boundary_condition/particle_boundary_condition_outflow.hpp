@@ -4,10 +4,8 @@
 #include "core/boundary/boundary_defs.hpp"
 #include "core/numerics/boundary_condition/particle_boundary_condition.hpp"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <tuple>
 
 namespace PHARE::core
 {
@@ -138,38 +136,20 @@ private:
         for (std::size_t k = 0; k < cutNodes; ++k)
         {
             auto const node = lower ? face + k : face - k;
-            scalePlane_(field, dir, static_cast<std::uint32_t>(node), 1. / insideFraction(k));
+            scalePlane_(field, layout, dir, static_cast<std::uint32_t>(node),
+                        1. / insideFraction(k));
         }
     }
 
     // multiply by `factor` every value of `field` whose index along `dir` is `index`
     template<typename Field>
-    static void scalePlane_(Field& field, std::size_t const dir, std::uint32_t const index,
-                            double const factor)
+    static void scalePlane_(Field& field, GridLayoutT const& layout, std::size_t const dir,
+                            std::uint32_t const index, double const factor)
     {
-        auto const shape = field.shape();
-
-        std::size_t count = 1;
-        for (std::size_t d = 0; d < dimension; ++d)
-            if (d != dir)
-                count *= shape[d];
-
-        for (std::size_t c = 0; c < count; ++c)
-        {
-            std::array<std::uint32_t, dimension> ix{};
-            std::size_t rest = c;
-            for (std::size_t d = 0; d < dimension; ++d)
-            {
-                if (d == dir)
-                {
-                    ix[d] = index;
-                    continue;
-                }
-                ix[d] = static_cast<std::uint32_t>(rest % shape[d]);
-                rest /= shape[d];
-            }
-            std::apply([&](auto... i) { field(i...) *= factor; }, ix);
-        }
+        auto plane       = layout.ghostBoxFor(field);
+        plane.lower[dir] = index;
+        plane.upper[dir] = index;
+        for_each_point(plane, [&](auto const& node) { field(node) *= factor; });
     }
 };
 

@@ -290,9 +290,7 @@ struct Patch
         , chargeFluxE{"chargeFluxE", layout, HybridQuantity::Vector::J}
         , M{"momentumTensor", layout, HybridQuantity::Tensor::M}
         , ions{dict["ions"]}
-        , boxing{layout,
-                 nonLevelGhostBoxes(box, neighbours),
-                 surroundings.nonOwnedBoxes,
+        , boxing{layout, nonLevelGhostBoxes(box, neighbours), surroundings.nonOwnedBoxes,
                  PlanetCells<typename S::GridLayout>{surroundings.planet, layout},
                  surroundings.coveredByFinerLevel}
         , ghostOwnership{makeLevelGhostOwnership(box, 0, withSameId(neighbours), S::ghostWidth)}
@@ -369,8 +367,8 @@ struct World
         for (auto const& r : rules[ip])
         {
             auto& P = *patch.pops[r.pop];
-            typename S::Condition_t::data_type data{P.domain,   P.patchGhost, P.levelGhost,
-                                                    *P.density, P.flux,       patch.ghostOwnership};
+            typename S::Condition_t::data_type data{P.levelGhost, *P.density, P.flux,
+                                                    patch.ghostOwnership};
             r.condition->apply(stage, data, r.location, r.ghostBox, patch.layout, time);
         }
     }

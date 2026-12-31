@@ -250,7 +250,7 @@ namespace solver
             updateElectrons(level, model);
             Ohm_t{ohm_info, level, model}(model.state.electromag.B, model.state.J, E, electrons);
             setTime(E);
-            messenger.fillElectricGhosts(E, level, 0.);
+            messenger.fillElectricGhosts(E, level, time);
         }
     };
 } // namespace solver
