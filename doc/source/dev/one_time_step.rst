@@ -42,10 +42,10 @@ The call chain
   :src:`pyphare/pyphare/simulator/simulator.py#L234-L242`).
 * ``Simulator::advance`` uses a fixed ``dt``, or an adaptive one (MHD only:
   the hybrid solver refuses it, :src:`src/amr/solvers/solver_ppc.hpp#L330`)
-  (:src:`src/simulator/simulator.hpp#L577-L607`).
+  (:src:`src/simulator/simulator.hpp#L565-L595`).
 * SAMRAI owns the loop over levels and calls back PHARE's
   ``MultiPhysicsIntegrator``, its *level strategy*
-  (:src:`src/simulator/simulator.hpp#L306`).
+  (:src:`src/simulator/simulator.hpp#L307`).
 * Synchronization: ``standardLevelSynchronization``
   (:src:`src/amr/multiphysics_integrator.hpp#L748-L789`); regrid interval 2 is
   SAMRAI's default for a ratio of 2.

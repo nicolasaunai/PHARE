@@ -69,7 +69,7 @@ What every rank must do together
        reading data on rank 0 only would hang.
 
 PHARE's own MPI helpers are in ``src/mpi/mpi_utils.hpp``
-(:src:`src/mpi/mpi_utils.hpp#L24-L52`, :src:`src/mpi/mpi_utils.hpp#L120-L125`): ``collect``, ``max``,
+(:src:`src/mpi/mpi_utils.hpp#L24-L57`, :src:`src/mpi/mpi_utils.hpp#L128-L132`): ``collect``, ``max``,
 ``min``, ``any``, ``barrier``, ``all_get_from_rank_0``.
 
 Errors across ranks

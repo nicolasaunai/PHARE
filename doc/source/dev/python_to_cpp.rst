@@ -59,7 +59,7 @@ How it works
    SAMRAI hierarchy.
 #. **C++ builds the simulator.** The module's ``make_simulator`` creates
    ``Simulator<options>`` and calls its ``setup`` with the dictionary
-   (``makeSimulator``, :src:`src/simulator/simulator.hpp#L658-L664`).
+   (``makeSimulator``, :src:`src/simulator/simulator.hpp#L649-L655`).
    Every C++ object then reads its own part of the dictionary in its
    constructor (solvers, messengers, diagnostics, ...).
 

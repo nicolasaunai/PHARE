@@ -47,11 +47,11 @@ What the partitioner sees
   workload (:src:`src/amr/load_balancing/load_balancer_manager.hpp#L23-L45`); without it SAMRAI counts cells.
 * Hybrid levels: particles per cell (``nppc``,
   :src:`src/amr/load_balancing/concrete_load_balancer_strategy_nppc.hpp#L78-L82`) or 1 (``homogeneous``);
-  MHD levels: always 1 (:src:`src/simulator/simulator.hpp#L281-L301`).
+  MHD levels: always 1 (:src:`src/simulator/simulator.hpp#L282-L302`).
 * Refreshed after each ``advanceLevel``, each new level, each restart load
   (:src:`src/amr/multiphysics_integrator.hpp#L365-L368`, :src:`src/amr/multiphysics_integrator.hpp#L731`).
 * One ``CascadePartitioner``, tolerance ``tol``, used by SAMRAI's ``GriddingAlgorithm`` for every level
-  (:src:`src/simulator/simulator.hpp#L263-L269`, :src:`src/amr/wrappers/integrator.hpp#L206-L208`).
+  (:src:`src/simulator/simulator.hpp#L264-L270`, :src:`src/amr/wrappers/integrator.hpp#L206-L208`).
   A new finest level is shared by cell count (SAMRAI uses the workload only for levels that already exist).
 
 When level 0 is re-partitioned
@@ -112,7 +112,7 @@ A private SAMRAI sum, redone
 Not with refinement boxes
    **Problem.** Re-partitioning with user refinement boxes made SAMRAI abort in ``RefineSchedule``.
 
-   **Fix.** ``Simulator::finalize_init`` refuses the combination (:src:`src/simulator/simulator.hpp#L270-L279`).
+   **Fix.** ``Simulator::finalize_init`` refuses the combination (:src:`src/simulator/simulator.hpp#L271-L280`).
 
 After a level 0 re-split, every level is stale
    **Problem.** SAMRAI reports levels (0, 0) changed, but finer levels read level 0.
