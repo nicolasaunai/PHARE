@@ -42,6 +42,11 @@ class TimeStepper(ABC):
     start_time: float
     final_time: float
 
+    @property
+    def fixed_time_step(self):
+        """The time step of all the steps. None if they have not the same, or if the run makes none."""
+        return None
+
     def within_simulation_duration(self, time_period):
         raise NotImplementedError
 
@@ -62,6 +67,10 @@ class ConstantTimeStepper(TimeStepper):
     mode = "constant"
     time_step: float
     time_step_nbr: int
+
+    @property
+    def fixed_time_step(self):
+        return self.time_step if self.time_step_nbr > 0 else None
 
     def within_simulation_duration(self, time_period):
         return time_period[0] >= 0 and time_period[1] < self.time_step_nbr

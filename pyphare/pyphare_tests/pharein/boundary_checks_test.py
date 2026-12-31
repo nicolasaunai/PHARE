@@ -97,11 +97,11 @@ class TestSimulationChecksItsFaces(unittest.TestCase):
 
     tearDown = setUp
 
-    def _simulation(self, velocity):
+    def _simulation(self, velocity, final_time=0.1):
         populations = {"protons": {"density": 1.0, "vth": [1.0] * 3}}
         return simulation.Simulation(
             time_step=0.01,
-            final_time=0.1,
+            final_time=final_time,
             cells=(20, 20),
             dl=(0.1, 0.1),
             interp_order=1,
@@ -115,11 +115,17 @@ class TestSimulationChecksItsFaces(unittest.TestCase):
         with self.assertWarnsRegex(UserWarning, "xlower.*protons"):
             self._simulation(velocity=9.0)
 
-    def test_a_slow_wind_does_not_warn(self):
+    def _declare_without_warning(self, **kwargs):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             warnings.filterwarnings("ignore", message="hybrid open faces")
-            self._simulation(velocity=5.0)
+            self._simulation(**kwargs)
+
+    def test_a_slow_wind_does_not_warn(self):
+        self._declare_without_warning(velocity=5.0)
+
+    def test_a_run_of_no_step_does_not_warn(self):
+        self._declare_without_warning(velocity=9.0, final_time=0)
 
 
 if __name__ == "__main__":

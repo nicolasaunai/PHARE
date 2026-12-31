@@ -19,7 +19,7 @@ from .face import Face
 
 def check_faces(boundaries, *, cells, dl, time_step, interp_order, model_options):
     """All the checks that do not need the model, when the Simulation is declared. 'time_step' is
-    None without a fixed one."""
+    None if it is not fixed or if the run makes no step."""
     if time_step is not None:
         warn_if_particles_cross_the_ghost_layer(boundaries, time_step, cells, dl, interp_order)
     check_layers(boundaries, cells)

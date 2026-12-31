@@ -829,7 +829,7 @@ def checker(func):
             kwargs["domain_boundaries"],
             cells=cells,
             dl=dl,
-            time_step=getattr(time_stepper, "time_step", None),
+            time_step=time_stepper.fixed_time_step,
             interp_order=kwargs["interp_order"],
             model_options=phare_utilities.listify(kwargs.get("model_options", "HybridModel")),
         )
