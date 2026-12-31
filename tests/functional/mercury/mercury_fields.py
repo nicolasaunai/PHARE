@@ -234,8 +234,6 @@ class ImageDipoleStart:
             raise ValueError(f"mesh_size must have {self.ndim} values, got {self.mesh_size}")
 
     def _check_sides(self):
-        if self.wind.IMF[0] != 0:
-            raise ValueError("the sides of the start need an IMF across the wind")
         if self.sides.inner < self.planet.radius:
             raise ValueError("the sides of the start must stay out of the planet")
 

@@ -11,7 +11,7 @@ expected for the dipole of the run.
 
 from dataclasses import dataclass, replace
 from functools import cached_property
-from math import ceil, prod
+from math import ceil, hypot, isclose, prod
 from typing import ClassVar
 
 import mercury_fields as fields
@@ -49,6 +49,12 @@ class Region:
     upstream: float
     downstream: float
     half_width: float
+
+
+def check_strength_of_the_wind_field(IMF):
+    """It is the unit of field, and the Mach number is given for it: a case turns it, no more."""
+    if not isclose(hypot(*IMF), 1.0):
+        raise ValueError(f"the strength of the wind's field is 1, got {hypot(*IMF):g} for {IMF}")
 
 
 @dataclass(frozen=True)

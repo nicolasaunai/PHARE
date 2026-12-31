@@ -203,11 +203,10 @@ class ImageDipoleStartTest(unittest.TestCase):
 
     def test_field_matches_sympy_in_every_region(self):
         rng = np.random.default_rng(3)
-        across_the_wind = (0.0, *IMF[1:])  # all that a start with sides accepts
         sides = fields.MagnetosphereSides(inner=35.0, outer=50.0)
         for ndim in (2, 3):
             start = make_start(ndim)
-            start_with_sides = make_start(ndim, IMF=across_the_wind, sides=sides)
+            start_with_sides = make_start(ndim, sides=sides)
             dipole_and_planet = (
                 STRENGTH[ndim], STANDOFF, TRANSITION, NORTH_OFFSET, CORE_RADIUS, RADIUS, sides.inner, sides.outer
             )  # fmt: skip
@@ -225,10 +224,8 @@ class ImageDipoleStartTest(unittest.TestCase):
             for region, points in region_points.items():
                 with self.subTest(ndim=ndim, region=region):
                     xyz = (*points, np.zeros(200))[:3]
-                    here, IMF_here = (
-                        (start_with_sides, across_the_wind) if region == "sides" else (start, IMF)
-                    )
-                    components = derivation.start_field(ndim, region)(*xyz, *dipole_and_planet, *IMF_here)
+                    here = start_with_sides if region == "sides" else start
+                    components = derivation.start_field(ndim, region)(*xyz, *dipole_and_planet, *IMF)
                     expected = [np.broadcast_to(component, 200) for component in components]
                     B1 = evaluate(here.magnetic_functions(), absolute(ndim, points))
                     scale = np.max(np.abs(expected))
@@ -288,7 +285,7 @@ class ImageDipoleStartTest(unittest.TestCase):
         sides = fields.MagnetosphereSides(inner=16.0, outer=22.0)
         for mesh_size in ((0.25, 0.25), (0.25, 0.5), (1.0, 0.5, 1.25)):
             ndim = len(mesh_size)
-            functions = make_start(ndim, mesh_size, (0.0, *IMF[1:]), sides=sides).magnetic_functions()
+            functions = make_start(ndim, mesh_size, sides=sides).magnetic_functions()
             lower = [c - 25.0 for c in CENTRE[ndim]]
             cells = [int(50 / dx) for dx in mesh_size]
             div_B1 = yee_divergence(functions, lower, cells, mesh_size)

@@ -45,6 +45,7 @@ DECK = mercury_deck.Deck(
     description=__doc__,
     field_options={
         "southward_IMF": {"type": float},
+        "IMF_along_wind": {"type": float},
         "dipole_strength_factor": {"type": float},
         "nbr_band_levels": {"type": int},
     },

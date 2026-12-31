@@ -23,6 +23,7 @@ from mercury_run import (
     STANDOFF_COEFFICIENT,
     WIND,
     MercuryRun,
+    check_strength_of_the_wind_field,
     variant,
 )
 
@@ -159,6 +160,8 @@ class Mercury2D(MercuryRun):
     # Part of the wind's field in the plane, against the planet's at its equator. The rest is along z, |B| = 1 and
     # the Mach number stay. A field out of the plane is carried round the planet, this one has to reconnect
     southward_IMF: float = 0.0
+    # Its part along x: 1 is a radial field, which leaves the Sun with the wind
+    IMF_along_wind: float = 0.0
     # what each refined level is, from level 1: "magnetopause", a box that follows the standoff, or one of STAIRCASES
     refined_regions: tuple = ("magnetopause",)
     # or, with refined_regions=(), how many levels follow the bow shock and the magnetopause in bands
@@ -186,10 +189,12 @@ class Mercury2D(MercuryRun):
                 f"the southward part of a field of 1 is between 0 and 1, got {self.southward_IMF:g}. A northward "
                 "field in the plane does not reconnect ahead of a 2D planet: it can only pile up"
             )
+        check_strength_of_the_wind_field(self.IMF)
 
     @property
     def IMF(self):
-        return (0.0, -self.southward_IMF, sqrt(1.0 - self.southward_IMF**2))
+        in_the_plane = self.IMF_along_wind**2 + self.southward_IMF**2
+        return (self.IMF_along_wind, -self.southward_IMF, sqrt(max(0.0, 1.0 - in_the_plane)))
 
     @cached_property
     def dipole_strength(self):

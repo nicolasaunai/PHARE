@@ -19,7 +19,13 @@ import mercury_fields as fields
 import mercury_level_edges as level_edges
 import mercury_references as references
 import mercury_units as units
-from mercury_run import STANDOFF_COEFFICIENT, WIND, MercuryRun, variant
+from mercury_run import (
+    STANDOFF_COEFFICIENT,
+    WIND,
+    MercuryRun,
+    check_strength_of_the_wind_field,
+    variant,
+)
 
 __all__ = ["CASES", "SMALL3D", "SMALL3D_SOUTH", "SMOKE3D", "Block", "Mercury3D", "variant"]
 
@@ -83,8 +89,10 @@ class Mercury3D(MercuryRun):
     # the rate of reconnection of a southward run
     DUMPED_FIELDS: ClassVar[tuple] = ("E", "B1")
 
-    # Of the wind's field, all of it along z: 1 northward, as Aizawa et al., -1 southward
+    # The wind's field, of strength 1. Northward as Aizawa et al. The wind blows along x and north is z, so y is dawnward
     IMF_north: float = 1.0
+    IMF_along_wind: float = 0.0
+    IMF_dawnward: float = 0.0
     # what each refined level is, from level 1: the boxes of a level
     refined_regions: tuple = ("noses",)
 
@@ -101,12 +109,11 @@ class Mercury3D(MercuryRun):
     measures: bool = True
 
     def __post_init__(self):
-        if abs(self.IMF_north) != 1.0:
-            raise ValueError(f"the field of the wind is northward (1) or southward (-1), got {self.IMF_north:g}")
+        check_strength_of_the_wind_field(self.IMF)
 
     @property
     def IMF(self):
-        return (0.0, 0.0, self.IMF_north)
+        return (self.IMF_along_wind, self.IMF_dawnward, self.IMF_north)
 
     @cached_property
     def dipole_strength(self):
@@ -150,6 +157,12 @@ SMALL3D = Mercury3D(
 # The same run with the field of the wind turned: it reconnects with the planet's
 SMALL3D_SOUTH = replace(SMALL3D, name="small3d_south", IMF_north=-1.0)
 
+# Along the Parker spiral, 37 degrees from the wind, away from the Sun: duskward as it leaves, no part north or south.
+# Ballerini et al. 2026 (10.1186/s40623-026-02562-0) have (-0.8, 0.6, 0.1) with x to the Sun and y to dusk
+SMALL3D_SPIRAL = replace(
+    SMALL3D, name="small3d_spiral", IMF_north=0.0, IMF_along_wind=0.8, IMF_dawnward=-0.6
+)
+
 # Goes through every ingredient in 6 / Omega_ci, and measures nothing: 1.6 cells in the mantle
 SMOKE3D = Mercury3D(
     "smoke3d",
@@ -167,4 +180,4 @@ SMOKE3D = Mercury3D(
     measures=False,
 )
 
-CASES = {case.name: case for case in (SMOKE3D, SMALL3D, SMALL3D_SOUTH)}
+CASES = {case.name: case for case in (SMOKE3D, SMALL3D, SMALL3D_SOUTH, SMALL3D_SPIRAL)}

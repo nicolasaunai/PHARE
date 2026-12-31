@@ -30,7 +30,7 @@ from mercury_3d import DECK
 from mercury_budget import BudgetError
 from mercury_budget_3d import Budget3D
 from mercury_fields import MagnetosphereSides, centred_curl
-from mercury_parameters_3d import CASES, SMALL3D, SMALL3D_SOUTH, SMOKE3D, Block, variant
+from mercury_parameters_3d import CASES, SMALL3D, SMALL3D_SOUTH, SMALL3D_SPIRAL, SMOKE3D, Block, variant
 
 import pyphare.pharein as ph
 from pyphare.pharein.hybrid_time_step import dissipation_number_range
@@ -82,9 +82,10 @@ class ParametersTest(unittest.TestCase):
     def test_the_two_cases_differ_by_the_field_of_the_wind_alone(self):
         self.assertEqual((SMALL3D.IMF, SMALL3D_SOUTH.IMF), ((0.0, 0.0, 1.0), (0.0, 0.0, -1.0)))
         self.assertEqual(replace(SMALL3D_SOUTH, name="small3d", IMF_north=1.0), SMALL3D)
+        self.assertEqual(SMALL3D_SPIRAL.IMF, (0.8, -0.6, 0.0))
 
     def test_a_field_of_another_strength_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "northward"):
+        with self.assertRaisesRegex(ValueError, "strength"):
             replace(SMALL3D, IMF_north=0.5)
 
     def test_box_and_level(self):

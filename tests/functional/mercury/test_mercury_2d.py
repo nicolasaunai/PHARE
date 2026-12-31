@@ -219,6 +219,9 @@ class SouthwardFieldTest(unittest.TestCase):
         self.assertEqual(SCAN.IMF, (0.0, 0.0, 1.0))
         self.assertEqual(variant(SCAN, southward_IMF=1.0).IMF, (0.0, -1.0, 0.0))
         np.testing.assert_allclose(SOUTHWARD.IMF, (0.0, -0.5, np.sqrt(0.75)))
+        self.assertEqual(variant(SCAN, IMF_along_wind=-1.0).IMF, (-1.0, 0.0, 0.0))
+        with self.assertRaisesRegex(ValueError, "strength"):
+            variant(SCAN, IMF_along_wind=0.9, southward_IMF=0.9)
 
     def test_a_northward_field_is_refused(self):
         for value in (-0.1, 1.1):
@@ -573,7 +576,8 @@ class StartOnTheDecksMeshTest(unittest.TestCase):
 
     def test_total_field_and_plasma_are_the_winds_on_the_prescribed_faces(self):
         """Tangential E = -V x B is then uniform along each face: nothing moves the normal field."""
-        for parameters in (SCAN, with_the_box_of_scan(southward_IMF=0.5), with_the_box_of_scan(southward_IMF=1.0)):
+        for field in ({}, {"southward_IMF": 0.5}, {"southward_IMF": 1.0}, {"IMF_along_wind": 0.8, "southward_IMF": 0.6}):
+            parameters = with_the_box_of_scan(**field)
             self.check_prescribed_faces(parameters.start, parameters.IMF)
 
     def check_prescribed_faces(self, start, IMF):
@@ -649,10 +653,7 @@ class StartOnTheDecksMeshTest(unittest.TestCase):
         surface = [Budget(with_the_box_of_scan(southward_IMF=b)).largest_surface_field for b in (0.0, 0.5, 1.0)]
         self.assertLess(max(surface[1:]), surface[0] + 1.0)
 
-    def test_sides_are_refused_with_a_field_along_the_wind(self):
-        along_the_wind = replace(SCAN.start.wind, IMF=(1.0, 0.0, 0.0))
-        with self.assertRaises(ValueError):
-            replace(SCAN.start, wind=along_the_wind)
+    def test_sides_out_of_order_are_refused(self):
         with self.assertRaises(ValueError):
             MagnetosphereSides(inner=10.0, outer=5.0)
 
