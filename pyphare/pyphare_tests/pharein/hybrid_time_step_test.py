@@ -164,6 +164,17 @@ class DissipationTest(unittest.TestCase):
             ph.Planet(center=(1.0, 1.0), radius=0.5, **interior)
             self.assertAlmostEqual(dissipation_number_range(sim)[1], 0.064 * expected)
 
+    def test_the_initial_state_is_not_read_without_hyper_resistivity(self):
+        """On a large domain it takes minutes"""
+
+        def never_read(x, y):
+            raise AssertionError
+
+        sim = self.declare_run(b=(1.0, 0.0, 0.0), resistivity=1.0, hyper_mode="spatial")
+        sim.model.model_dict["bx"] = never_read
+        for number in dissipation_number_range(sim):
+            self.assertAlmostEqual(number, 0.8)
+
     def test_warns_then_refuses_a_too_resistive_mantle(self):
         def run_with(number):
             sim = self.declare_run()

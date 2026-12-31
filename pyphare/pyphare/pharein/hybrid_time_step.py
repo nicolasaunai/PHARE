@@ -89,7 +89,7 @@ def dissipation_number_range(sim):
     have: the smallest and the largest over the domain in its initial state. Neither is below r dt
     of the mantle of the planet, which makes the run blow up whatever the plasma does."""
     S = sum(4.0 / dl**2 for dl in sim.dl)
-    if sim.hyper_mode == "spatial":
+    if sim.hyper_mode == "spatial" and sim.hyper_resistivity > 0:
         factors = _hyper_resistivity_factor_range(sim)
     else:
         factors = (4.0 ** (sim.max_nbr_levels - 1),) * 2
