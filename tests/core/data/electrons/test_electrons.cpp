@@ -618,7 +618,7 @@ struct PartlyEmptyPatchTest : public ElectronsTest<TypeInfo>
         this->electrons.update(this->layout);
         Ohm<GridYee>{info, this->layout, this->electrons.hallDensity(),
                      PlanetOhm<GridYee>{std::nullopt, this->layout}}(
-            this->ionChargeDensity, this->chargeFluxE, this->pressureTerm, B, this->J, E);
+            this->ionChargeDensity, this->chargeFluxE, this->pressureTerm, B, this->J, nullptr, E);
     }
 
     static std::array<double, 3> cross(std::array<double, 3> const& a,
@@ -925,8 +925,12 @@ TYPED_TEST(TwoPopulationElectronsTest, ThatElectronVelocityIsChargeWeighted)
     UsableVecField<TestFixture::dim> E{"E", layout, HybridQuantity::Vector::E};
     for (std::size_t c = 0; c < 3; ++c)
         std::fill(std::begin(B[c]), std::end(B[c]), uniformB[c]);
-    Ohm<typename TestFixture::GridYee>{{0., 0., HyperMode::constant}, layout}(
-        this->ionChargeDensity, this->chargeFluxE, this->pressureTerm, B, this->J, E);
+    using GridYee = TestFixture::GridYee;
+    Ohm<GridYee>{{0., 0., HyperMode::constant},
+                 layout,
+                 electrons.hallDensity(),
+                 PlanetOhm<GridYee>{std::nullopt, layout}}(
+        this->ionChargeDensity, this->chargeFluxE, this->pressureTerm, B, this->J, nullptr, E);
 
     for (std::size_t c = 0; c < 3; ++c)
     {

@@ -299,6 +299,17 @@ struct OhmTest : public ::testing::Test
     }
 
     ~OhmTest() {}
+
+    // on this patch, without planet nor Hall limiter
+    Ohm_t ohm(OhmInfo const& info) const
+    {
+        return {info, layout, HallDensity{}, PlanetOhm<GridYee>{std::nullopt, layout}};
+    }
+
+    void computeE(OhmInfo const& info, UsableVecFieldND& E, UsableVecFieldND const* G = nullptr)
+    {
+        ohm(info)(n, Ji, pressureTerm, B, J, G, E);
+    }
 };
 
 
@@ -364,8 +375,6 @@ std::vector<double> read(std::string filename)
 
 TYPED_TEST(OhmTest, ThatElectricFieldIsOkFromOhmsLaw)
 {
-    using Ohm_t = TestFixture::Ohm_t;
-
     TypeParam pair;
     auto constexpr dim    = pair.first();
     auto constexpr interp = pair.second();
@@ -387,8 +396,7 @@ TYPED_TEST(OhmTest, ThatElectricFieldIsOkFromOhmsLaw)
     // the reference values (test_ohm.py) use the isothermal pressure term, so build it the same way
     IsothermalPressureTerm<typename TestFixture::GridYee>{TestFixture::Te}(layout, this->n,
                                                                            this->pressureTerm);
-    Ohm_t{this->ohm_info, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J,
-                                  this->Enew);
+    this->computeE(this->ohm_info, this->Enew);
 
 
     auto const& [Exnew, Eynew, Eznew] = this->Enew();
@@ -540,8 +548,6 @@ TYPED_TEST(OhmTest, ThatElectricFieldIsOkFromOhmsLaw)
 // Ji = B = J = 0 and no resistivity, E is the pressure term, value for value
 TYPED_TEST(OhmTest, ThatElectricFieldIsThePressureTermWhenNothingElseActs)
 {
-    using Ohm_t = TestFixture::Ohm_t;
-
     auto& layout    = this->layout;
     auto const zero = [&](auto& field) {
         layout.evalOnGhostBox(field, [&](auto const&... ijk) { field(ijk...) = 0.; });
@@ -566,8 +572,7 @@ TYPED_TEST(OhmTest, ThatElectricFieldIsThePressureTermWhenNothingElseActs)
         dict["hyper_resistivity"] = 0.0;
         return dict;
     }();
-    Ohm_t{OhmInfo::FROM(dict), layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J,
-                                       this->Enew);
+    this->computeE(OhmInfo::FROM(dict), this->Enew);
 
     for (auto const c : {Component::X, Component::Y, Component::Z})
     {
@@ -652,7 +657,6 @@ TYPED_TEST(OhmTest, ThatOhmInfoReadsTheDampingLayers)
 // Ji = B = 0, no pressure term, J = (0, 0, 1): E_z = η(x) J_z at every E_z point
 TYPED_TEST(OhmTest, ThatTheLayerAddsEtaJNearTheFace)
 {
-    using Ohm_t    = TestFixture::Ohm_t;
     auto& layout   = this->layout;
     auto const set = [&](auto& f, double v) {
         layout.evalOnGhostBox(f, [&](auto const&... i) { f(i...) = v; });
@@ -663,8 +667,7 @@ TYPED_TEST(OhmTest, ThatTheLayerAddsEtaJNearTheFace)
     set(this->J(Component::Z), 1.);
 
     double const eta = 0.01, etaMax = 0.4;
-    Ohm_t{OhmInfo::FROM(layerDict(eta, 0., etaMax, 0.)),
-          layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, this->Enew);
+    this->computeE(OhmInfo::FROM(layerDict(eta, 0., etaMax, 0.)), this->Enew);
 
     auto& Ez        = this->Enew(Component::Z);
     std::size_t hit = 0;
@@ -682,7 +685,6 @@ TYPED_TEST(OhmTest, ThatTheLayerAddsEtaJNearTheFace)
 // E_z = -ν(x) 2 at every E_z point (constant hyper mode)
 TYPED_TEST(OhmTest, ThatTheLayerAddsNuLaplacianJNearTheFace)
 {
-    using Ohm_t  = TestFixture::Ohm_t;
     auto& layout = this->layout;
     for (auto* vf : {&this->Ji, &this->B, &this->J, &this->pressureTerm})
         for (auto const c : {Component::X, Component::Y, Component::Z})
@@ -698,8 +700,7 @@ TYPED_TEST(OhmTest, ThatTheLayerAddsNuLaplacianJNearTheFace)
     });
 
     double const nu = 0.001, nuMax = 0.05;
-    Ohm_t{OhmInfo::FROM(layerDict(0., nu, 0., nuMax)),
-          layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, this->Enew);
+    this->computeE(OhmInfo::FROM(layerDict(0., nu, 0., nuMax)), this->Enew);
 
     auto& Ez = this->Enew(Component::Z);
     layout.evalOnBox(Ez, [&](auto const&... ijk) {
@@ -713,14 +714,11 @@ TYPED_TEST(OhmTest, ThatTheLayerAddsNuLaplacianJNearTheFace)
 // a layer with nothing to add gives E bit for bit as no layer: the position path changes nothing
 TYPED_TEST(OhmTest, ThatAZeroLayerGivesTheSameEAsNoLayer)
 {
-    using Ohm_t  = TestFixture::Ohm_t;
     auto& layout = this->layout;
     UsableVecField<TestFixture::dim> Eref{"Eref", layout, HybridQuantity::Vector::E};
 
-    Ohm_t{OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0., false)),
-          layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, Eref);
-    Ohm_t{OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0.)),
-          layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, this->Enew);
+    this->computeE(OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0., false)), Eref);
+    this->computeE(OhmInfo::FROM(layerDict(1.0, 0.01, 0., 0.)), this->Enew);
 
     for (auto const c : {Component::X, Component::Y, Component::Z})
     {
@@ -770,19 +768,18 @@ TEST(DampingLayer, aBadLayerIsRefused)
 // is refused.
 TYPED_TEST(OhmTest, ThatOhmKeepsOnlyTheLayersThatReachItsPatch)
 {
-    using Ohm_t = TestFixture::Ohm_t;
-    auto dict   = layerDict(0., 0., 0.4, 0.); // x-upper face at 5, L = 1: on this patch [0, 5]
-    EXPECT_TRUE(Ohm_t(OhmInfo::FROM(dict), this->layout).hasLayers());
+    auto dict = layerDict(0., 0., 0.4, 0.); // x-upper face at 5, L = 1: on this patch [0, 5]
+    EXPECT_TRUE(this->ohm(OhmInfo::FROM(dict)).hasLayers());
 
     dict["damping_layers"]["0"]["face"] = 20.0; // a face far from the patch
-    Ohm_t const far{OhmInfo::FROM(dict), this->layout};
+    auto const far                      = this->ohm(OhmInfo::FROM(dict));
     EXPECT_FALSE(far.hasLayers());
     EXPECT_FALSE(far.isResistive); // η = 0 here, the layer is elsewhere
 
     if constexpr (TestFixture::dim < 3)
     {
         dict["damping_layers"]["0"]["direction"] = static_cast<int>(TestFixture::dim);
-        EXPECT_THROW(Ohm_t(OhmInfo::FROM(dict), this->layout), std::runtime_error);
+        EXPECT_THROW(this->ohm(OhmInfo::FROM(dict)), std::runtime_error);
     }
 }
 
@@ -792,7 +789,6 @@ TYPED_TEST(OhmTest, ThatOhmKeepsOnlyTheLayersThatReachItsPatch)
 // resistivity there is no D.
 TYPED_TEST(OhmTest, ThatDriftTermAddsEtaG)
 {
-    using Ohm_t           = TestFixture::Ohm_t;
     constexpr auto dim    = TestFixture::dim;
     auto& layout          = this->layout;
     auto const components = {Component::X, Component::Y, Component::Z};
@@ -812,9 +808,8 @@ TYPED_TEST(OhmTest, ThatDriftTermAddsEtaG)
         layout.evalOnGhostBox(G(c),
                               [&](auto const&... ijk) { G(c)(ijk...) = Gof(c, at(G(c), ijk...)); });
 
-    Ohm_t{this->ohm_info, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, Eref);
-    Ohm_t{this->ohm_info, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, &G,
-                                  this->Enew);
+    this->computeE(this->ohm_info, Eref);
+    this->computeE(this->ohm_info, this->Enew, &G);
 
     auto const eta = this->ohm_info.eta;
     ASSERT_GT(eta, 0.);
@@ -833,8 +828,8 @@ TYPED_TEST(OhmTest, ThatDriftTermAddsEtaG)
         dict["hyper_resistivity"] = 0.01;
         return OhmInfo::FROM(dict);
     }();
-    Ohm_t{ideal, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, Eref);
-    Ohm_t{ideal, layout}(this->n, this->Ji, this->pressureTerm, this->B, this->J, &G, this->Enew);
+    this->computeE(ideal, Eref);
+    this->computeE(ideal, this->Enew, &G);
     for (auto const c : components)
         layout.evalOnBox(this->Enew(c), [&](auto const&... ijk) {
             EXPECT_EQ(this->Enew(c)(ijk...), Eref(c)(ijk...));
@@ -994,7 +989,7 @@ struct OhmWorkTest : public ::testing::Test
         Ohm_t{{0., 0., HyperMode::constant},
               layout,
               hallDensity,
-              PlanetOhm<GridYee>{std::nullopt, layout}}(n, Ji, pressureTerm, B, J, E);
+              PlanetOhm<GridYee>{std::nullopt, layout}}(n, Ji, pressureTerm, B, J, nullptr, E);
     }
 
     static void setZero(auto& vecfield)

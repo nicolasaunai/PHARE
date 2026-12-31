@@ -9,72 +9,12 @@
 
 #include <algorithm>
 #include <array>
-#include <concepts>
 #include <cstddef>
 #include <utility>
 
 
 namespace PHARE::core
 {
-/* Electric field seen by the ions of one population when the electrons feel a friction.
- *
- * The resistive term eta J of Ohm's law is the friction of the ions on the massless electrons.
- * Its reaction acts on the ions (Newton's third law), so the ions must not be pushed with the
- * Ohm's E alone. For Coulomb collisions (nu_es proportional to q_s^2 n_s), the friction on one
- * ion of population s is, in PHARE units (e = 1),
- *
- *     F_s = eta q_s^2 n_e^2 / S (Ve - V_s),     S = sum_k q_k^2 n_k,
- *
- * with n_e = sum_k q_k n_k the charge density, Ve = (sum_k q_k F_k - J) / n_e the electron
- * velocity and V_s = F_s / n_s the bulk velocity of s. Split the drift in a part common to all
- * populations and the own drift of s relative to the mean ion velocity U = sum_k q_k F_k / n_e:
- *
- *     Ve - V_s = -J / n_e - (V_s - U).
- *
- * With the friction weight w = n_e / S, the ions of s are pushed with
- *
- *     E_s = E + F_s / q_s = E - eta q_s [ w J + w (n_e V_s - sum_k q_k F_k) ],
- *                                         common   own drift of s (population term)
- *
- * With one population, w = 1/q and n_e V_s = q F: E_s = E - eta J.
- * The hyper-resistive term of Ohm's law is left in E (it stands for an electron viscosity).
- *
- * References:
- * - Coulomb electron-ion collisions, nu_es = kappa Z_s^2 n_s: Braginskii 1965, Reviews of Plasma
- *   Physics 1, 205. w is not this kappa: with eta = m_e nu_tot / (n_e e^2),
- *   kappa = eta e^2 w / m_e.
- * - the reaction of eta J on the ions: Winske et al. 2023, "Hybrid codes (massless electron
- *   fluid)", arXiv:2204.01676 (Sec. 2, after eq. 3); Kunz, Stone & Bai 2014, Pegasus,
- *   arXiv:1311.4865 (eq. 11b, ions pushed with E - eta J).
- *
- * w and the population term are moments, defined on primal nodes; they are projected on the
- * E components. J must be curl(B) at the same time as E (the solver passes curl of B average).
- * Where n_e = 0 there is no friction (w = 0); where n_s = 0 the population term is zero
- * (V_s taken as the mean ion velocity).
- *
- * J = curl B is not known on the outermost ghost layer of E (it needs B one node further). There
- * the correction of the next layer inward is used (zero gradient).
- *
- * eta may depend on the position (damping layers): EtaAt gives it at each E point, as Ohm's law
- * reads it. The default is a uniform eta.
- *
- * Time centering. The ions are pushed twice per step (doc/source/numerics/
- * hybrid_time_integration.rst): a trial push from the time-n moments, then the real push from
- * the time-n particles with the predicted n+1 moments. E average holds the mean of eta (J + G)
- * at n and at n+1. The correction is centered the same way: write it Es = E - eta q (W J + P),
- * W = w and P = w (n_e V_s - sum_k q_k F_k) the population term. The trial push (FrictionPush::
- * trial) keeps W and P from the time-n moments; the real push (FrictionPush::real) uses the
- * average of these and of those of the predicted moments. Pushing the real particles with the
- * predicted terms alone would make the friction first order in time.
- *
- * The sum of these frictions over all ions is - n_e (eta J + D), with D = eta G the differential
- * drift term of Ohm's law (IonDrift below, D = 0 when all charges are equal): ions and electrons
- * conserve momentum. This holds node by node for the moments, not exactly on the particles: they
- * gather Es as if it were first averaged to the moment nodes (Interpolator), so the force on those
- * of s is q_s n_s Es with n_s averaged to the E point, while W and P are products made on the
- * moment nodes and then averaged. The two differ where the density changes at the cell scale (with
- * two populations or more; one population feels E - eta J and is not concerned).
- */
 /* Ion moments of the friction, on every moment node: no layout, no eta, no state.
  *
  *     S = sum_k q_k^2 n_k,     w = n_e / S  (0 where S = 0, no ion),
@@ -143,14 +83,6 @@ struct IonDrift
 };
 
 
-//! uniform resistivity: eta at any E point
-struct UniformEta
-{
-    double eta;
-    double operator()(auto const& /*Ecomponent*/, auto const&... /*ijk*/) const { return eta; }
-};
-
-
 //! which ion push of the time step the friction terms are for (see IonFriction)
 enum class FrictionPush {
     trial, //!< from the time-n moments, which are kept
@@ -158,7 +90,66 @@ enum class FrictionPush {
 };
 
 
-template<typename GridLayout, typename EtaAt = UniformEta>
+/* Electric field seen by the ions of one population when the electrons feel a friction.
+ *
+ * The resistive term eta J of Ohm's law is the friction of the ions on the massless electrons.
+ * Its reaction acts on the ions (Newton's third law), so the ions must not be pushed with the
+ * Ohm's E alone. For Coulomb collisions (nu_es proportional to q_s^2 n_s), the friction on one
+ * ion of population s is, in PHARE units (e = 1),
+ *
+ *     F_s = eta q_s^2 n_e^2 / S (Ve - V_s),     S = sum_k q_k^2 n_k,
+ *
+ * with n_e = sum_k q_k n_k the charge density, Ve = (sum_k q_k F_k - J) / n_e the electron
+ * velocity and V_s = F_s / n_s the bulk velocity of s. Split the drift in a part common to all
+ * populations and the own drift of s relative to the mean ion velocity U = sum_k q_k F_k / n_e:
+ *
+ *     Ve - V_s = -J / n_e - (V_s - U).
+ *
+ * With the friction weight w = n_e / S, the ions of s are pushed with
+ *
+ *     E_s = E + F_s / q_s = E - eta q_s [ w J + w (n_e V_s - sum_k q_k F_k) ],
+ *                                         common   own drift of s (population term)
+ *
+ * With one population, w = 1/q and n_e V_s = q F: E_s = E - eta J.
+ * The hyper-resistive term of Ohm's law is left in E (it stands for an electron viscosity).
+ *
+ * References:
+ * - Coulomb electron-ion collisions, nu_es = kappa Z_s^2 n_s: Braginskii 1965, Reviews of Plasma
+ *   Physics 1, 205. w is not this kappa: with eta = m_e nu_tot / (n_e e^2),
+ *   kappa = eta e^2 w / m_e.
+ * - the reaction of eta J on the ions: Winske et al. 2023, "Hybrid codes (massless electron
+ *   fluid)", arXiv:2204.01676 (Sec. 2, after eq. 3); Kunz, Stone & Bai 2014, Pegasus,
+ *   arXiv:1311.4865 (eq. 11b, ions pushed with E - eta J).
+ *
+ * w and the population term are moments, defined on primal nodes; they are projected on the
+ * E components. J must be curl(B) at the same time as E (the solver passes curl of B average).
+ * Where n_e = 0 there is no friction (w = 0); where n_s = 0 the population term is zero
+ * (V_s taken as the mean ion velocity).
+ *
+ * J = curl B is not known on the outermost ghost layer of E (it needs B one node further). There
+ * the correction of the next layer inward is used (zero gradient).
+ *
+ * eta may depend on the position (damping layers): EtaAt gives it at each E point, as Ohm's law
+ * reads it.
+ *
+ * Time centering. The ions are pushed twice per step (doc/source/numerics/
+ * hybrid_time_integration.rst): a trial push from the time-n moments, then the real push from
+ * the time-n particles with the predicted n+1 moments. E average holds the mean of eta (J + G)
+ * at n and at n+1. The correction is centered the same way: write it Es = E - eta q (W J + P),
+ * W = w and P = w (n_e V_s - sum_k q_k F_k) the population term. The trial push (FrictionPush::
+ * trial) keeps W and P from the time-n moments; the real push (FrictionPush::real) uses the
+ * average of these and of those of the predicted moments. Pushing the real particles with the
+ * predicted terms alone would make the friction first order in time.
+ *
+ * The sum of these frictions over all ions is - n_e (eta J + D), with D = eta G the differential
+ * drift term of Ohm's law (IonDrift above, D = 0 when all charges are equal): ions and electrons
+ * conserve momentum. This holds node by node for the moments, not exactly on the particles: they
+ * gather Es as if it were first averaged to the moment nodes (Interpolator), so the force on those
+ * of s is q_s n_s Es with n_s averaged to the E point, while W and P are products made on the
+ * moment nodes and then averaged. The two differ where the density changes at the cell scale (with
+ * two populations or more; one population feels E - eta J and is not concerned).
+ */
+template<typename GridLayout, typename EtaAt>
 class IonFriction
 {
     static constexpr auto dimension = GridLayout::dimension;
@@ -171,13 +162,6 @@ public:
         , etaAt_{std::move(etaAt)}
     {
     }
-
-    IonFriction(GridLayout const& layout, double const eta)
-        requires std::same_as<EtaAt, UniformEta>
-        : IonFriction{layout, UniformEta{eta}}
-    {
-    }
-
 
     // the field of a single population, Es = E - eta J on the whole ghost box of E: no moment
     // is read. J = curl B on the ghost box of J shrunk by one
@@ -260,14 +244,16 @@ private:
     template<auto component, typename VecField>
     void minusEtaJ_(VecField const& J, VecField const& E, VecField& Es) const
     {
-        auto const& Ec   = E(component);
-        auto const& Jc   = J(component);
-        auto& Esc        = Es(component);
-        auto const inner = shrink(layout_.ghostBoxFor(Esc), 1);
+        auto const& electricComp = E(component);
+        auto const& currentComp  = J(component);
+        auto& ionElectricComp    = Es(component);
+        auto const inner         = shrink(layout_.ghostBoxFor(ionElectricComp), 1);
 
-        layout_.evalOnGhostBox(Esc, [&](auto const&... ijk) {
+        layout_.evalOnGhostBox(ionElectricComp, [&](auto const&... ijk) {
             auto const clamped = clamped_(inner, ijk...);
-            Esc(ijk...)        = Ec(ijk...) - etaAt_(Esc, ijk...) * Jc(clamped.toArray());
+            ionElectricComp(ijk...)
+                = electricComp(ijk...)
+                  - etaAt_(ionElectricComp, ijk...) * currentComp(clamped.toArray());
         });
     }
 
@@ -276,18 +262,19 @@ private:
     void field_(double const q, Field const& W, VecField const& P, VecField const& J,
                 VecField const& E, VecField& Es) const
     {
-        auto const& Ec   = E(component);
-        auto const& Jc   = J(component);
-        auto const& Pc   = P(component);
-        auto& Esc        = Es(component);
-        auto const inner = shrink(layout_.ghostBoxFor(Esc), 1);
+        auto const& electricComp   = E(component);
+        auto const& currentComp    = J(component);
+        auto const& populationComp = P(component);
+        auto& ionElectricComp      = Es(component);
+        auto const inner           = shrink(layout_.ghostBoxFor(ionElectricComp), 1);
 
-        layout_.evalOnGhostBox(Esc, [&](auto const&... ijk) {
+        layout_.evalOnGhostBox(ionElectricComp, [&](auto const&... ijk) {
             auto const clamped = clamped_(inner, ijk...);
             auto const WonE    = GridLayout::template project<Scalar::rho, eQty>(W, clamped);
-            auto const PonE    = GridLayout::template project<vQty, eQty>(Pc, clamped);
-            auto const coef    = etaAt_(Esc, ijk...) * q;
-            Esc(ijk...)        = Ec(ijk...) - coef * (WonE * Jc(clamped.toArray()) + PonE);
+            auto const PonE    = GridLayout::template project<vQty, eQty>(populationComp, clamped);
+            auto const coef    = etaAt_(ionElectricComp, ijk...) * q;
+            ionElectricComp(ijk...)
+                = electricComp(ijk...) - coef * (WonE * currentComp(clamped.toArray()) + PonE);
         });
     }
 

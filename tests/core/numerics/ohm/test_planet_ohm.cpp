@@ -112,7 +112,7 @@ struct PlanetOhmTest : public ::testing::Test
     {
         PlanetOhm const planetOhm{body, layout};
         Ohm<GridLayout_t>{OhmInfo{0.3, 0.01, HyperMode::constant}, layout, limiter, planetOhm}(
-            n, Ji.super(), pressureTerm.super(), B.super(), J.super(), E.super());
+            n, Ji.super(), pressureTerm.super(), B.super(), J.super(), nullptr, E.super());
         planetOhm(pressureTerm.super(), J.super(), E.super());
     }
 
@@ -227,7 +227,7 @@ TYPED_TEST(PlanetOhmTest, takesNoEnergyFromTheIdealTermAtTheSurface)
     auto const expectNoWork = [&](HallDensity const& hallDensity) {
         Ohm<GridLayout_t>{{0., 0., HyperMode::constant}, this->layout, hallDensity, planetOhm}(
             this->n, this->Ji.super(), this->pressureTerm.super(), this->B.super(), this->J.super(),
-            this->E.super());
+            nullptr, this->E.super());
 
         double power = 0., scale = 0.;
         this->forEachEPoint([&](auto const c, auto const& index, auto const&... ijk) {
