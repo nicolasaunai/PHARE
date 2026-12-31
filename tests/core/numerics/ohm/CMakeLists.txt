@@ -22,15 +22,22 @@ add_custom_command(TARGET test-ohm
 add_no_mpi_phare_test(${PROJECT_NAME} ${CMAKE_CURRENT_BINARY_DIR})
 
 
-add_executable(test-planet-ohm test_planet_ohm.cpp)
+foreach(test planet_ohm ohm_shared_nodes)
+  string(REPLACE "_" "-" target "test-${test}")
 
-target_include_directories(test-planet-ohm PRIVATE
-  ${GTEST_INCLUDE_DIRS}
-  )
+  add_executable(${target} test_${test}.cpp)
 
-target_link_libraries(test-planet-ohm PRIVATE
-  phare_core
-  phare_initializer
-  ${GTEST_LIBS})
+  target_include_directories(${target} PRIVATE
+    ${GTEST_INCLUDE_DIRS}
+    )
 
-add_no_mpi_phare_test(test-planet-ohm ${CMAKE_CURRENT_BINARY_DIR})
+  target_link_libraries(${target} PRIVATE
+    phare_core
+    phare_initializer
+    ${GTEST_LIBS})
+
+  add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+
+# what this test looks for exists with fused multiply-adds only
+target_compile_options(test-ohm-shared-nodes PRIVATE -march=native)

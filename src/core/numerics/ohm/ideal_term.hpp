@@ -6,14 +6,15 @@
 #include "core/data/field/field.hpp"
 #include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/data/vecfield/vecfield_component.hpp"
+#include "core/numerics/ohm/norm_of_b.hpp"
 #include "core/numerics/ohm/planet_ohm.hpp"
 #include "core/utilities/fixed_fma.hpp"
 #include "core/utilities/index/index.hpp"
 #include "core/utilities/point/point.hpp"
 #include "core/utilities/scratch.hpp"
 
-#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <vector>
 
@@ -105,8 +106,9 @@ private:
 
         layout.evalOnBiggerBox(Bcomp, nodesBeyondE_<bQty>(), [&](auto const&... ijk) {
             Index const bNode{ijk...};
-            auto const nOnB  = GridLayout::template project<Scalar::rho, bQty>(n, bNode);
-            auto const nHall = hallDensity(nOnB, [&] { return normOfBOn_<bQty>(B, bNode); });
+            auto const nOnB = GridLayout::template project<Scalar::rho, bQty>(n, bNode);
+            auto const nHall
+                = hallDensity(nOnB, [&] { return normOfBOn<GridLayout, bQty>(B, bNode); });
 
             // n Ve = Ji - (n / nHall) J, over the common n: Ji - J to the last bit where nHall = n.
             // Without ions Ji = 0 too (the flux of the same moment nodes): nHall Ve = -J, over
@@ -129,7 +131,7 @@ private:
 
 
     // P_{E->B}(Ji - hallFraction J).
-    // fixed_fma (#1611) for this product only: the others that feed a sum are scaled by an average
+    // addProduct (#1611) for this product only: the others that feed a sum are scaled by an average
     // weight (1/2, 1/4, 1/8), exact as a power of two, so however the compiler fuses them into FMAs
     // the result is the same
     template<auto bQty, auto velocityAxis>
@@ -139,24 +141,9 @@ private:
         auto const& ionCurrentComp   = Ji(velocityAxis);
         auto const& totalCurrentComp = J(velocityAxis);
         auto const electronFlux      = [&](auto const& eNode) {
-            return fixed_fma(1.) * fixed_fma(ionCurrentComp(eNode))
-                   + fixed_fma(-hallFraction) * fixed_fma(totalCurrentComp(eNode));
+            return addProduct(ionCurrentComp(eNode), -hallFraction, totalCurrentComp(eNode));
         };
         return GridLayout::template project<eQuantity_<velocityAxis>(), bQty>(electronFlux, bNode);
-    }
-
-
-    //! |B| on a node of the B component bQty
-    template<auto bQty>
-    static double normOfBOn_(auto const& B, Index const& bNode)
-    {
-        auto const Bx = GridLayout::template project<Scalar::Bx, bQty>(B(Component::X), bNode);
-        auto const By = GridLayout::template project<Scalar::By, bQty>(B(Component::Y), bNode);
-        auto const Bz = GridLayout::template project<Scalar::Bz, bQty>(B(Component::Z), bNode);
-        // the same bits on every patch that holds the node (fixed_fma.hpp)
-        double const Bxy2 = fixed_fma(Bx) * fixed_fma(Bx) + fixed_fma(By) * fixed_fma(By);
-        double const B2   = fixed_fma(1.) * fixed_fma(Bxy2) + fixed_fma(Bz) * fixed_fma(Bz);
-        return std::sqrt(B2);
     }
 
 

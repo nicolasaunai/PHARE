@@ -3,6 +3,7 @@
 
 
 #include "core/utilities/box/box.hpp"
+#include "core/utilities/fixed_fma.hpp"
 #include "core/utilities/index/index.hpp"
 #include "core/utilities/meta/enum_meta.hpp"
 #include "core/data/grid/gridlayoutdefs.hpp"
@@ -10,6 +11,7 @@
 #include "core/data/vecfield/vecfield_component.hpp"
 #include "core/numerics/differential_operators.hpp"
 #include "core/numerics/ohm/ideal_term.hpp"
+#include "core/numerics/ohm/norm_of_b.hpp"
 #include "core/numerics/ohm/planet_ohm.hpp"
 
 #include "initializer/data_provider.hpp"
@@ -127,14 +129,14 @@ struct OhmInfo
         for (auto const& layer : layers)
         {
             auto const r = layer.ramp(x[layer.direction]);
-            etaHere += layer.eta_max * r;
-            nuHere += layer.nu_max * r;
+            etaHere      = addProduct(etaHere, layer.eta_max, r);
+            nuHere       = addProduct(nuHere, layer.nu_max, r);
         }
         return {etaHere, nuHere};
     }
 
-    //! the same with only the layers that reach the patch, grown by a margin. A patch far from
-    //! every layer has a uniform η and ν: no position to compute at each E point. Throws if a
+    //! these settings with only the layers that reach the patch, grown by a margin. A patch far
+    //! from every layer has a uniform η and ν: no position to compute at each E point. Throws if a
     //! layer's direction is not one of the simulation's.
     template<typename GridLayout>
     OhmInfo onPatch(GridLayout const& layout, int const marginInCells) const
@@ -322,12 +324,16 @@ private:
                 return {eta, nu};
         }();
 
-        if constexpr (withResistivity)
-            electricField += etaHere * J(component)(ijk...); // J is on the E nodes
+        // addProduct: a node of two patches may be computed by two versions of this loop, with and
+        // without layers, or by the vectorized loop and its remainder. Both must round alike
+        if constexpr (withResistivity) // J is on the E nodes
+            electricField = addProduct(electricField, etaHere, J(component)(ijk...));
         if constexpr (withDrift)
-            electricField += etaHere * driftOnE_<component>(*G, {ijk...});
+            electricField = addProduct(electricField, etaHere, driftOnE_<component>(*G, {ijk...}));
         if constexpr (withHyperResistivity)
-            electricField += hyperresistive_<component>(J, B, n, nuHere, {ijk...});
+            electricField = addProduct(electricField,
+                                       -hyperResistivityOnE_<component>(B, n, nuHere, {ijk...}),
+                                       laplacian(layout_, J(component), {ijk...}));
 
         Ecomp(ijk...) = electricField;
     }
@@ -342,57 +348,22 @@ private:
             G(component), index);
     }
 
-    template<auto component, typename VecField, typename Field>
-    auto hyperresistive_(VecField const& J, VecField const& B, Field const& n, double const nuHere,
-                         MeshIndex<VecField::dimension> index) const
+    // nu, or in spatial mode nu (|B| / (n + 0.1) + 1) / 4^level
+    template<auto component>
+    double hyperResistivityOnE_(auto const& B, auto const& n, double const nuHere,
+                                MeshIndex<dimension> const index) const
     {
         if (hyper_mode == HyperMode::constant)
-            return constant_hyperresistive_<component>(J, nuHere, index);
-        else if (hyper_mode == HyperMode::spatial)
-            return spatial_hyperresistive_<component>(J, B, n, nuHere, index);
-        else // should not happen but otherwise -Wreturn-type fails with Werror
+            return nuHere;
+        if (hyper_mode != HyperMode::spatial)
             throw std::runtime_error("Error - Ohm - unknown hyper_mode");
-    }
 
-
-    template<auto component, typename VecField>
-    auto constant_hyperresistive_(VecField const& J, double const nuHere,
-                                  MeshIndex<VecField::dimension> index) const
-    { // TODO : https://github.com/PHAREHUB/PHARE/issues/3
-        return -nuHere * laplacian(layout_, J(component), index);
-    }
-
-
-    template<auto component, typename VecField, typename Field>
-    auto spatial_hyperresistive_(VecField const& J, VecField const& B, Field const& n,
-                                 double const nuHere, MeshIndex<VecField::dimension> index) const
-    {
+        constexpr auto eQty        = Quantity::E()[static_cast<std::size_t>(component)];
+        constexpr auto min_density = 0.1;
         auto const lvlCoeff        = 1. / std::pow(4, layout_.levelNumber());
-        auto constexpr min_density = 0.1;
-        auto computeHR             = [&]<auto dst>() {
-            auto const BxOnE
-                = GridLayout::template project<Scalar::Bx, dst>(B(Component::X), index);
-            auto const ByOnE
-                = GridLayout::template project<Scalar::By, dst>(B(Component::Y), index);
-            auto const BzOnE
-                = GridLayout::template project<Scalar::Bz, dst>(B(Component::Z), index);
-            auto const nOnE = GridLayout::template project<Scalar::rho, dst>(n, index);
-            auto b          = std::sqrt(BxOnE * BxOnE + ByOnE * ByOnE + BzOnE * BzOnE);
-            return -nuHere * (b / (nOnE + min_density) + 1) * lvlCoeff
-                   * laplacian(layout_, J(component), index);
-        };
-        if constexpr (component == Component::X)
-        {
-            return computeHR.template operator()<Scalar::Ex>();
-        }
-        if constexpr (component == Component::Y)
-        {
-            return computeHR.template operator()<Scalar::Ey>();
-        }
-        if constexpr (component == Component::Z)
-        {
-            return computeHR.template operator()<Scalar::Ez>();
-        }
+        auto const nOnE            = GridLayout::template project<Scalar::rho, eQty>(n, index);
+        auto const normOfBOnE      = normOfBOn<GridLayout, eQty>(B, index);
+        return nuHere * (normOfBOnE / (nOnE + min_density) + 1) * lvlCoeff;
     }
 };
 
