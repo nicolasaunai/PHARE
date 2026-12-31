@@ -882,10 +882,9 @@ TYPED_TEST(IonUpdaterTest, momentsAreChangedInMomentsOnlyMode)
 
 
 
-// updatePopulations with a function giving the fields of each population (ion friction): the
-// function is called once per population, and only the population given other fields is pushed
-// differently
-TYPED_TEST(IonUpdaterTest, eachPopulationIsPushedWithItsOwnFields)
+// updatePopulations with a function giving the E of each population (ion friction): the function is
+// called once per population, and only the population given another E is pushed differently
+TYPED_TEST(IonUpdaterTest, eachPopulationIsPushedWithItsOwnElectricField)
 {
     using Electromag = TestFixture::Electromag;
     typename TestFixture::IonUpdater_t ionUpdater{init_dict["simulation"]["algo"]["ion_updater"]};
@@ -917,12 +916,12 @@ TYPED_TEST(IonUpdaterTest, eachPopulationIsPushedWithItsOwnFields)
     auto calls = 0u;
     ionUpdater.updatePopulations(
         this->ions,
-        [&](auto const&) -> Electromag const& { return ++calls == 1 ? this->EM : shifted; },
-        this->boxing, this->dt, UpdaterMode::domain_only);
+        [&](auto const&) -> auto const& { return ++calls == 1 ? this->EM.E : shifted.E; },
+        this->EM.B, this->boxing, this->dt, UpdaterMode::domain_only);
     auto const perPopulation = moments();
 
     ASSERT_EQ(calls, 2u);
-    for (std::size_t i = 0; i < 4; ++i) // first population: same fields, same bits
+    for (std::size_t i = 0; i < 4; ++i) // first population: same E, same bits
         EXPECT_EQ(perPopulation[i], shared[i]);
     EXPECT_NE(perPopulation[5], shared[5]); // second population, flux x: pushed by shifted E_x
 }
