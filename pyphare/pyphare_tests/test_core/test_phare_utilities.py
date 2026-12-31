@@ -19,7 +19,7 @@ class PhareUtilitiesTest(unittest.TestCase):
 
     def test_a_remembered_field_is_computed_once_per_set_of_points(self):
         field = Mock(side_effect=lambda x, y: np.array([x + y, x - y]))
-        remembered_field = remembered(field, most_point_sets=2)
+        remembered_field = remembered(field, max_point_sets=2)
         x, first, second, third = np.zeros(2), *(np.array([0.3, y]) for y in (1.0, 1.1, 1.2))
 
         for _ in range(3):
@@ -32,6 +32,11 @@ class PhareUtilitiesTest(unittest.TestCase):
         self.assertEqual(field.call_count, 3)
         np.testing.assert_array_equal(remembered_field(x, first), [first, -first])
         self.assertEqual(field.call_count, 4)
+
+    @data(np.int64, np.float32, np.float64)
+    def test_a_remembered_field_takes_coordinates_of_any_number_type(self, number_type):
+        x, y = np.array([[1, 2]], dtype=number_type), np.array([[3, 5]], dtype=number_type)
+        np.testing.assert_array_equal(remembered(lambda x, y: x + y)(x, y), [[4.0, 7.0]])
 
     def test_on_step_grid_rejects_both_sides_of_a_step(self):
         self.assertFalse(on_step_grid([0.26], 0.0, 0.1))

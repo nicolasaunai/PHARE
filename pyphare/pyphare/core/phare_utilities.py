@@ -115,24 +115,26 @@ def check_mandatory_keywords(mandatory_kwd_list, **kwargs):
     return [mk[0] for mk in check if mk[1] is False]
 
 
-def remembered(steady_field, most_point_sets=1024):
+def remembered(steady_field, max_point_sets=1024):
     """
-    the same function of the coordinates (one array per direction), computed once per set of points.
+    the same function of the coordinates (one array per direction, all of the same shape), computed
+    once per set of points.
     C++ asks for the fields of a face each time it fills ghosts, always on the nodes of the same
     patches. The sets that are the least recently used are dropped: those of patches that are gone.
     Not for a function that depends on anything else than the coordinates, as the time.
     """
 
-    @lru_cache(maxsize=most_point_sets)
+    @lru_cache(maxsize=max_point_sets)
     def at_point_set(shape, *coordinates_as_bytes):
-        coordinates = (np.frombuffer(one).reshape(shape) for one in coordinates_as_bytes)
-        values = steady_field(*coordinates)
+        values = steady_field(*(np.frombuffer(c).reshape(shape) for c in coordinates_as_bytes))
         values.flags.writeable = False  # they are given again
         return values
 
-    return lambda *coordinates: at_point_set(
-        coordinates[0].shape, *(one.tobytes() for one in coordinates)
-    )
+    def at(*coordinates):
+        coordinates = [np.asarray(c, dtype=np.float64) for c in coordinates]  # as frombuffer reads
+        return at_point_set(coordinates[0].shape, *(c.tobytes() for c in coordinates))
+
+    return at
 
 
 def fp_equal(a, b, atol=1e-6):
