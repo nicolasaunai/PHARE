@@ -2,10 +2,12 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from declared_faces import OPEN, hybrid_inflow, opposite
 
 from pyphare.core import phare_utilities
 from pyphare.pharein import global_vars, simulation, tagging
 from pyphare.pharein.initialize import general, hybrid, mhd
+from pyphare.pharein.maxwellian_fluid_model import MaxwellianFluidModel
 from pyphare.pharein.mhd_model import MHDModel
 
 from pyphare import pharein as ph
@@ -891,122 +893,71 @@ class TestTaggingPopulateDict(unittest.TestCase):
         self.assertFalse(any("params" in key for key in dp.calls))
         self.assertNotIn(base + "method", dp.calls)
 
-    # ---- hybrid inflow: the normal B of the wind must match the initial B at the face ----
-    # (decision of 2026-11-23: an error, as for the MHD inflow). The face keeps the normal B of
-    # the initial state (divergence-free ghosts); a different B_n in the wind would be a jump.
+    # The checks of a hybrid inflow face that need the model are made when the model is declared.
 
-    def _hybrid_inflow_sim(self, location="xlower", B=(0.5, 1.0, 0.0)):
+    def _declare(self, faces):
         global_vars.sim = None
-        opposite = location[0] + ("upper" if location.endswith("lower") else "lower")
         return simulation.Simulation(
-            time_step=0.001,
-            final_time=0.01,
-            cells=(40, 20),
-            dl=(0.1, 0.1),
-            domain_boundaries={
-                location: {
-                    "type": "super-magnetofast-hybrid-inflow",
-                    "velocity": 1.0,
-                    "B": list(B),
-                    "populations": {"protons": {"density": 1.0, "vth": [0.1] * 3}},
-                },
-                opposite: {"type": "open"},
-            },
+            time_step=0.001, final_time=0.01, cells=(40, 20), dl=(0.1, 0.1), domain_boundaries=faces
         )
 
-    def _maxwellian(self, bx, by):
-        from pyphare.pharein.maxwellian_fluid_model import MaxwellianFluidModel
+    def _wind_at(self, location, B):
+        populations = {"protons": {"density": 1.0, "vth": [0.1] * 3}}
+        self._declare(
+            {location: hybrid_inflow(B=B, populations=populations), opposite(location): OPEN}
+        )
 
-        return MaxwellianFluidModel(bx=bx, by=by, protons={"nbr_part_per_cell": 10})
+    def test_the_initial_normal_b_is_that_of_the_wind_along_the_whole_hybrid_face(self):
+        """The face keeps the normal B of the initial state: another one in the wind is a jump."""
 
-    def test_hybrid_inflow_consistent_normal_b_accepted(self):
-        s = self._hybrid_inflow_sim()
-        self._maxwellian(bx=lambda x, y: 0.5 + 0.1 * np.sin(np.pi * x / 4.0), by=lambda x, y: 1.0)
-        self.assertIsNotNone(s.model)
+        def one(x, y):
+            return 1.0 + 0 * x
 
-    def test_hybrid_inflow_inconsistent_normal_b_rejected(self):
-        self._hybrid_inflow_sim()
-        with self.assertRaisesRegex(ValueError, "xlower"):
-            self._maxwellian(bx=lambda x, y: 0.7 + 0 * x, by=lambda x, y: 1.0)
+        self._wind_at("xlower", B=[0.5, 1.0, 0.0])
+        MaxwellianFluidModel(
+            bx=lambda x, y: 0.5 + 0.1 * np.sin(np.pi * x / 4.0), by=one, protons={}
+        )
+        for bx in (lambda x, y: 0.7 + 0 * x, lambda x, y: 0.5 + 0.01 * np.sin(np.pi * y)):
+            self._wind_at("xlower", B=[0.5, 1.0, 0.0])
+            with self.assertRaisesRegex(ValueError, "xlower"):
+                MaxwellianFluidModel(bx=bx, by=one, protons={})
 
-    def test_hybrid_inflow_normal_b_checked_along_the_whole_face(self):
-        self._hybrid_inflow_sim()
-        with self.assertRaises(ValueError):
-            self._maxwellian(
-                bx=lambda x, y: 0.5 + 0.01 * np.sin(2 * np.pi * y / 2.0), by=lambda x, y: 1.0
+        self._wind_at("yupper", B=[1.0, 0.3, 0.0])  # there the normal component is By
+        MaxwellianFluidModel(bx=lambda x, y: 0.2 + 0 * x, by=lambda x, y: 0.3 + 0 * x, protons={})
+        self._wind_at("yupper", B=[1.0, 0.3, 0.0])
+        with self.assertRaisesRegex(ValueError, "yupper"):
+            MaxwellianFluidModel(bx=one, by=lambda x, y: 0.0 * x, protons={})
+
+    def test_the_wind_populations_are_those_of_the_model(self):
+        def declare(xlower, xupper):
+            """Two thermal sources: both x faces may be inflow faces."""
+            faces = {"xlower": xlower, "xupper": xupper}
+            plasma = {"density": 1.0, "vth": [0.1] * 3}
+            self._declare(
+                {
+                    location: hybrid_inflow(velocity=0.0, populations=dict.fromkeys(names, plasma))
+                    for location, names in faces.items()
+                }
+            )
+            MaxwellianFluidModel(
+                bx=lambda x, y: 1.0 + 0 * x, protons={}, alphas={"charge": 2, "mass": 4}
             )
 
-    def test_hybrid_inflow_normal_b_checked_on_a_y_face(self):
-        # on a y face the normal component is By
-        self._hybrid_inflow_sim(location="yupper", B=(1.0, 0.3, 0.0))
-        with self.assertRaisesRegex(ValueError, "yupper"):
-            self._maxwellian(bx=lambda x, y: 1.0 + 0 * x, by=lambda x, y: 0.0 * x)
-        global_vars.sim = None
-        self._hybrid_inflow_sim(location="yupper", B=(1.0, 0.3, 0.0))
-        self._maxwellian(bx=lambda x, y: 0.2 + 0 * x, by=lambda x, y: 0.3 + 0 * x)
-
-
-    # ---- hybrid inflow: every wind population must exist in the model ----------------------
-    # Checked in python when the model is declared (the Simulation and the model are both known),
-    # so a typo stops the run before C++ starts, with the face and the model's populations named.
-
-    def _two_face_sim(self, xlower_pops, xupper_pops):
-        global_vars.sim = None
-
-        def face(pops):
-            return {
-                "type": "super-magnetofast-hybrid-inflow",
-                "velocity": 0.0,  # thermal source: both x faces may be inflow faces
-                "B": [1.0, 0.0, 0.0],
-                "populations": {name: {"density": 1.0, "vth": [0.1] * 3} for name in pops},
-            }
-
-        return simulation.Simulation(
-            time_step=0.001,
-            final_time=0.01,
-            cells=(40, 20),
-            dl=(0.1, 0.1),
-            domain_boundaries={"xlower": face(xlower_pops), "xupper": face(xupper_pops)},
-        )
-
-    def _protons_and_alphas(self):
-        from pyphare.pharein.maxwellian_fluid_model import MaxwellianFluidModel
-
-        return MaxwellianFluidModel(
-            bx=lambda x, y: 1.0 + 0 * x,
-            protons={"nbr_part_per_cell": 10},
-            alphas={"charge": 2, "mass": 4, "nbr_part_per_cell": 10},
-        )
-
-    def test_hybrid_inflow_wind_populations_exist(self):
-        s = self._two_face_sim(["protons", "alphas"], ["protons"])
-        self._protons_and_alphas()
-        self.assertIsNotNone(s.model)
-
-    def test_hybrid_inflow_typo_alone_rejected(self):
-        self._two_face_sim(["protns"], ["protons"])
-        with self.assertRaisesRegex(
-            ValueError,
-            r"xlower super-magnetofast-hybrid-inflow lists population 'protns', "
-            r"which the model does not have "
-            r"\(model populations: protons, alphas\)",
+        declare(["protons", "alphas"], ["protons"])
+        for location, wrong, faces in (
+            ("xlower", "protns", (["protns"], ["protons"])),
+            ("xlower", "alphs", (["protons", "alphs"], ["protons"])),
+            ("xupper", "alpha", (["protons"], ["protons", "alpha"])),
         ):
-            self._protons_and_alphas()
-
-    def test_hybrid_inflow_typo_among_valid_names_rejected(self):
-        self._two_face_sim(["protons", "alphs"], ["protons"])
-        with self.assertRaisesRegex(
-            ValueError, r"xlower super-magnetofast-hybrid-inflow lists population 'alphs'"
-        ):
-            self._protons_and_alphas()
-
-    def test_hybrid_inflow_every_face_checked(self):
-        self._two_face_sim(["protons"], ["protons", "alpha"])
-        with self.assertRaisesRegex(
-            ValueError, r"xupper super-magnetofast-hybrid-inflow lists population 'alpha'"
-        ):
-            self._protons_and_alphas()
-
+            with (
+                self.subTest(wrong=wrong),
+                self.assertRaisesRegex(
+                    ValueError,
+                    f"{location} super-magnetofast-hybrid-inflow lists population '{wrong}', "
+                    r"which the model does not have \(model populations: protons, alphas\)",
+                ),
+            ):
+                declare(*faces)
 
 
 if __name__ == "__main__":
