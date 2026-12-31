@@ -1,9 +1,7 @@
 import numbers
 
-import numpy as np
-
 from . import global_vars
-from .boundary import check_inflow_normal_b
+from .boundary_checks import check_inflow_normal_b
 
 
 class MHDModel:
@@ -97,10 +95,6 @@ class MHDModel:
             }
         )
 
-        self.validate_inflow_normal_b(global_vars.sim)
+        check_inflow_normal_b(global_vars.sim, [bx, by, bz])
 
         global_vars.sim.set_model(self)
-
-    def validate_inflow_normal_b(self, sim, rtol=1e-6):
-        b_functions = [self.model_dict[name] for name in ("bx", "by", "bz")]
-        check_inflow_normal_b(sim, b_functions, rtol)

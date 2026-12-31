@@ -15,6 +15,9 @@ physical and both of its locations must be given.
 resolve_boundaries(ndim, **kwargs) is the single entry point used by Simulation's checker()
 pipeline; it returns the per-direction periodicity flags, stored as Simulation.periodicities, and
 a dict[location] -> Boundary stored as Simulation.domain_boundaries.
+
+The layers next to the faces are in boundary_layers.py; what the mesh, the time step and the model say
+of the faces is checked in boundary_checks.py.
 """
 
 import inspect
@@ -24,7 +27,11 @@ from abc import ABC
 from dataclasses import MISSING, InitVar, dataclass, fields
 from inspect import signature
 
+import numpy as np
+
 from ..core import phare_utilities
+from .boundary_layers import read_damping_layer, read_mask_layer
+from .face import Face
 
 
 @dataclass
@@ -49,107 +56,11 @@ class NoneBoundary(Boundary):
     type = "none"
 
 
-def _is_number(val):
-    """A finite real number, not a bool."""
-    return (
-        isinstance(val, numbers.Real)
-        and not isinstance(val, bool)
-        and math.isfinite(val)
-    )
-
-
-def _layer_thickness(location, name, layer, keys):
-    """Check the keys of the layer dict `name` ('damping_layer', 'mask_layer') of a face and
-    return its 'thickness': a whole number of level-0 cells >= 1."""
-    if not isinstance(layer, dict):
-        raise TypeError(
-            f"'{name}' at '{location}' must be a dict with keys {keys}, got {layer!r}"
-        )
-    unexpected = [key for key in layer if key not in keys]
-    if unexpected:
-        raise ValueError(
-            f"'{name}' at '{location}' does not take {unexpected}; expected keys: {keys}"
-        )
-    if "thickness" not in layer:
-        raise KeyError(f"'{name}' at '{location}' requires 'thickness' (in cells)")
-    thickness = layer["thickness"]
-    if (
-        isinstance(thickness, bool)
-        or not isinstance(thickness, numbers.Integral)
-        or thickness < 1
-    ):
-        raise ValueError(
-            f"'thickness' of the {name.replace('_', ' ')} at '{location}' must be a whole "
-            f"number of cells >= 1, got {thickness!r}"
-        )
-    return int(thickness)
-
-
-def normalize_damping_layer(location, layer):
-    """The 'damping_layer' of a face (hybrid only), near which Ohm's law damps the waves:
-
-        {"thickness": cells, "eta_max": resistivity, "nu_max": hyper-resistivity}
-
-    'thickness' is a whole number of level-0 cells (>= 1). 'eta_max' and 'nu_max' are added to
-    the resistivity and the hyper-resistivity at the face, with the ramp max * (1 - d/L)^2 (d the
-    distance to the face, L the thickness): 0 at the inner edge, the max at the face. Each
-    defaults to 0, at least one must be > 0. Returns a dict with the three keys."""
-    keys = ("thickness", "eta_max", "nu_max")
-    out = {"thickness": _layer_thickness(location, "damping_layer", layer, keys)}
-    for key in ("eta_max", "nu_max"):
-        val = layer.get(key, 0.0)
-        if not _is_number(val) or val < 0:
-            raise ValueError(
-                f"'{key}' of the damping layer at '{location}' must be a finite number >= 0, "
-                f"got {val!r}"
-            )
-        out[key] = float(val)
-    if out["eta_max"] == 0.0 and out["nu_max"] == 0.0:
-        raise ValueError(
-            f"the damping layer at '{location}' damps nothing: give 'eta_max' and/or 'nu_max' > 0"
-        )
-    return out
-
-
-def normalize_mask_layer(location, layer):
-    """The 'mask_layer' of a hybrid inflow face: B = B0 + B1, B0 the face's B. After each step,
-    in the layer, the tangential components of B1 are multiplied by
-
-        F = 1 - strength * (1 - d/L)^2        (d the distance to the face, L the thickness)
-
-    so the waves going back toward the face are eaten and the wind (B1 = 0) is left alone
-    (Li, Fu & Dorfman 2022, ApJ 924 33, doi 10.3847/1538-4357/ac32c0: strength 0.01, L 5 d_i).
-
-        {"thickness": cells, "strength": 0.01, "ions": False}
-
-    'thickness' is a whole number of level-0 cells (>= 1), 'strength' is in (0, 1], default 0.01.
-    'ions' (default False): also mask the ions of the wind populations, with the
-    same F, just before the final push of each step: each particle in the layer gets
-        v <- v - (1 - F) (V - V0)          w <- w (n0 + F (n - n0)) / n
-    (n, V the population's density and bulk velocity at the particle, n0, V0 those of the face):
-    the bulk departure from the wind is damped, the thermal spread is kept.
-    Returns a dict with the three keys."""
-    keys = ("thickness", "strength", "ions")
-    thickness = _layer_thickness(location, "mask_layer", layer, keys)
-    strength = layer.get("strength", 0.01)
-    if not _is_number(strength) or not 0 < strength <= 1:
-        raise ValueError(
-            f"'strength' of the mask layer at '{location}' must be a number in (0, 1], "
-            f"got {strength!r}"
-        )
-    ions = layer.get("ions", False)
-    if not isinstance(ions, bool):
-        raise ValueError(
-            f"'ions' of the mask layer at '{location}' must be True or False, got {ions!r}"
-        )
-    return {"thickness": thickness, "strength": float(strength), "ions": ions}
-
-
 @dataclass
 class OpenBoundary(Boundary):
     """Open face. MHD: zero-gradient. Hybrid: outflow (particles leave, nothing comes back),
-    with an optional damping layer (see normalize_damping_layer). The layer is taken by hybrid
-    open faces only (and later daughton-open); inflow and reflective faces refuse the key, and
+    with an optional damping layer (see read_damping_layer). The layer is taken by hybrid
+    open faces only; inflow and reflective faces refuse the key, and
     in a mixed hybrid/MHD run the MHD levels ignore it.
 
     Hybrid outflow is only valid for a plasma that leaves faster than its fast speed (see
@@ -162,15 +73,12 @@ class OpenBoundary(Boundary):
 
     def __post_init__(self, location, ndim):
         if self.damping_layer is not None:
-            self.damping_layer = normalize_damping_layer(location, self.damping_layer)
+            self.damping_layer = read_damping_layer(location, self.damping_layer)
 
 
 @dataclass
 class ReflectiveBoundary(Boundary):
     type = "reflective"
-
-
-_BOUNDARY_NORMAL_INDEX = {"x": 0, "y": 1, "z": 2}
 
 
 def _nbr_arguments_to_give(location, key, fn):
@@ -197,8 +105,6 @@ def _as_function_of_space_and_time(location, key, fn, ndim):
     The user function takes the coordinates, f(x[, y[, z]]), or the coordinates and the time,
     f(x[, y[, z]], t). The returned function gives one float per point: a user function that
     returns a number gives that number at every point."""
-    import numpy as np
-
     nbr_arguments = _nbr_arguments_to_give(location, key, fn)
     if nbr_arguments not in (ndim, ndim + 1):
         raise ValueError(
@@ -276,9 +182,8 @@ def _normalize_inflow_velocity(
     _normalize_inflow_scalar). The direction of a normal component given as a function is not
     checked here but by check_function_winds_enter, which knows the face.
     """
-    normal_idx = _BOUNDARY_NORMAL_INDEX[location[0]]
-    side = location[1:]
-    sign = 1.0 if side == "lower" else -1.0
+    face = Face(location)
+    normal_idx, sign = face.normal, face.inward_sign
     if isinstance(velocity, numbers.Real):
         v = [0.0, 0.0, 0.0]
         v[normal_idx] = sign * float(velocity)
@@ -306,79 +211,6 @@ def _normalize_inflow_velocity(
     return v
 
 
-def particle_ghost_width(interp_order):
-    """Cells of the particle ghost layer (GridLayout::ghostWidthForParticles): 1 at order 1,
-    2 at orders 2 and 3. It is the thickness of the stock beyond a hybrid inflow face."""
-    return interp_order // 2 + 1 if interp_order % 2 == 0 else (interp_order + 1) // 2
-
-
-def warn_if_particles_cross_the_ghost_layer(
-    location,
-    population,
-    normal_speed,
-    normal_vth,
-    time_step,
-    dl,
-    interp_order,
-    boundary_kind="inflow",
-    nbr_vth=3.0,
-):
-    """Warn when a particle of the boundary's plasma may cross more than the particle ghost
-    layer in one time step:
-
-        (|V_n| + nbr_vth * vth_n) * dt  >  w * dx        w = particle_ghost_width(interp_order)
-
-    Beyond a face the particles come from a layer w cells thick. A faster particle, which
-    should come from further away, is missing: the flux through the face is too low.
-    Returns True if it warned. Meant for any face that draws or keeps particles beyond it
-    (hybrid inflow, open).
-    """
-    import warnings
-
-    distance = (abs(normal_speed) + nbr_vth * normal_vth) * time_step
-    layer = particle_ghost_width(interp_order) * dl
-    if distance <= layer:
-        return False
-    warnings.warn(
-        f"{boundary_kind} boundary '{location}', population '{population}': in one time step "
-        f"a particle moves up to (|V_n| + {nbr_vth:g} vth_n) dt = {distance:.6g}, more than the "
-        f"particle ghost layer ({particle_ghost_width(interp_order)} cell(s) = {layer:.6g}). "
-        f"The faster particles are missing beyond the face: the flux through it will be too "
-        f"low. Use a smaller time step, a larger cell, or a higher interpolation order.",
-        UserWarning,
-        stacklevel=3,
-    )
-    return True
-
-
-def check_ghost_layer_crossing(boundaries, time_step, cells, dl, interp_order):
-    """warn_if_particles_cross_the_ghost_layer for every population of every hybrid inflow
-    face.
-    A velocity or a thermal velocity given as a function is taken where it is largest on the
-    face at t = 0. Nothing to check without a fixed time step (adaptive time stepping)."""
-    import numpy as np
-
-    if time_step is None:
-        return
-    for location, bc in boundaries.items():
-        if not isinstance(bc, SuperMagnetofastHybridInflowBoundary):
-            continue
-        normal = _BOUNDARY_NORMAL_INDEX[location[0]]
-        face_centres = _face_cell_centres(location, cells, dl)
-        for name, pop in bc.populations.items():
-            normal_speed = _values_at(pop["velocity"][normal], face_centres, time=0.0)
-            normal_vth = _values_at(pop["vth"][normal], face_centres, time=0.0)
-            warn_if_particles_cross_the_ghost_layer(
-                location,
-                name,
-                np.max(np.abs(normal_speed)),
-                np.max(normal_vth),
-                time_step,
-                dl[normal],
-                interp_order,
-            )
-
-
 @dataclass
 class SuperMagnetofastInflowBoundary(Boundary):
     type = "super-magnetofast-inflow"
@@ -404,34 +236,8 @@ class SuperMagnetofastInflowBoundary(Boundary):
         super().populate_dict(dp, bc_path, ndim)
         dp.add_double(f"{bc_path}/density", self.density)
         dp.add_double(f"{bc_path}/pressure", self.pressure)
-        _add_inflow_vector(dp, bc_path, "velocity", self.velocity)
-        _add_inflow_vector(dp, bc_path, "B", self.B)
-
-
-def check_function_winds_enter(boundaries, cells, dl):
-    """The direction rule of _normalize_inflow_velocity for the normal velocities given as
-    functions (a number is checked when the face is declared): read at the cell centres of the
-    face at t = 0, they must not point out of the box (0 is a thermal source). Later
-    times are the user's to keep right. Raises ValueError."""
-    import numpy as np
-
-    for location, bc in boundaries.items():
-        if not isinstance(bc, SuperMagnetofastHybridInflowBoundary):
-            continue
-        normal = _BOUNDARY_NORMAL_INDEX[location[0]]
-        inward_sign = 1.0 if location[1:] == "lower" else -1.0
-        face_centres = _face_cell_centres(location, cells, dl)
-        for name, pop in bc.populations.items():
-            normal_velocity = pop["velocity"][normal]
-            if not callable(normal_velocity):
-                continue
-            inward = inward_sign * _values_at(normal_velocity, face_centres, time=0.0)
-            if np.any(inward < 0):
-                raise ValueError(
-                    f"'velocity' of population '{name}' at inflow boundary '{location}': the "
-                    f"wind must not point out of the box, and its {location[0]} component, a "
-                    f"function, does at t = 0 (as low as {inward_sign * np.min(inward):g})"
-                )
+        add_face_vector(dp, bc_path, "velocity", self.velocity, ndim)
+        add_face_vector(dp, bc_path, "B", self.B, ndim)
 
 
 def _normalize_thermal_velocity(location, vth, ndim):
@@ -532,7 +338,7 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
     particles leave freely.
 
     'mask_layer' (optional): a layer where the tangential part of B - B0 is damped, so the waves
-    going back toward the face fade out (see normalize_mask_layer).
+    going back toward the face fade out (see read_mask_layer).
     """
 
     type = "super-magnetofast-hybrid-inflow"
@@ -542,11 +348,11 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
     location: InitVar[str]
     ndim: InitVar[int]
     velocity: object = None  # optional: see the class docstring
-    mask_layer: object = None  # optional: see normalize_mask_layer
+    mask_layer: object = None  # optional: see read_mask_layer
 
     def __post_init__(self, location, ndim):
         if self.mask_layer is not None:
-            self.mask_layer = normalize_mask_layer(location, self.mask_layer)
+            self.mask_layer = read_mask_layer(location, self.mask_layer)
         if self.velocity is not None:
             self.velocity = _normalize_inflow_velocity(
                 location, self.velocity, thermal_source=True, ndim=ndim, may_be_a_function=True
@@ -581,13 +387,22 @@ class SuperMagnetofastHybridInflowBoundary(Boundary):
 
     def populate_dict(self, dp, bc_path, ndim):
         super().populate_dict(dp, bc_path, ndim)
-        _add_face_vector(dp, bc_path, "B", self.B, ndim)
+        add_face_vector(dp, bc_path, "B", self.B, ndim)
         # one velocity per population: C++ computes the velocity of E from them
         for name, pop in self.populations.items():
             pop_path = f"{bc_path}/populations/{name}"
-            _add_face_quantity(dp, f"{pop_path}/density", pop["density"], ndim)
-            _add_face_vector(dp, pop_path, "velocity", pop["velocity"], ndim)
-            _add_face_vector(dp, pop_path, "vth", pop["vth"], ndim)
+            add_face_quantity(dp, f"{pop_path}/density", pop["density"], ndim)
+            add_face_vector(dp, pop_path, "velocity", pop["velocity"], ndim)
+            add_face_vector(dp, pop_path, "vth", pop["vth"], ndim)
+
+
+def hybrid_inflow_faces(boundaries):
+    """(face, boundary) of every face where a wind enters a hybrid run."""
+    return [
+        (Face(location), boundary)
+        for location, boundary in boundaries.items()
+        if isinstance(boundary, SuperMagnetofastHybridInflowBoundary)
+    ]
 
 
 # ------------------------------------------------------------------------------
@@ -694,70 +509,7 @@ def resolve_boundaries(ndim, **kwargs):
     return periodicities, resolved
 
 
-def check_inflow_normal_b(sim, b_functions, rtol=1e-6):
-    """On every inflow face (super-magnetofast-inflow, super-magnetofast-hybrid-inflow), the
-    initial normal magnetic field must equal the normal component of the boundary B, at every
-    cell centre of the face. The face keeps the normal B of the initial state (its ghosts are filled
-    divergence-free): a different B_n in the inflow would be a jump of B_n, so div B != 0.
-
-    b_functions: the initial (bx, by, bz) functions of the model. Raises ValueError.
-    """
-    import numpy as np
-
-    for location, bc in sim.domain_boundaries.items():
-        if not isinstance(
-            bc, (SuperMagnetofastInflowBoundary, SuperMagnetofastHybridInflowBoundary)
-        ):
-            continue
-
-        normal = "xyz".index(location[0])
-        face_centres = _face_cell_centres(location, sim.cells, sim.dl)
-        bn = np.broadcast_to(
-            np.asarray(b_functions[normal](*face_centres), dtype=float),
-            face_centres[0].shape,
-        )
-
-        # b_functions are the initial state, also on a restart: a B given as a function is
-        # read at t = 0 too
-        face_B = [_values_at(component, face_centres, time=0.0) for component in bc.B]
-        expected = face_B[normal]
-        scale = np.max(np.linalg.norm(face_B, axis=0)) or 1.0
-        deviation = np.abs(bn - expected)
-        if not np.all(deviation <= rtol * scale):
-            worst = np.argmax(deviation)
-            raise ValueError(
-                f"the initial {'xyz'[normal]} magnetic field on the inflow boundary "
-                f"'{location}' must equal the boundary value B[{normal}]={expected[worst]}, "
-                f"since the normal magnetic field stays at its initial value on an inflow "
-                f"face; max deviation {deviation[worst]}"
-            )
-
-
-def check_wind_populations_exist(sim, model_populations):
-    """Every population listed in the 'populations' of a super-magnetofast-hybrid-inflow face
-    must be a population of the model. Called when the model is declared (the boundaries are
-    read before the model exists). A typo would otherwise reach C++, which refuses it too
-    (safety net for dicts written by hand). Raises ValueError naming the face, the name and the
-    model's populations."""
-    for location, bc in sim.domain_boundaries.items():
-        if not isinstance(bc, SuperMagnetofastHybridInflowBoundary):
-            continue
-        for name in bc.populations:
-            if name not in model_populations:
-                raise ValueError(
-                    f"{location} super-magnetofast-hybrid-inflow lists population '{name}', "
-                    f"which the model does not have "
-                    f"(model populations: {', '.join(model_populations)})."
-                )
-
-
-def _add_inflow_vector(dp, bc_path, key, vec):
-    """Serialise a prescribed inflow 3-vector, one double per component."""
-    for axis, c in zip("xyz", list(vec), strict=True):
-        dp.add_double(f"{bc_path}/{key}/{axis}", c)
-
-
-def _add_face_quantity(dp, path, quantity, ndim):
+def add_face_quantity(dp, path, quantity, ndim):
     """Serialise a quantity of a hybrid prescribed face: a number as a double, a function as a
     function of the coordinates and the time (C++: FaceProfile)."""
     if callable(quantity):
@@ -766,204 +518,7 @@ def _add_face_quantity(dp, path, quantity, ndim):
         dp.add_double(path, quantity)
 
 
-def _add_face_vector(dp, bc_path, key, vec, ndim):
-    """_add_face_quantity for each component of a 3-vector."""
+def add_face_vector(dp, bc_path, key, vec, ndim):
+    """add_face_quantity for each component of a 3-vector."""
     for axis, component in zip("xyz", list(vec), strict=True):
-        _add_face_quantity(dp, f"{bc_path}/{key}/{axis}", component, ndim)
-
-
-def _face_cell_centres(location, cells, dl):
-    """The coordinates of the cell centres of the face at 'location', one flat array per
-    direction (the normal one holds the position of the face)."""
-    import numpy as np
-
-    normal = _BOUNDARY_NORMAL_INDEX[location[0]]
-    face_position = 0.0 if location[1:] == "lower" else cells[normal] * dl[normal]
-    axes = [
-        np.array([face_position])
-        if idir == normal
-        else (np.arange(cells[idir]) + 0.5) * dl[idir]
-        for idir in range(len(cells))
-    ]
-    return [c.ravel() for c in np.meshgrid(*axes, indexing="ij")]
-
-
-def _values_at(quantity, coordinates, time):
-    """The values of a face quantity (a number or a function of the coordinates and the time) at
-    'coordinates', at 'time'."""
-    import numpy as np
-
-    if callable(quantity):
-        return quantity(*coordinates, time)
-    return np.full(coordinates[0].shape, float(quantity))
-
-
-def _layers(boundaries, key):
-    """(location, boundary, layer) of every face that has a `key` layer."""
-    return [
-        (location, bc, getattr(bc, key))
-        for location, bc in (boundaries or {}).items()
-        if getattr(bc, key, None) is not None
-    ]
-
-
-def _check_layer_fits(location, name, thickness, cells):
-    d = _BOUNDARY_NORMAL_INDEX[location[0]]
-    if thickness > cells[d]:
-        raise ValueError(
-            f"the {name} at '{location}' is {thickness} cells thick, but "
-            f"the domain has only {cells[d]} cells along {location[0]}"
-        )
-
-
-def _layer_geometry(sim, location, layer):
-    """Where a face layer is, as the C++ reads it: the direction (0, 1, 2), the side, the
-    position of the face and the thickness, lengths from the AMR index 0 of the domain (as in
-    GridLayout::fieldNodeCoordinates)."""
-    d = _BOUNDARY_NORMAL_INDEX[location[0]]
-    lower = location.endswith("lower")
-    return {
-        "direction": d,
-        "lower": lower,
-        "face": 0.0 if lower else sim.cells[d] * sim.dl[d],
-        "thickness": layer["thickness"] * sim.dl[d],
-    }
-
-
-def check_damping_layers(boundaries, cells):
-    """Refuse a damping layer thicker than the domain, and the layers of two opposite faces that
-    overlap (together thicker than the domain along their direction): no undamped region would be
-    left, almost surely a typo."""
-    thickness = {}
-    for location, _, layer in _layers(boundaries, "damping_layer"):
-        _check_layer_fits(location, "damping layer", layer["thickness"], cells)
-        thickness[location] = layer["thickness"]
-    for axis, d in _BOUNDARY_NORMAL_INDEX.items():
-        lower, upper = thickness.get(f"{axis}lower"), thickness.get(f"{axis}upper")
-        if lower is not None and upper is not None and lower + upper > cells[d]:
-            raise ValueError(
-                f"the damping layers at '{axis}lower' ({lower} cells) and '{axis}upper' "
-                f"({upper} cells) overlap: the domain has only {cells[d]} cells along {axis}"
-            )
-
-
-def damping_layers(sim):
-    """The damping layers of the faces, as Ohm reads them: _layer_geometry, eta_max, nu_max."""
-    check_damping_layers(sim.domain_boundaries, sim.cells)
-    return [
-        {
-            **_layer_geometry(sim, location, layer),
-            "eta_max": layer["eta_max"],
-            "nu_max": layer["nu_max"],
-        }
-        for location, _, layer in _layers(sim.domain_boundaries, "damping_layer")
-    ]
-
-
-def mask_layers(sim):
-    """The mask layers of the hybrid inflow faces, as the hybrid solver reads them:
-    _layer_geometry, the strength, B0 (the face's B) and, when the ions are masked too, the wind
-    of each population."""
-    layers = []
-    for location, bc, layer in _layers(sim.domain_boundaries, "mask_layer"):
-        _check_layer_fits(location, "mask layer", layer["thickness"], sim.cells)
-        winds = {
-            name: {"density": pop["density"], "velocity": tuple(pop["velocity"])}
-            for name, pop in bc.populations.items()
-        }
-        layers.append(
-            {
-                **_layer_geometry(sim, location, layer),
-                "strength": layer["strength"],
-                "B0": tuple(bc.B),
-                "winds": winds if layer.get("ions", False) else {},
-            }
-        )
-    return layers
-
-
-def warn_if_damping_layer_unstable(
-    boundaries, time_step, dl, eta, nu, eta_limit=0.003, nu_limit=2.0
-):
-    """Warn when η or ν at a face with a damping layer (background + layer maximum) may make the
-    run unstable on level 0.
-
-    η: measured limit, not the diffusion estimate. A uniform η blew up a 2D periodic box (dx 0.2,
-    flow along B, ppc 100) at η dt/dx² = 0.0063 and was stable at 0.0031 (kaa, 2026-11-30), 40
-    times below the explicit diffusion limit: warn above
-
-        η dt / min(dx)²  >  0.003       (one 2D data set: a rough bound)
-
-    ν: explicit hyper-diffusion estimate for a forward-Euler-like step, only a necessary
-    condition (PHARE's predictor-corrector is not forward Euler; stable at 1.6 and 2 on kaa):
-
-        ν dt (Σ 4/dx²)²  >  2
-
-    Each finer level halves dx and dt: η gets 2 times closer to its limit, ν 8 times (4 times less
-    in hyper_mode "spatial", which divides ν by 4 per level). Returns True if it warned."""
-    import warnings
-
-    if time_step is None:
-        return False
-    k2 = sum(4.0 / d**2 for d in dl)
-    warned = False
-    for location, _, layer in _layers(boundaries, "damping_layer"):
-        eta_face = eta + layer["eta_max"]
-        nu_face = nu + layer["nu_max"]
-        for name, value, number, limit, what in (
-            (
-                "η",
-                eta_face,
-                eta_face * time_step / min(dl) ** 2,
-                eta_limit,
-                "η dt/dx² above the measured limit",
-            ),
-            (
-                "ν",
-                nu_face,
-                nu_face * time_step * k2 * k2,
-                nu_limit,
-                "ν dt (Σ4/dx²)² above the explicit hyper-diffusion estimate",
-            ),
-        ):
-            if number > limit:
-                warnings.warn(
-                    f"damping layer at '{location}': {name} = {value:g} at the face gives "
-                    f"{what}: {number:.2g} > {limit:g} (dt = {time_step:g}, dl = {list(dl)}). "
-                    f"The run may blow up: lower the maximum, or dt",
-                    stacklevel=2,
-                )
-                warned = True
-    return warned
-
-
-def warn_hybrid_open_faces_need_super_fast_outflow(boundaries, model_options):
-    """Warn once when a hybrid run has open faces: outflow sends no ion back, which is only right
-    where the plasma leaves faster than its fast speed, V_n > sqrt(vA² + cs²).
-
-    Where it leaves slower (plasma at rest, hot plasma behind a shock), the ions that should come
-    back from outside are missing: the plasma drains through the face, its density near the face
-    drops and the drop runs into the box as a rarefaction at the sound or fast speed. Measured
-    (kaa, 2026-12-16, 2D, dx 0.2): plasma at rest, B along the normal: n 0.6 at the face (-40 %),
-    the drop moving in at 0.63 (sound speed 0.58); hot plasma behind a M3 shock leaving at 0.82 of
-    its fast speed: n -19 to -23 % near the face. A damping layer does not cure it (it acts on
-    the fields, the particles are missing). Returns True if it warned."""
-    import warnings
-
-    if "HybridModel" not in model_options:
-        return False
-    locations = [
-        location
-        for location, bc in (boundaries or {}).items()
-        if isinstance(bc, OpenBoundary)
-    ]
-    if not locations:
-        return False
-    warnings.warn(
-        f"hybrid open faces {locations}: ions leave and none come back, which is only valid "
-        f"where the plasma leaves faster than its fast speed, V_n > sqrt(vA² + cs²). Where it "
-        f"is slower (plasma at rest, plasma behind a shock), the face drains it: the density "
-        f"near the face drops (20-40 % measured) and a thinning wave runs into the box",
-        stacklevel=2,
-    )
-    return True
+        add_face_quantity(dp, f"{bc_path}/{key}/{axis}", component, ndim)

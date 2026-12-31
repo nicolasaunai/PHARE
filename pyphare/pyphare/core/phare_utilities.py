@@ -1,4 +1,5 @@
 import math
+import numbers
 
 import numpy as np
 
@@ -58,6 +59,12 @@ def listify(arg):
 def is_scalar(arg):
     # strings are single values, anything else with a length is a container
     return isinstance(arg, str) or not hasattr(arg, "__len__")
+
+
+def is_finite_number(arg):
+    """A finite real number, not a bool."""
+    is_real_number = isinstance(arg, numbers.Real) and not isinstance(arg, bool)
+    return is_real_number and math.isfinite(arg)
 
 
 def is_nd_array(arg):

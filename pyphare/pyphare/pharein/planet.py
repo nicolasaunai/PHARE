@@ -8,7 +8,8 @@ import numbers
 import numpy as np
 
 from ..core import phare_utilities
-from . import boundary, global_vars
+from . import global_vars
+from .boundary_layers import damping_layers, mask_layers
 
 _CPPDICT_PATH = "simulation/planet"
 _MIN_CELLS_TO_FACES = 2
@@ -63,8 +64,8 @@ def _check_interior(radius, core_radius, mantle_resistivity):
 def _check_away_from_layers(center, radius, sim):
     """The damping and mask layers act on the same fields as the interior of the planet."""
     layers = {
-        "damping": boundary.damping_layers(sim),
-        "mask": boundary.mask_layers(sim),
+        "damping": damping_layers(sim),
+        "mask": mask_layers(sim),
     }
     for kind, layers_of_kind in layers.items():
         for layer in layers_of_kind:
