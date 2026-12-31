@@ -28,6 +28,8 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.pharesee.run import Run
 from pyphare.simulator.simulator import Simulator, startMPI
+from tests.functional.hybrid_inflow.inflow_common import finite, wind_face
+from tests.simulator import maxwellian_population
 
 ph.NO_GUI()
 
@@ -58,10 +60,6 @@ def evolved_wind(component):
     return lambda x, y: B_wind[component] - B0(x, y)[component]
 
 
-def uniform(value):
-    return lambda x, y: value + 0.0 * x
-
-
 def run(name, thermal, Te, refined, mask_layer=None, restart_options=None):
     ph.global_vars.sim = None
     diag_dir = str(outputs / name)
@@ -76,10 +74,7 @@ def run(name, thermal, Te, refined, mask_layer=None, restart_options=None):
         refinement_boxes=boxes,
         domain_boundaries={
             "xlower": {
-                "type": "super-magnetofast-hybrid-inflow",
-                "B": tuple(B1),
-                "velocity": tuple(V_wind),
-                "populations": {"protons": {"density": 1.0, "vth": (thermal,) * 3}},
+                **wind_face(V_wind, B1, thermal),
                 **masked,
             },
             "xupper": {"type": "open"},
@@ -93,14 +88,7 @@ def run(name, thermal, Te, refined, mask_layer=None, restart_options=None):
     ph.UserDefinedExternalField(a0z=potential)
     ph.MaxwellianFluidModel(
         **dict(zip(("bx", "by", "bz"), B1)),
-        protons={
-            "charge": 1,
-            "density": uniform(1.0),
-            **{f"vbulk{c}": uniform(v) for c, v in zip("xyz", V_wind)},
-            **{f"vth{c}": uniform(thermal) for c in "xyz"},
-            "nbr_part_per_cell": 20,
-            "init": {"seed": 777},
-        },
+        protons=maxwellian_population(ppc=20, bulk=V_wind, thermal=thermal, seed=777),
     )
     ph.ElectronModel(closure="isothermal", Te=Te)
     times = [final_time]
@@ -127,9 +115,10 @@ def departure_from_the_wind(diag_dir):
         for level in hierarchy.levels(final_time).values():
             for patch in level.patches:
                 for c, expected in zip("xyz", wind):
-                    pd = patch.patch_datas[f"{prefix}{c}"]
+                    name = f"{prefix}{c}"
+                    pd = patch.patch_datas[name]
                     inside = tuple(slice(g, -g) for g in pd.ghosts_nbr)
-                    difference = np.abs(pd.dataset[:][inside] - expected)
+                    difference = np.abs(finite(pd.dataset[:][inside], name) - expected)
                     largest = max(largest, np.max(difference))
     return largest
 

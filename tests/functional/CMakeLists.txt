@@ -8,6 +8,7 @@ add_subdirectory(harris)
 add_subdirectory(hybrid_external_field)
 add_subdirectory(hybrid_inflow)
 add_subdirectory(hybrid_outflow)
+add_subdirectory(mercury)
 add_subdirectory(vacuum_expansion)
 
 add_subdirectory(mhd_alfven2d)

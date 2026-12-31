@@ -29,8 +29,7 @@ import mercury_analysis as analysis
 import numpy as np
 from mercury_2d import load_parameters
 from mercury_parameters import OUTFLOW_LAYER_THICKNESS, PLANET_RADIUS, WIND
-
-from pyphare.pharesee.run import Run
+from mercury_run_in_parts import RunInParts
 
 # Where the X points are looked for, around the dipole's equator. Beyond, on the day side, the ridge goes down into the
 # cusps. An X point on the edge of these windows is not one: XPoint.on_edge
@@ -279,10 +278,10 @@ def plot_history(found, parameters, path):
 
 
 def look(run_directory, window=None):
-    parameters, run = load_parameters(run_directory), Run(str(run_directory))
+    parameters, run = load_parameters(run_directory), RunInParts(run_directory)
     pictures = Path(run_directory) / "look"
     pictures.mkdir(exist_ok=True)
-    times = np.asarray(run.times("B"))
+    times = run.times
     window = window or (0.75 * times[-1], times[-1])
 
     found = history(times, (read_flux_function(run, parameters, time) for time in times), parameters)

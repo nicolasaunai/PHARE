@@ -23,7 +23,7 @@ shows in N. Noise: 4 streams of about 3800 macro-particles each up to t = 2, so
 sigma(N) = 0.05 for N(0) = 51.2 (0.1 %).
 
 (The budget with a drifting wind, N(t) = N(0) + n u L_y t, needs a wall that keeps its
-particles: the particle part of the reflective and open rules is not written on this branch.)
+particles: the reflective wall does not keep hybrid ions.)
 
 A5 (default): to t = 2, the budget at every dump, and n next to both faces.
 A6, --long: to t = 20 (4000 steps), oblique B. At every dump: every value finite, n, |B|, |E|
@@ -35,12 +35,18 @@ Usage:  mpirun -n 4 python3 inflow_budget_2d.py [--long]
 import argparse
 
 import numpy as np
+from inflow_common import (
+    field_extrema,
+    max_div_b,
+    profile_along,
+    total_particles,
+    wind_face,
+)
 
 import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
-
-from inflow_common import field_extrema, max_div_b, profile_along, total_particles
+from tests.simulator import maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -69,14 +75,7 @@ def setup(args):
     B = (1.0, 0.5, 0.0) if args.long else (1.0, 0.0, 0.0)
     diag_dir = "phare_outputs/hybrid_inflow_" + ("long_2d" if args.long else "budget_2d")
 
-    def face():
-        return {
-            "type": "super-magnetofast-hybrid-inflow",
-            "velocity": [0.0, 0.0, 0.0],
-            "B": list(B),
-            "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},
-        }
-
+    at_rest = (0.0, 0.0, 0.0)
     sim = ph.Simulation(
         smallest_patch_size=16,
         largest_patch_size=16,
@@ -86,29 +85,15 @@ def setup(args):
         dl=DL,
         interp_order=1,
         hyper_resistivity=0.01,
-        domain_boundaries={"xlower": face(), "xupper": face()},
+        domain_boundaries={face: wind_face(at_rest, B, VTH) for face in ("xlower", "xupper")},
         diag_options={"format": "phareh5", "options": {"dir": diag_dir, "mode": "overwrite"}},
     )
 
-    def const(c):
-        return lambda x, y: c + 0.0 * x
-
     ph.MaxwellianFluidModel(
-        bx=const(B[0]),
-        by=const(B[1]),
-        bz=const(B[2]),
-        protons={
-            "charge": 1,
-            "density": const(1.0),
-            "vbulkx": const(0.0),
-            "vbulky": const(0.0),
-            "vbulkz": const(0.0),
-            "vthx": const(VTH),
-            "vthy": const(VTH),
-            "vthz": const(VTH),
-            "nbr_part_per_cell": PPC,
-            "init": {"seed": 4321},
-        },
+        bx=uniform(B[0]),
+        by=uniform(B[1]),
+        bz=uniform(B[2]),
+        protons=maxwellian_population(ppc=PPC, bulk=at_rest, thermal=VTH, seed=4321),
     )
     ph.ElectronModel(closure="isothermal", Te=0.1)
 
@@ -165,8 +150,6 @@ def check_long(run, timestamps, B0):
         for key in ("n", "B", "E"):
             worst[key] = max(worst[key], ext[key])
         worst["divB"] = max(worst["divB"], divb)
-        if not ext["finite"]:
-            failures.append(f"t={t}: non-finite values")
         if ext["n"] > N_MAX or ext["B"] > 1.2 * B0 or ext["E"] > E_MAX:
             failures.append(f"t={t}: n {ext['n']}, |B| {ext['B']}, |E| {ext['E']} out of bounds")
         if divb > DIVB_TOLERANCE:

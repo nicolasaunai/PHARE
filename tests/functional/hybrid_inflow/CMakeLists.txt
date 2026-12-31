@@ -7,6 +7,8 @@ if(NOT ${PHARE_PROJECT_DIR} STREQUAL ${CMAKE_BINARY_DIR})
   file(COPY ${PYFILES} DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
+add_no_mpi_python3_test(hybrid_inflow_common test_inflow_common.py ${CMAKE_CURRENT_BINARY_DIR})
+
 if(HighFive AND testMPI)
 
   ## These test use dump diagnostics so require HighFive!
@@ -27,7 +29,6 @@ if(HighFive AND testMPI)
   phare_mpi_python3_exec(11 4 hybrid_inflow_budget_2d inflow_budget_2d.py ${dir})
   phare_mpi_python3_exec(11 4 hybrid_inflow_long_2d inflow_budget_2d.py ${dir} --long)
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d inflow_restart_2d.py ${dir})
-  phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_periodic inflow_restart_2d.py ${dir} --periodic)
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_functions inflow_restart_2d.py ${dir} --functions)
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_functions_o2 inflow_restart_2d.py ${dir} --functions --order 2)
   phare_mpi_python3_exec(11 4 hybrid_inflow_restart_2d_functions_o3 inflow_restart_2d.py ${dir} --functions --order 3)

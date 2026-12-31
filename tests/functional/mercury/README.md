@@ -1,8 +1,7 @@
 # Mercury in hybrid PIC: Python side
 
 Everything the Mercury runs need that is not C++: the 2D and 3D decks, units, fields of the initial state and
-of the faces, known answers for the tests, measurements. `scan` without its level 1 has reached its end (steady from t = 99
-on); `scan` itself was stopped near t = 59, when its shock was seen to be held (below).
+of the faces, known answers for the tests, measurements.
 
 | file | content |
 |---|---|
@@ -13,6 +12,7 @@ on); `scan` itself was stopped near t = 59, when its shock was seen to be held (
 | `mercury_budget.py`, `mercury_budget_3d.py` | what to read before launching: stability, geometry, cost; refuses a run that breaks a budget |
 | `mercury_level_edges.py` | is the border of a refined level near enough to the shock or the magnetopause to hold it? |
 | `mercury_2d_look.py` | first look at a run: boundaries, limiter, absorbed flux, maps, movie frames |
+| `mercury_2d_borders.py` | did the borders of the levels in bands stay away from the slow fronts, dump by dump? |
 | `mercury_3d_look.py` | the same in 3D: boundaries, day-side flux, shock towards the sides and the corners of level 1, maps |
 | `mercury_units.py` | SI to PHARE units for a solar wind, Mercury's constants with their sources, the scaled planet, Aizawa et al. 2021 case (a) |
 | `mercury_fields.py` | the dipole with the convention of `ph.DipoleExternalField`, the image-dipole start, the face functions |
@@ -20,15 +20,15 @@ on); `scan` itself was stopped near t = 59, when its shock was seen to be held (
 | `derive_bow_shock_2d.py` | 2D gas flow past a magnetopause: position and settling time of the bow shock (4 min) |
 | `mercury_references.py` | analytic answers of the test ladder, stability numbers |
 | `mercury_reconnection.py` | for `southward`: X points ahead of the planet and in the tail, their rates, closed and open flux, mass budget |
-| `test_mercury_reconnection.py` | its checks, on fields whose X points are known |
+| `mercury_run_in_parts.py` | a run and what `--restart` added to it, read as one by the scripts that look at a run |
+| `mercury_exosphere.py` | ions born from the exosphere: a published rate turned into the `source` of a population |
 | `mercury_analysis.py` | boundary finders, Hall limiter map and lost force, budgets, on plain arrays |
-| `test_mercury_python.py` | the checks: `python3 test_mercury_python.py`, 2 s, one core, no compiled PHARE |
-| `test_mercury_2d.py` | the checks of the deck, pharein's included: same, 20 s, with `<repo>/pyphare` in the `PYTHONPATH` |
-| `test_mercury_3d.py` | the same for the 3D deck, 30 s |
+| `test_mercury_*.py` | the checks, no compiled PHARE, one core: `python` 3 s, `2d` 30 s, `3d` 80 s, `reconnection` 3 s, `exosphere` 1 s |
 | `made_up_run.py` | for the tests: the files of a run whose answer is known |
 
-Needs numpy, scipy (both in `requirements.txt`), and sympy for `test_mercury_python.py` and
-`derive_start_field.py` only (not in `requirements.txt`).
+Needs numpy, scipy (both in `requirements.txt`), and sympy (not there) for `derive_start_field.py`; the two tests that use it
+are skipped without it. The tests: `ctest -R py3_mercury` in a build without `testMPI`, or `python3 test_mercury_2d.py` with
+`<repo>/pyphare` in the `PYTHONPATH`.
 
 Units: length d_i, time 1/Omega_ci, velocity V_A, field B_IMF, density n_sw, temperature m V_A^2.
 Frame: the wind blows along +x; north is y in 2D, z in 3D.
@@ -69,12 +69,13 @@ R0, around the dipole. For the magnetopause the rule comes from the formula, not
   level 1 also ends 1 to 4 cells from the flanks of the magnetopause, 20 d_i behind the planet's centre. Its subsolar magnetopause,
   12 d_i behind the edge, is at 21.0 d_i; without level 1 it is at 20.5 to 21.2, by two other measures.
 - **`showcase` obeys it, but for the shock on its way out**: `STAIRCASES` in `mercury_parameters.py`, 5.3 cells or more. Its
-  numbers are for the deck's dipole strength; the budget refuses another one. No run has used these steps yet.
+  numbers are for the deck's dipole strength; the budget refuses another one. Run to its end, t = 117
+  to 157: shock at 39.2 d_i, magnetopause at 20.9, against 38.9 and 20.9 without refined level.
   *What is accepted*: only the nose of the shock is checked on its way. The rows 10 to 20 d_i beside it slow down 27 to 29 d_i ahead
   of the planet, 1 to 3 cells from the upstream border of level 1 at 27, and are near it until t = 28 or so. No border can
   be 5 cells from them and from the magnetopause. In the run with an edge at 27 (`edge_27`, two levels, one seed) the shock went
-  through, but was still 0.4 to 1.1 d_i behind the runs without this edge at t = 20 to 45, when it stopped. **So compare the
-  shock of `showcase` with the one without refined level, late in the run, before quoting it.** A level 1 that begins at 45 d_i,
+  through, but was still 0.4 to 1.1 d_i behind the runs without this edge at t = 20 to 45, when it stopped. **So read
+  the shock of `showcase` late in the run.** A level 1 that begins at 45 d_i,
   beyond the shock, is the other way, and costs more.
 - *Not a front, but slow*: behind the shock the sheath has oscillations that stand, up to the upstream border of level 1. By the
   formula the force there is half of what holds a front. If something looks wrong in `showcase`, look there first.
@@ -99,14 +100,18 @@ apart. The levels are cut in small patches there, `--largest-patch 12`: fixed bo
 the ions are three times denser behind the shock than ahead of it.
 
 Options for the scans: `--dipole-strength-factor`, `--mantle-resistivity-factor`, `--no-core`,
-`--no-fine-level`, `--time-step-factor`, `--half-width-factor` (1 or more), `--run-length` (in
+`--no-fine-level`, `--IMF-along-wind`, `--time-step-factor`, `--half-width-factor` (1 or more), `--run-length` (in
 R0/V), `--side-faces open`. The name of the output directory says what was changed. The box and the
 duration follow the expected standoff R0, so the cost goes as R0^3; a run above the plan's cost asks
 for `--max-core-hours`. The strength factor cannot go below about 0.6: the magnetopause would leave no
 room for the front of the start. `--no-core` also changes the dipole strength, to keep R0; add
 `--dipole-strength-factor 0.855` to compare with and without core at the same strength.
 `--restart` goes on from the last checkpoint and writes in `<run>/from_<time>`. Without it, a directory
-that already holds a run is refused: its checkpoints would be mixed with the new ones.
+that already holds a run is refused: its checkpoints would be mixed with the new ones. The scripts that look at a run take
+`<run>` and read all its parts.
+
+**The field of the wind may point anywhere**, its strength is 1. In 2D `--IMF-along-wind` gives its part along x (1: radial) and
+`--southward-IMF` its part against the planet's field; the rest is along z. In 3D: `IMF_along_wind`, `IMF_dawnward`, `IMF_north`.
 
 - **Mantle resistivity: 0.5 to 1.5**, not 2: with the hyper-resistivity of an empty cell at the surface, 2 is
   over the diffusion budget of 1.
@@ -209,31 +214,6 @@ and ions + field are not conserved: they lose (1 - n / n_H) V.(J x B). It is mea
 (single precision files: 1e-7), B1 frozen in the core, |B| on the side faces. In `scan`:
 `mercury_2d_look.py`, the drift of the two boundaries before their positions, then the lost force.
 
-### To check at the first run
-
-Nothing below can be checked without running PHARE. In this order, `smoke` first:
-
-1. The modules for 2D, order 1, 4 refined particles are built, and `Simulator` takes the deck.
-2. No NaN, and the first 1/Omega_ci: `smoke` dumps it every 0.05. The start leaves up to |B| = 18 in the
-   mantle and a strong J x B just outside the surface; ions there may reach 10 to 20 V_A for 0.2/Omega_ci.
-3. div B1 at the round-off of the files, on both levels and at the edge of level 1.
-4. B1 constant in the core, its outer cells and those of level 1 included.
-5. By = 0 and Bz = 1 on the side faces, all along the run; the two corners with the inflow face and
-   the two with the outflow face.
-6. Speed of a coarse step, share of the busiest rank, memory: against the budget's.
-
-Then `scan`:
-
-7. Noise at the edge of level 1 in the wake, where the plasma empties and the limiter acts.
-8. The outflow face and its damping layer: does the tail drain through it?
-9. The two boundaries against the expected ones; a shock that comes back from the side faces.
-10. The part of J x B lost to the limiter. It should be 1 or 2 % at the subsolar magnetopause, and
-    everything is limited where the magnetosphere falls below n = 0.1.
-11. `--restart`, on a short run.
-
-And `showcase`: does the magnetopause go straight through the side of level 2 at x = 6 d_i, and is the shock where it is
-without refined level?
-
 ### The side faces
 
 A prescribed-wind face imposes `E = -V x B` on its own nodes, with the B it is given. On a side face
@@ -253,23 +233,25 @@ planet's terminator on. The wide wings are cheap: they are on level 0.
     export PYTHONPATH=<build>:<repo>/pyphare                  # modules for 3D, order 1, 6 refined particles
     python3 mercury_3d.py --case small3d --budget
     mpirun -n 8 python3 -u mercury_3d.py --case smoke3d
-    python3 mercury_3d_look.py phare_outputs/mercury_3d/small3d        # reads the parts written by --restart too
+    python3 mercury_3d_look.py phare_outputs/mercury_3d/small3d
 
-`smoke3d` has run to its end; the two others have not been run. Aizawa et al. 2021 case (a), with a planet of 8 d_i: B_eq = 10 B_IMF at R_M, core 0.8 R_M, dipole
+Run to their end: `smoke3d`, `small3d` (at t = 48 to 60, shock at 16.8 d_i, magnetopause at 11.9) and `small3d_south` (13.3 and 9.5).
+`small3d_spiral` has not been run at this mesh. Aizawa et al. 2021 case (a), with a planet of 8 d_i: B_eq = 10 B_IMF at R_M, core 0.8 R_M, dipole
 0.2 R_M north, wind V = 5. Expected standoff R0 = 11.36 d_i = 1.42 R_M, with the dipole that the core induces.
 
 | case | field of the wind | levels | core-hours, without and with ranks that wait |
 |---|---|---|---|
 | `smoke3d` | north | dx 2 / 1; every ingredient once, measures nothing | 0.45 seen on 8 ranks (3.4 min) |
-| `small3d` | north | dx 1 / 0.5 | 698 to 945; 184 to 249 without level 1 |
-| `small3d_south` | south | same | same |
+| `small3d` | north | dx 1 / 0.5 | 698 to 945, 488 seen on 24 ranks; 184 to 249 without level 1 |
+| `small3d_south` | south | same | same, 491 seen |
+| `small3d_spiral` | along the Parker spiral, 37 degrees from the wind: (0.8, -0.6, 0) | same | same |
 
 The cost of a push and of a cell are measured, on 8 ranks at most and in a uniform wind. **How long the ranks wait for the busiest one is not**: PHARE gives
 them equal numbers of cells, not of ions. The model of `m8/ranks_and_patches_3d.py` says 1.76 times for 192 ranks, and it said 1.3 to 2 times too much in 2D:
 the budget takes 1.35. Two jobs of 3 hours on 192 cores are enough up to 1.55; at 1.76, 1230 core-hours, a third one. In `smoke3d`, whose level 1 is very small, 8 ranks wait 1.7. Memory: 32 GB, and 0.25 per rank. If a run is too long, from the least to the most harmful:
 `--run-length 23` (10 % less), `--particles-per-cell 30` (15 %, 40 in the cases), `--no-fine-level` (74 %, and 1.6 cells in the mantle instead of 3.2).
 
-**Both cases can be steady with a core**, unlike in 2D: lines go round a sphere, and those closed in the tail come back by the flanks.
+**These cases can be steady with a core**, unlike in 2D: lines go round a sphere, and those closed in the tail come back by the flanks.
 
 ### What a planet of 8 d_i can tell
 
@@ -328,12 +310,6 @@ The dissipation number reaches 1 at |B| = 43 in an empty cell; the start has 38 
 In 2D the flux ahead of the planet had no way out, and the start chose the magnetopause. In 3D the lines can go round the planet. One run cannot show it: the
 start puts the front where it is expected. **`--start-front-factor 1.25`** begins with the front at 14.2 d_i: both runs must end at the same
 place, with the same day-side flux. If the flux were kept, it would differ by 18 %, and the magnetopauses by 0.8 d_i or more. `--no-fine-level` is enough for the flux, not for the position.
-
-### To check at the first 3D run
-
-1. The list of 2D, `smoke3d` first: no NaN, div B1, B1 = 0 in the core, the total field on the four side faces and at the eight corners.
-2. In the first 1 / Omega_ci, |B| at the poles of the surface: under 43 in cells that empty.
-3. Seconds per step and memory, against the budget's.
 
 ## The dipole
 

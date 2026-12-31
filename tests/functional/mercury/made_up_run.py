@@ -116,3 +116,16 @@ class MadeUpRun:
                 file.create_group(f"t/{time:.10f}/protons").attrs.update(
                     particles=int(mass), mass=mass, momentum=[mass, 0.0, 0.0], kinetic_energy=mass
                 )
+
+
+class Restarted(MadeUpRun):
+    times = (2.0, 3.0, 4.0, 5.0)
+
+
+def made_up_run_in_parts(directory, parameters, shock_distances):
+    """Dumps at 0, 1, 2, 3, killed; restarted from 2, dumps at 2, 3, 4, 5 with the shock elsewhere; a last part without
+    any dump yet."""
+    before, after = shock_distances
+    MadeUpRun(directory, parameters, before)
+    Restarted(Path(directory) / "from_2", parameters, after)
+    (Path(directory) / "from_5").mkdir()

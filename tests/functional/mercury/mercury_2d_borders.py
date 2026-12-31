@@ -24,8 +24,7 @@ import numpy as np
 from mercury_2d import load_parameters
 from mercury_2d_look import read_frame
 from mercury_parameters import Stair
-
-from pyphare.pharesee.run import Run
+from mercury_run_in_parts import RunInParts
 
 SLOWEST_FRONT_THAT_CROSSES = 0.7  # V_A of the wind (milestone M6f)
 DENSITY_AT_SHOCK = 1.8  # between the wind's, 1, and 2.6 to 3 behind
@@ -100,8 +99,8 @@ def cells_to_borders(front, borders, coarse_mesh):
 
 
 def look(run_directory, window, every):
-    parameters, run = load_parameters(run_directory), Run(run_directory)
-    times = run.times("Ni")
+    parameters, run = load_parameters(run_directory), RunInParts(run_directory)
+    times = run.times
     times = times[(times >= window[0]) & (times <= window[1])][::every]
     dipole_from_centre = np.subtract(parameters.dipole.position, parameters.centre)
     fronts = [fronts_on_rays(read_frame(run, time), parameters.dipole.position) for time in times]

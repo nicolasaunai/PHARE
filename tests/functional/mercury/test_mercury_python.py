@@ -16,17 +16,20 @@ import os
 for threads in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ[threads] = "1"
 
+import importlib.util
 import inspect
 import unittest
 import unittest.mock
 from math import cos, pi, sin, sqrt
 
-import derive_start_field as derivation
 import mercury_analysis as analysis
 import mercury_fields as fields
 import mercury_references as references
 import mercury_units as units
 import numpy as np
+
+# not in requirements.txt
+needs_sympy = unittest.skipUnless(importlib.util.find_spec("sympy"), "sympy is not installed")
 
 RADIUS = 15.0
 CORE_RADIUS = 12.0
@@ -198,10 +201,16 @@ class DipoleTest(unittest.TestCase):
 
 
 class ImageDipoleStartTest(unittest.TestCase):
+    @needs_sympy
     def test_sympy_identities(self):
+        import derive_start_field as derivation
+
         derivation.prove_identities()
 
+    @needs_sympy
     def test_field_matches_sympy_in_every_region(self):
+        import derive_start_field as derivation
+
         rng = np.random.default_rng(3)
         sides = fields.MagnetosphereSides(inner=35.0, outer=50.0)
         for ndim in (2, 3):

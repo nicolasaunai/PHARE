@@ -4,6 +4,8 @@ First look at a run of mercury_2d.py:
 
     python3 mercury_2d_look.py phare_outputs/mercury_2d/scan [--window 120 157] [--movie]
 
+The parts that '--restart' wrote are read too.
+
 Prints, over a time window (the last quarter of the run by default):
 
   * the bow shock and the magnetopause on the line from the wind to the planet's centre, with
@@ -25,8 +27,7 @@ import numpy as np
 from mercury_2d import load_parameters
 from mercury_budget import Budget
 from mercury_parameters import DENSITY_FLOOR, PLANET_RADIUS, WIND
-
-from pyphare.pharesee.run import Run
+from mercury_run_in_parts import RunInParts
 
 # The subsolar profiles are means over |y - y_centre| < 1.5 d_i, against the noise. A magnetopause
 # of curvature radius R0 moves by 0.05 d_i over that height
@@ -244,7 +245,7 @@ def write_movie_frames(run, parameters, directory):
     """ffmpeg -framerate 12 -i <directory>/%04d.png -pix_fmt yuv420p mercury.mp4"""
     directory.mkdir(exist_ok=True)
     limits, box = colour_limits(parameters), picture_box(parameters)
-    for number, time in enumerate(run.times("Ni")):
+    for number, time in enumerate(run.times):
         plot_maps(read_frame(run, time, box), parameters, directory / f"{number:04d}.png", limits)
 
 
@@ -258,11 +259,11 @@ def print_boundaries(found, window):
 
 
 def look(run_directory, window=None, movie=False):
-    parameters, run = load_parameters(run_directory), Run(str(run_directory))
+    parameters, run = load_parameters(run_directory), RunInParts(run_directory)
     pictures = Path(run_directory) / "look"
     pictures.mkdir(exist_ok=True)
 
-    times = run.times("Ni")
+    times = run.times
     window = window or (0.75 * times[-1], times[-1])
     in_window = times[(times >= window[0]) & (times <= window[1])]
 

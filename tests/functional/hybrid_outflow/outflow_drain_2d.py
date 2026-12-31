@@ -25,17 +25,13 @@ a face node not completed shows as n ~ 0.25 instead of ~0.5 at the face.
 Usage:  mpirun -n 4 python3 outflow_drain_2d.py
 """
 
-import os
-import sys
-
 import numpy as np
 
 import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
-
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hybrid_inflow"))
-from inflow_common import profile_along, total_particles  # noqa: E402
+from tests.functional.hybrid_inflow.inflow_common import profile_along, total_particles
+from tests.simulator import maxwellian_population, uniform
 
 ph.NO_GUI()
 
@@ -65,25 +61,11 @@ def setup():
         diag_options={"format": "phareh5", "options": {"dir": OUT, "mode": "overwrite"}},
     )
 
-    def const(c):
-        return lambda x, y: c + 0.0 * x
-
     ph.MaxwellianFluidModel(
-        bx=const(1.0),
-        by=const(0.0),
-        bz=const(0.0),
-        protons={
-            "charge": 1,
-            "density": const(1.0),
-            "vbulkx": const(0.0),
-            "vbulky": const(0.0),
-            "vbulkz": const(0.0),
-            "vthx": const(VTH),
-            "vthy": const(VTH),
-            "vthz": const(VTH),
-            "nbr_part_per_cell": PPC,
-            "init": {"seed": 2468},
-        },
+        bx=uniform(1.0),
+        by=uniform(0.0),
+        bz=uniform(0.0),
+        protons=maxwellian_population(ppc=PPC, thermal=VTH, seed=2468),
     )
     ph.ElectronModel(closure="isothermal", Te=1e-4)
 

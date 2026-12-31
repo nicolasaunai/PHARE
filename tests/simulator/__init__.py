@@ -61,6 +61,30 @@ def basicSimulatorArgs(dim: int, interp: int, **kwargs):
     return args
 
 
+def uniform(value):
+    return lambda *x: value + 0.0 * x[0]
+
+
+def as_function(value):
+    return value if callable(value) else uniform(value)
+
+
+def maxwellian_population(
+    density=1.0, ppc=100, bulk=(0.0, 0.0, 0.0), thermal=1.0, charge=1, mass=1, seed=1337
+):
+    """The arguments of a population of ph.MaxwellianFluidModel, numbers or functions of the position. Without seed, each
+    rank draws its own."""
+    return {
+        "charge": charge,
+        "mass": mass,
+        "density": as_function(density),
+        **{f"vbulk{c}": as_function(v) for c, v in zip("xyz", bulk)},
+        **{f"vth{c}": as_function(thermal) for c in "xyz"},
+        "nbr_part_per_cell": ppc,
+        **({} if seed is None else {"init": {"seed": seed}}),
+    }
+
+
 def composite_mass(particles, time):
     """mass of the plasma, from a hierarchy of domain particles: each cell is counted on the
     finest level that covers it, in units of a level 0 cell at density 1"""

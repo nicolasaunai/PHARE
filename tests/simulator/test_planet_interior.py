@@ -495,7 +495,7 @@ class PlanetInAPlasmaBase(PlanetInteriorTest):
             simulator.advance()
             for component in "xyz":
                 for _, _, B in self.domain_values(simulator, "EM_B", component):
-                    largest = max(largest, np.abs(B).max())
+                    largest = np.maximum(largest, np.abs(B).max())  # keeps a NaN
         simulator.reset()
         self.assertLess(largest, 2 * np.sqrt(2 * pressure))
 

@@ -34,22 +34,18 @@ Usage:  mpirun -n 4 python3 inflow_known_gaps_2d.py --case corner
 import argparse
 
 import numpy as np
+from inflow_common import finite, wind_face
 
 import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
-
-from inflow_common import profile_along
+from tests.simulator import maxwellian_population, uniform
 
 ph.NO_GUI()
 
 V0 = 0.5
 VTH = 0.3
 TIME_STEP = 0.005
-
-
-def const(c):
-    return lambda x, y: c + 0.0 * x
 
 
 def corner_setup():
@@ -65,12 +61,7 @@ def corner_setup():
         interp_order=1,
         hyper_resistivity=0.01,
         domain_boundaries={
-            "ylower": {
-                "type": "super-magnetofast-hybrid-inflow",
-                "velocity": [0.0, V0, 0.0],
-                "B": [0.0, 1.0, 0.0],
-                "populations": {"protons": {"density": 1.0, "vth": [VTH] * 3}},
-            },
+            "ylower": wind_face((0.0, V0, 0.0), (0.0, 1.0, 0.0), VTH),
             "yupper": {"type": "reflective"},
             "xlower": {"type": "reflective"},
             "xupper": {"type": "reflective"},
@@ -78,21 +69,10 @@ def corner_setup():
         diag_options={"format": "phareh5", "options": {"dir": diag_dir, "mode": "overwrite"}},
     )
     ph.MaxwellianFluidModel(
-        bx=const(0.0),
-        by=const(1.0),
-        bz=const(0.0),
-        protons={
-            "charge": 1,
-            "density": const(1.0),
-            "vbulkx": const(0.0),
-            "vbulky": const(V0),
-            "vbulkz": const(0.0),
-            "vthx": const(VTH),
-            "vthy": const(VTH),
-            "vthz": const(VTH),
-            "nbr_part_per_cell": ppc,
-            "init": {"seed": 99},
-        },
+        bx=uniform(0.0),
+        by=uniform(1.0),
+        bz=uniform(0.0),
+        protons=maxwellian_population(ppc=ppc, bulk=(0.0, V0, 0.0), thermal=VTH, seed=99),
     )
     ph.ElectronModel(closure="isothermal", Te=0.1)
     timestamps = 0.1 * np.arange(1, 11)
@@ -110,7 +90,7 @@ def node_values(hier):
         values = np.asarray(p.patch_datas["value"][p.box])
         x0, y0 = p.box.lower
         n[x0 : x0 + values.shape[0], y0 : y0 + values.shape[1]] = values
-    return n
+    return finite(n, "n")
 
 
 def corner_check(timestamps, diag_dir, cells):
@@ -127,8 +107,8 @@ def corner_check(timestamps, diag_dir, cells):
     for ix in (0, nx):  # the two corners on the inflow face
         for k in range(2):  # the corner node and the next one along the face
             x = ix + (k if ix == 0 else -k)
-            wall = float(np.nanmean(mean[x, mid_y]))  # same distance to the wall, far from inflow
-            face = float(np.nanmean(mean[mid_x, 0]))  # on the inflow face, far from the walls
+            wall = float(np.mean(mean[x, mid_y]))  # same distance to the wall, far from inflow
+            face = float(np.mean(mean[mid_x, 0]))  # on the inflow face, far from the walls
             expected = wall * face
             measured = float(mean[x, 0])
             rows.append((x, measured, wall, face, expected))
