@@ -407,7 +407,7 @@ private:
         auto const& totalCurrentComp = J(velocityAxis);
 
         auto const nOnB  = GridLayout::template project<Scalar::rho, bQty>(n, bNode);
-        auto const nHall = hallDensityAt_<bQty>(nOnB, B, bNode);
+        auto const nHall = hallDensity_(nOnB, [&] { return normOfBOn_<bQty>(B, bNode); });
 
         // n Ve = Ji - (n / nHall) J, over the common n: Ji - J to the last bit where nHall = n.
         // Without ions Ji = 0 too (the flux of the same moment nodes): nHall Ve = -J, over nHall.
@@ -425,20 +425,17 @@ private:
     }
 
 
+    //! |B| on a node of the B component bQty
     template<auto bQty, typename VecField>
-    double hallDensityAt_(double const nOnB, VecField const& B,
-                          MeshIndex<dimension> const& bNode) const
+    static double normOfBOn_(VecField const& B, MeshIndex<dimension> const& bNode)
     {
-        if (not hallDensity_.dependsOnB())
-            return hallDensity_(nOnB);
-
         auto const Bx = GridLayout::template project<Scalar::Bx, bQty>(B(Component::X), bNode);
         auto const By = GridLayout::template project<Scalar::By, bQty>(B(Component::Y), bNode);
         auto const Bz = GridLayout::template project<Scalar::Bz, bQty>(B(Component::Z), bNode);
         // the same bits on every patch that holds the node (fixed_fma.hpp)
         double const Bxy2 = fixed_fma(Bx) * fixed_fma(Bx) + fixed_fma(By) * fixed_fma(By);
         double const B2   = fixed_fma(1.) * fixed_fma(Bxy2) + fixed_fma(Bz) * fixed_fma(Bz);
-        return hallDensity_(nOnB, std::sqrt(B2));
+        return std::sqrt(B2);
     }
 
 

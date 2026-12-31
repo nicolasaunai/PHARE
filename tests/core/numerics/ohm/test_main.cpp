@@ -965,10 +965,12 @@ struct OhmWorkTest : public ::testing::Test
                 for (std::size_t d = 0; d < dim; ++d)
                     if (amr[d] == period[d])
                         return;
-                auto const nOnB     = GridYee::template project<Scalar::rho, Bc>(n, lcl);
-                auto const normOfB  = norm(GridYee::template project<Scalar::Bx, Bc>(B[0], lcl),
-                                           GridYee::template project<Scalar::By, Bc>(B[1], lcl),
-                                           GridYee::template project<Scalar::Bz, Bc>(B[2], lcl));
+                auto const nOnB    = GridYee::template project<Scalar::rho, Bc>(n, lcl);
+                auto const normOfB = [&] {
+                    return norm(GridYee::template project<Scalar::Bx, Bc>(B[0], lcl),
+                                GridYee::template project<Scalar::By, Bc>(B[1], lcl),
+                                GridYee::template project<Scalar::Bz, Bc>(B[2], lcl));
+                };
                 auto const VcrossJc = (GridYee::template project<Ea, Bc>(Ji[a], lcl)
                                            * GridYee::template project<Eb, Bc>(J[b], lcl)
                                        - GridYee::template project<Eb, Bc>(Ji[b], lcl)
