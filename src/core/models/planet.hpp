@@ -97,6 +97,22 @@ public:
         return contains(nearestPointToCenter);
     }
 
+    //! a box that holds the cells of the planet, one cell wider on each side: the rounding of the
+    //! surface cannot put a point of the planet out of it
+    NO_DISCARD Box<int, dim> boxOfItsCells(auto const& meshSize) const
+    {
+        auto const cellAt = [&](double const position, std::size_t const iDir) {
+            return static_cast<int>(std::floor(position / meshSize[iDir]));
+        };
+        Box<int, dim> cells;
+        for (std::size_t iDir = 0; iDir < dim; ++iDir)
+        {
+            cells.lower[iDir] = cellAt(center_[iDir] - radius_, iDir) - 1;
+            cells.upper[iDir] = cellAt(center_[iDir] + radius_, iDir) + 1;
+        }
+        return cells;
+    }
+
 private:
     static bool isFiniteAndPositive_(double const value)
     {

@@ -2,6 +2,7 @@
 #define PHARE_OHM_HPP
 
 
+#include "core/utilities/box/box.hpp"
 #include "core/utilities/fixed_fma.hpp"
 #include "core/utilities/index/index.hpp"
 #include "core/utilities/meta/enum_meta.hpp"
@@ -9,6 +10,8 @@
 #include "core/data/electrons/hall_density.hpp"
 #include "core/data/vecfield/vecfield_component.hpp"
 #include "core/numerics/differential_operators.hpp"
+#include "core/numerics/ohm/ideal_term.hpp"
+#include "core/numerics/ohm/norm_of_b.hpp"
 #include "core/numerics/ohm/planet_ohm.hpp"
 
 #include "initializer/data_provider.hpp"
@@ -67,12 +70,12 @@ struct DampingLayer
         return r * r;
     }
 
-    //! true if [lower, upper] along the layer's direction overlaps the layer: [face, face + L)
+    //! true if [from, to] along the layer's direction overlaps the layer: [face, face + L)
     //! for a lower face, (face - L, face] for an upper one
-    bool reaches(double const lower, double const upper) const
+    bool reaches(double const from, double const to) const
     {
-        return this->lower ? lower < face + thickness and upper >= face
-                           : upper > face - thickness and lower <= face;
+        return lower ? from < face + thickness and to >= face
+                     : to > face - thickness and from <= face;
     }
 
     DampingLayer static FROM(initializer::PHAREDict const& dict)
@@ -122,14 +125,36 @@ struct OhmInfo
     template<typename Point_t>
     std::pair<double, double> etaNuAt(Point_t const& x) const
     {
-        double etaX = eta, nuX = nu;
+        double etaHere = eta, nuHere = nu;
         for (auto const& layer : layers)
         {
             auto const r = layer.ramp(x[layer.direction]);
-            etaX += layer.eta_max * r;
-            nuX += layer.nu_max * r;
+            etaHere      = addProduct(etaHere, layer.eta_max, r);
+            nuHere       = addProduct(nuHere, layer.nu_max, r);
         }
-        return {etaX, nuX};
+        return {etaHere, nuHere};
+    }
+
+    //! these settings with only the layers that reach the patch, grown by a margin. A patch far
+    //! from every layer has a uniform η and ν: no position to compute at each E point. Throws if a
+    //! layer's direction is not one of the simulation's.
+    template<typename GridLayout>
+    OhmInfo onPatch(GridLayout const& layout, int const marginInCells) const
+    {
+        auto const cells = grow(layout.AMRBox(), marginInCells);
+        std::vector<DampingLayer> layersOnPatch;
+        for (auto const& layer : layers)
+        {
+            auto const iDir = layer.direction;
+            if (iDir >= GridLayout::dimension)
+                throw std::runtime_error("Ohm: a damping layer along direction "
+                                         + std::to_string(iDir) + " in a "
+                                         + std::to_string(GridLayout::dimension) + "D simulation");
+            auto const dx = layout.meshSize()[iDir];
+            if (layer.reaches(cells.lower[iDir] * dx, (cells.upper[iDir] + 1) * dx))
+                layersOnPatch.push_back(layer);
+        }
+        return {eta, nu, hyper_mode, std::move(layersOnPatch)};
     }
 
     OhmInfo static FROM(initializer::PHAREDict const& dict)
@@ -182,48 +207,19 @@ class Ohm : OhmInfo // private: Ohm uses its settings, it is not one
     // header for OhmInfo and NonIdealInfo only)
     using Quantity = std::remove_cvref_t<decltype(GridLayout::options)>::FieldOptions::Quantity;
 
-    //! margin around the patch, in cells, when choosing the layers that reach it (E is computed
-    //! on the domain nodes, the face node included: 2 cells is enough)
+    //! E is computed on the domain nodes, the face node included: 2 cells is enough
     static constexpr int layerMargin = 2;
 
-    /** @brief @p info with only the layers that reach the patch of @p layout. A patch far from
-     *  every layer takes the constant-η, constant-ν path (no position computed at each E point).
-     *  Throws if a layer's direction is not one of the simulation's. */
-    static OhmInfo forPatch_(OhmInfo const& info, GridLayout const& layout)
-    {
-        std::vector<DampingLayer> layers;
-        auto const box = layout.AMRBox();
-        auto const dl  = layout.meshSize();
-        for (auto const& layer : info.layers)
-        {
-            if (layer.direction >= dimension)
-                throw std::runtime_error("Ohm: a damping layer along direction "
-                                         + std::to_string(layer.direction) + " in a "
-                                         + std::to_string(dimension) + "D simulation");
-            auto const d     = layer.direction;
-            auto const lower = (box.lower[d] - layerMargin) * dl[d];
-            auto const upper = (box.upper[d] + 1 + layerMargin) * dl[d];
-            if (layer.reaches(lower, upper))
-                layers.push_back(layer);
-        }
-        return {info.eta, info.nu, info.hyper_mode, std::move(layers)};
-    }
-
 public:
-    // what this patch keeps of the settings (forPatch_), read by the tests
+    // what this patch keeps of the settings (onPatch), read by the tests
     using OhmInfo::hasLayers;
     using OhmInfo::isResistive;
-
-    explicit Ohm(OhmInfo const& info, GridLayout const& layout)
-        : Ohm{info, layout, HallDensity{}, PlanetOhm<GridLayout>{std::nullopt, layout}}
-    {
-    }
 
     // hallDensity: the density of the Hall term. planet: it stops the electrons around it (its own
     // E is not made here, PlanetOhm sets it after)
     Ohm(OhmInfo const& info, GridLayout const& layout, HallDensity const& hallDensity,
         PlanetOhm<GridLayout> const& planet)
-        : OhmInfo{forPatch_(info, layout)}
+        : OhmInfo{info.onPatch(layout, layerMargin)}
         , layout_{layout}
         , hallDensity_{hallDensity}
         , planet_{planet}
@@ -236,30 +232,12 @@ public:
     // (Ions::computeChargeFluxOnENodes). J: total current, on the E nodes too.
     // pressureTerm: -grad(Pe)/n on the E edges, from the electron pressure closure
     // (see pressure_term.hpp).
+    // G: differential drift of the ion populations (IonDrift in ion_friction.hpp), on the moment
+    // nodes. eta G adds to the resistive terms. nullptr when the charges are all equal (G = 0).
     template<typename VecField, typename Field>
     void operator()(Field const& n, VecField const& Ji, VecField const& pressureTerm,
-                    VecField const& B, VecField const& J, VecField& Enew)
-    {
-        run_(n, Ji, pressureTerm, B, J, static_cast<VecField const*>(nullptr), Enew);
-    }
-
-    // same, with the differential drift term D = eta G of the ion populations (IonDrift in
-    // ion_friction.hpp): G on the moment nodes, nullptr when the charges are all equal (D = 0)
-    template<typename VecField, typename Field>
-    void operator()(Field const& n, VecField const& Ji, VecField const& pressureTerm,
-                    VecField const& B, VecField const& J, VecField const* G, VecField& Enew)
-    {
-        run_(n, Ji, pressureTerm, B, J, G, Enew);
-    }
-
-private:
-    GridLayout layout_;
-    HallDensity hallDensity_;
-    PlanetOhm<GridLayout> planet_;
-
-    template<typename VecField, typename Field>
-    void run_(Field const& n, VecField const& Ji, VecField const& pressureTerm, VecField const& B,
-              VecField const& J, VecField const* G, VecField& Enew)
+                    VecField const& B, VecField const& J, std::type_identity_t<VecField> const* G,
+                    VecField& Enew) const
     {
         for (auto const c : {Component::X, Component::Y, Component::Z})
         {
@@ -274,7 +252,7 @@ private:
         // nu is zero without ever testing the flags inside the evalOnBox loop.
         // withLayers: η and ν depend on the position, read at each E point. Without a layer the
         // loop never looks at the position.
-        // D = eta G is a friction: there is none without resistivity
+        // eta G is a friction as eta J is: there is none without resistivity
         Constexprifier{isResistive, isHyperResistive, hasLayers(), isResistive and G != nullptr}(
             [&]<bool withResistivity, bool withHyperResistivity, bool withLayers,
                 bool withDrift>() {
@@ -283,6 +261,11 @@ private:
             });
     }
 
+private:
+    GridLayout layout_;
+    HallDensity hallDensity_;
+    PlanetOhm<GridLayout> planet_;
+
     template<bool withResistivity, bool withHyperResistivity, bool withLayers, bool withDrift,
              typename VecField, typename Field>
     void solve_(Field const& n, VecField const& Ji, VecField const& pressureTerm, VecField const& B,
@@ -290,22 +273,24 @@ private:
     {
         using Pack = OhmPack<VecField, Field>;
 
+        IdealTerm<GridLayout> const idealTerm{layout_, hallDensity_, planet_, n, Ji, B, J, Enew};
+
         auto const& [Exnew, Eynew, Eznew] = Enew();
 
         layout_.evalOnBox(Exnew, [&](auto&... args) {
             this->template E_Eq_<Component::X, withResistivity, withHyperResistivity, withLayers,
-                                 withDrift>(Pack{Enew, n, Ji, B, J, G}, pressureTerm(Component::X),
-                                            args...);
+                                 withDrift>(Pack{Enew, n, idealTerm, B, J, G},
+                                            pressureTerm(Component::X), args...);
         });
         layout_.evalOnBox(Eynew, [&](auto&... args) {
             this->template E_Eq_<Component::Y, withResistivity, withHyperResistivity, withLayers,
-                                 withDrift>(Pack{Enew, n, Ji, B, J, G}, pressureTerm(Component::Y),
-                                            args...);
+                                 withDrift>(Pack{Enew, n, idealTerm, B, J, G},
+                                            pressureTerm(Component::Y), args...);
         });
         layout_.evalOnBox(Eznew, [&](auto&... args) {
             this->template E_Eq_<Component::Z, withResistivity, withHyperResistivity, withLayers,
-                                 withDrift>(Pack{Enew, n, Ji, B, J, G}, pressureTerm(Component::Z),
-                                            args...);
+                                 withDrift>(Pack{Enew, n, idealTerm, B, J, G},
+                                            pressureTerm(Component::Z), args...);
         });
     }
 
@@ -314,242 +299,71 @@ private:
     {
         VecField& Exyz;
         Field const& n;
-        VecField const &Ji, &B, &J;
+        IdealTerm<GridLayout> const& idealTerm;
+        VecField const &B, &J;
         VecField const* G; // differential drift, read only when withDrift
     };
 
 
-    template<auto Tag, bool withResistivity, bool withHyperResistivity, bool withLayers,
+    template<auto component, bool withResistivity, bool withHyperResistivity, bool withLayers,
              bool withDrift, typename OhmPack, typename PressureTerm, typename... IDXs>
     void E_Eq_(OhmPack&& pack, PressureTerm const& pressureTerm, IDXs const&... ijk) const
     {
-        auto const& [E, n, Ji, B, J, G] = pack;
-        auto& Exyz                      = E(Tag);
+        auto const& [E, n, idealTerm, B, J, G] = pack;
+        auto& Ecomp                            = E(component);
 
-        static_assert(Components::check<Tag>());
+        static_assert(Components::check<component>());
 
-        auto E_ = ideal_<Tag>(pack, {ijk...}) + pressureTerm(ijk...);
+        auto electricField = idealTerm.template on<component>({ijk...}) + pressureTerm(ijk...);
 
         auto const [etaHere, nuHere] = [&]() -> std::pair<double, double> {
             if constexpr (withLayers)
                 return etaNuAt(layout_.fieldNodeCoordinates(
-                    Exyz, layout_.localToAMR(Point{ijk...}.as_signed())));
+                    Ecomp, layout_.localToAMR(Point{ijk...}.as_signed())));
             else
                 return {eta, nu};
         }();
 
-        if constexpr (withResistivity)
-            E_ += resistive_<Tag>(J, etaHere, {ijk...});
+        // addProduct: a node of two patches may be computed by two versions of this loop, with and
+        // without layers, or by the vectorized loop and its remainder. Both must round alike
+        if constexpr (withResistivity) // J is on the E nodes
+            electricField = addProduct(electricField, etaHere, J(component)(ijk...));
         if constexpr (withDrift)
-            E_ += drift_<Tag>(*G, etaHere, {ijk...});
+            electricField = addProduct(electricField, etaHere, driftOnE_<component>(*G, {ijk...}));
         if constexpr (withHyperResistivity)
-            E_ += hyperresistive_<Tag>(J, B, n, nuHere, {ijk...});
+            electricField = addProduct(electricField,
+                                       -hyperResistivityOnE_<component>(B, n, nuHere, {ijk...}),
+                                       laplacian(layout_, J(component), {ijk...}));
 
-        Exyz(ijk...) = E_;
+        Ecomp(ijk...) = electricField;
     }
 
 
 
-    // The ideal term -Ve x B. Each product is made on the node of a B component, between two
-    // averages P (2-point along each direction where the centerings differ, else a copy):
-    //
-    //     E_x = -P_{Bz->Ex}(Bz Ve_y) + P_{By->Ex}(By Ve_z)
-    //     Ve  = P_{E->B}(Ji) / n - P_{E->B}(J) / nHall        n, nHall on the node of B too
-    //
-    // P_{a->b} and P_{b->a} are transposes of each other, so (#1577, hybrid_ohm.rst):
-    // - where nHall = n, no work on the electrons: sum_i (Ji - J)_i E_i = 0 on a periodic grid.
-    //   Ve and B averaged to the E node before the product would heat the plasma from noise.
-    //   Where nHall > n that sum is not 0: the energy of an added inertia (HallDensity).
-    // - the Hall part does no work on the field, whatever nHall: sum_i J_i E_i = 0.
-    // Ji must be the moment-node flux averaged to the E nodes: particles gather E with the
-    // transpose of that average (Interpolator), so the work of E on the ions is sum Ji.E.
-    // Reads Ji, J and n one node beyond the box E is computed on.
+    template<auto component, typename VecField>
+    static auto driftOnE_(VecField const& G, MeshIndex<dimension> const& index)
+    {
+        constexpr auto iComponent = static_cast<std::size_t>(component);
+        return GridLayout::template project<Quantity::V()[iComponent], Quantity::E()[iComponent]>(
+            G(component), index);
+    }
+
+    // nu, or in spatial mode nu (|B| / (n + 0.1) + 1) / 4^level
     template<auto component>
-    auto ideal_(auto const& pack, MeshIndex<dimension> index) const
-    {
-        using enum Component;
-        if constexpr (component == X)
-            return -throughB_<Z, Y, X>(pack, index) + throughB_<Y, Z, X>(pack, index);
-        if constexpr (component == Y)
-            return throughB_<Z, X, Y>(pack, index) - throughB_<X, Z, Y>(pack, index);
-        if constexpr (component == Z)
-            return -throughB_<Y, X, Z>(pack, index) + throughB_<X, Y, Z>(pack, index);
-    }
-
-
-    // P_{B->E}(B Ve): the product of the B component along bAxis and of the electron velocity along
-    // velocityAxis, made on the nodes of that B component, averaged to the node of the E component
-    // along eAxis
-    template<auto bAxis, auto velocityAxis, auto eAxis>
-    auto throughB_(auto const& pack, MeshIndex<dimension> index) const
-    {
-        auto const BtimesVe = [&](auto const& bNode) {
-            return BtimesElectronVelocity_<bAxis, velocityAxis>(pack, bNode);
-        };
-        return GridLayout::template project<bQuantity_<bAxis>(), eQuantity_<eAxis>()>(BtimesVe,
-                                                                                      index);
-    }
-
-
-    // on a node of the B component along bAxis
-    template<auto bAxis, auto velocityAxis>
-    double BtimesElectronVelocity_(auto const& pack, MeshIndex<dimension> const& bNode) const
-    {
-        auto const& [E, n, Ji, B, J, G] = pack;
-        constexpr auto bQty             = bQuantity_<bAxis>();
-        constexpr auto currentQty       = eQuantity_<velocityAxis>(); // Ji and J are on the E nodes
-
-        if (planet_.template stopsElectronsAt<bAxis>(E, bNode))
-            return 0.;
-
-        auto const& Bcomp            = B(bAxis);
-        auto const& ionCurrentComp   = Ji(velocityAxis);
-        auto const& totalCurrentComp = J(velocityAxis);
-
-        auto const nOnB  = GridLayout::template project<Scalar::rho, bQty>(n, bNode);
-        auto const nHall = hallDensityAt_<bQty>(nOnB, B, bNode);
-
-        // no ion current then either (Ji is made of the flux of the same moment nodes), only the
-        // electrons that carry J
-        bool const noIonAround = nOnB == 0.;
-        if (noIonAround)
-            return -Bcomp(bNode) / nHall
-                   * GridLayout::template project<currentQty, bQty>(totalCurrentComp, bNode);
-
-        // n Ve = Ji - (n / nHall) J, over the common n: Ji - J to the last bit where nHall = n.
-        // fixed_fma (#1611) for this product only: the others that feed a sum are scaled by an
-        // average weight (1/2, 1/4, 1/8), exact as a power of two, so however the compiler fuses
-        // them into FMAs the result is the same
-        auto const hallFraction = nOnB / nHall;
-        auto const electronFlux = [&](auto const& eNode) {
-            return fixed_fma(1.) * fixed_fma(ionCurrentComp(eNode))
-                   + fixed_fma(-hallFraction) * fixed_fma(totalCurrentComp(eNode));
-        };
-        return Bcomp(bNode) / nOnB
-               * GridLayout::template project<currentQty, bQty>(electronFlux, bNode);
-    }
-
-
-    template<auto bQty, typename VecField>
-    double hallDensityAt_(double const nOnB, VecField const& B,
-                          MeshIndex<dimension> const& bNode) const
-    {
-        if (not hallDensity_.dependsOnB())
-            return hallDensity_(nOnB);
-
-        auto const Bx = GridLayout::template project<Scalar::Bx, bQty>(B(Component::X), bNode);
-        auto const By = GridLayout::template project<Scalar::By, bQty>(B(Component::Y), bNode);
-        auto const Bz = GridLayout::template project<Scalar::Bz, bQty>(B(Component::Z), bNode);
-        // the same bits on every patch that holds the node (fixed_fma.hpp)
-        double const Bxy2 = fixed_fma(Bx) * fixed_fma(Bx) + fixed_fma(By) * fixed_fma(By);
-        double const B2   = fixed_fma(1.) * fixed_fma(Bxy2) + fixed_fma(Bz) * fixed_fma(Bz);
-        return hallDensity_(nOnB, std::sqrt(B2));
-    }
-
-
-    template<auto axis>
-    static constexpr auto bQuantity_()
-    {
-        return Quantity::B()[static_cast<std::size_t>(axis)];
-    }
-
-    template<auto axis>
-    static constexpr auto eQuantity_()
-    {
-        return Quantity::E()[static_cast<std::size_t>(axis)];
-    }
-
-
-    template<auto component, typename VecField>
-    auto resistive_(VecField const& J, double const etaX,
-                    MeshIndex<VecField::dimension> index) const
-    {
-        auto const& Jxyx = J(component);
-
-        if constexpr (component == Component::X)
-        {
-            auto const jxOnEx = GridLayout::template project<Scalar::Jx, Scalar::Ex>(Jxyx, index);
-            return etaX * jxOnEx;
-        }
-
-        if constexpr (component == Component::Y)
-        {
-            auto const jyOnEy = GridLayout::template project<Scalar::Jy, Scalar::Ey>(Jxyx, index);
-            return etaX * jyOnEy;
-        }
-
-        if constexpr (component == Component::Z)
-        {
-            auto const jzOnEz = GridLayout::template project<Scalar::Jz, Scalar::Ez>(Jxyx, index);
-            return etaX * jzOnEz;
-        }
-    }
-
-    // D = eta G, G (moment nodes) projected on the E point
-    template<auto component, typename VecField>
-    auto drift_(VecField const& G, double const etaX, MeshIndex<VecField::dimension> index) const
-    {
-        auto const& Gc = G(component);
-
-        if constexpr (component == Component::X)
-            return etaX * GridLayout::template project<Scalar::Vx, Scalar::Ex>(Gc, index);
-        if constexpr (component == Component::Y)
-            return etaX * GridLayout::template project<Scalar::Vy, Scalar::Ey>(Gc, index);
-        if constexpr (component == Component::Z)
-            return etaX * GridLayout::template project<Scalar::Vz, Scalar::Ez>(Gc, index);
-    }
-
-    template<auto component, typename VecField, typename Field>
-    auto hyperresistive_(VecField const& J, VecField const& B, Field const& n, double const nuX,
-                         MeshIndex<VecField::dimension> index) const
+    double hyperResistivityOnE_(auto const& B, auto const& n, double const nuHere,
+                                MeshIndex<dimension> const index) const
     {
         if (hyper_mode == HyperMode::constant)
-            return constant_hyperresistive_<component>(J, nuX, index);
-        else if (hyper_mode == HyperMode::spatial)
-            return spatial_hyperresistive_<component>(J, B, n, nuX, index);
-        else // should not happen but otherwise -Wreturn-type fails with Werror
+            return nuHere;
+        if (hyper_mode != HyperMode::spatial)
             throw std::runtime_error("Error - Ohm - unknown hyper_mode");
-    }
 
-
-    template<auto component, typename VecField>
-    auto constant_hyperresistive_(VecField const& J, double const nuX,
-                                  MeshIndex<VecField::dimension> index) const
-    { // TODO : https://github.com/PHAREHUB/PHARE/issues/3
-        return -nuX * laplacian(layout_, J(component), index);
-    }
-
-
-    template<auto component, typename VecField, typename Field>
-    auto spatial_hyperresistive_(VecField const& J, VecField const& B, Field const& n,
-                                 double const nuX, MeshIndex<VecField::dimension> index) const
-    {
+        constexpr auto eQty        = Quantity::E()[static_cast<std::size_t>(component)];
+        constexpr auto min_density = 0.1;
         auto const lvlCoeff        = 1. / std::pow(4, layout_.levelNumber());
-        auto constexpr min_density = 0.1;
-        auto computeHR             = [&]<auto dst>() {
-            auto const BxOnE
-                = GridLayout::template project<Scalar::Bx, dst>(B(Component::X), index);
-            auto const ByOnE
-                = GridLayout::template project<Scalar::By, dst>(B(Component::Y), index);
-            auto const BzOnE
-                = GridLayout::template project<Scalar::Bz, dst>(B(Component::Z), index);
-            auto const nOnE = GridLayout::template project<Scalar::rho, dst>(n, index);
-            auto b          = std::sqrt(BxOnE * BxOnE + ByOnE * ByOnE + BzOnE * BzOnE);
-            return -nuX * (b / (nOnE + min_density) + 1) * lvlCoeff
-                   * laplacian(layout_, J(component), index);
-        };
-        if constexpr (component == Component::X)
-        {
-            return computeHR.template operator()<Scalar::Ex>();
-        }
-        if constexpr (component == Component::Y)
-        {
-            return computeHR.template operator()<Scalar::Ey>();
-        }
-        if constexpr (component == Component::Z)
-        {
-            return computeHR.template operator()<Scalar::Ez>();
-        }
+        auto const nOnE            = GridLayout::template project<Scalar::rho, eQty>(n, index);
+        auto const normOfBOnE      = normOfBOn<GridLayout, eQty>(B, index);
+        return nuHere * (normOfBOnE / (nOnE + min_density) + 1) * lvlCoeff;
     }
 };
 

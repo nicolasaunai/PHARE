@@ -32,6 +32,10 @@ struct IonFrictionTest : public ::testing::Test
     using VecField_t = UsableVecField<dim>;
 
     static constexpr double eta = 0.7;
+    struct UniformEta
+    {
+        double operator()(auto const& /*Ecomponent*/, auto const&... /*ijk*/) const { return eta; }
+    };
 
     // the test vector fields point to their own grids: built in place, never moved
     struct Pop
@@ -141,7 +145,7 @@ struct IonFrictionTest : public ::testing::Test
     Grid_t W      = scalar("W");
     VecField_t P  = vector("P", HybridQuantity::Vector::V);
 
-    IonFriction<GridLayout_t> const friction{layout, eta};
+    IonFriction<GridLayout_t, UniformEta> const friction{layout, UniformEta{}};
 
     // Es of pop from the current moments, as the solver's trial push
     void field(Pop const& pop, Ions const& ions)
@@ -197,10 +201,9 @@ TYPED_TEST(IonFrictionTest, OnePopulationFeelsEMinusEtaJ)
 {
     for (auto const q : {1., 2.})
     {
-        auto const ionsPtr = this->ions({q});
-        auto const& ions   = *ionsPtr;
-        IonFriction<typename TestFixture::GridLayout_t> const friction{this->layout,
-                                                                       TestFixture::eta};
+        auto const ionsPtr   = this->ions({q});
+        auto const& ions     = *ionsPtr;
+        auto const& friction = this->friction;
         friction.weight(ions, this->W, FrictionPush::trial);
         friction.populationTerm(ions.pops[0], ions, this->P, FrictionPush::trial);
         friction.field((ions.pops[0]).charge(), this->W, this->P, this->J, this->E, this->Es);
@@ -252,8 +255,7 @@ TYPED_TEST(IonFrictionTest, OnePopulationFeelsLocalEta)
     auto const etaAt   = [](auto const& /*Ec*/, auto const& i, auto const&... /*jk*/) {
         return 0.1 + 0.05 * static_cast<double>(i);
     };
-    IonFriction<typename TestFixture::GridLayout_t, decltype(etaAt)> const friction{this->layout,
-                                                                                    etaAt};
+    IonFriction const friction{this->layout, etaAt};
     friction.minusEtaJ(this->J, this->E, this->Es);
 
     for (auto const c : {Component::X, Component::Y, Component::Z})
@@ -320,8 +322,7 @@ TYPED_TEST(IonFrictionTest, UniformPopulationsFeelTheirOwnDrag)
                 Fq[c] += cs.q[s] * cs.n[s] * cs.V[s][c];
         }
 
-        IonFriction<typename TestFixture::GridLayout_t> const friction{this->layout,
-                                                                       TestFixture::eta};
+        auto const& friction = this->friction;
         friction.weight(ions, this->W, FrictionPush::trial);
 
         auto total = std::array{0., 0., 0.};
@@ -400,7 +401,7 @@ TYPED_TEST(IonFrictionTest, EmptyNodesGiveFiniteFields)
         this->fill(pop1.F(c), 0.);
     this->sumMoments(ions);
 
-    IonFriction<typename TestFixture::GridLayout_t> const friction{this->layout, TestFixture::eta};
+    auto const& friction = this->friction;
     friction.weight(ions, this->W, FrictionPush::trial);
     for (auto const& pop : ions.pops)
     {
@@ -449,6 +450,35 @@ TYPED_TEST(IonFrictionTest, WeightIsBoundedWhenTheTotalDensityComesFromTheFinerL
         EXPECT_GE(this->W(ijk...), 1. / 2.);
         EXPECT_LE(this->W(ijk...), 1.);
     });
+}
+
+
+
+// on such a coarse level the charge flux comes from the finer particles too. Populations that move
+// together have no drift, whatever the difference between the moments of the two levels
+TYPED_TEST(IonFrictionTest, IonDriftIsZeroWithoutDriftWhenTheTotalFluxComesFromTheFinerLevel)
+{
+    auto constexpr finerOverCoarse = 1.1;
+    auto const V                   = std::array{6., -2., 0.5};
+
+    auto const ionsPtr = this->ions({1., 2.}); // noisy densities
+    auto& ions         = *ionsPtr;
+    for (auto& pop : ions.pops)
+        for (std::size_t c = 0; c < 3; ++c)
+            this->layout.evalOnGhostBox(
+                pop.n, [&](auto const&... ijk) { pop.F[c](ijk...) = pop.n(ijk...) * V[c]; });
+    this->sumMoments(ions);
+    for (auto& value : ions.ne)
+        value *= finerOverCoarse;
+    for (auto& component : ions.Fq)
+        for (auto& value : component)
+            value *= finerOverCoarse;
+
+    auto G = this->vector("G", HybridQuantity::Vector::V);
+    IonDrift::drift(ions, G);
+    for (auto const& component : G)
+        EXPECT_LT(this->maxAbsInner(component, [&](auto... ijk) { return component(ijk...); }),
+                  1e-13);
 }
 
 

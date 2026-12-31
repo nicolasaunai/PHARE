@@ -6,9 +6,9 @@
 #include "core/data/ndarray/ndarray_vector.hpp"
 #include "core/data/vecfield/vecfield_component.hpp"
 #include "core/utilities/constants.hpp"
+#include "core/utilities/fixed_fma.hpp"
 #include "core/utilities/index/index.hpp"
 #include "core/utilities/meta/for_N.hpp"
-#include "core/utilities/numeric.hpp"
 
 #include <array>
 #include <cstddef>
@@ -216,13 +216,20 @@ NO_DISCARD double laplacian(GridLayout const& layout, Src const& f,
     static_assert(Src::dimension == GridLayout::dimension,
                   "field and layout dimensions must match");
 
-    return sum(for_N_make_array<GridLayout::dimension>([&](auto ic) {
+    auto const secondDifferences = for_N_make_array<GridLayout::dimension>([&](auto ic) {
         constexpr auto d = ic();
-        auto const inv   = layout.inverseMeshSize(static_cast<Direction>(d));
-        return inv * inv
-               * (detail::shifted<d>(f, idx, 1) - 2.0 * detail::shifted<d>(f, idx, 0)
-                  + detail::shifted<d>(f, idx, -1));
-    }));
+        return detail::shifted<d>(f, idx, 1) - 2.0 * detail::shifted<d>(f, idx, 0)
+               + detail::shifted<d>(f, idx, -1);
+    });
+
+    // the same bits on every patch that holds the node (fixed_fma.hpp)
+    double sum = 0.;
+    for (std::size_t d = 0; d < GridLayout::dimension; ++d)
+    {
+        auto const inv = layout.inverseMeshSize(static_cast<Direction>(d));
+        sum            = addProduct(sum, inv * inv, secondDifferences[d]);
+    }
+    return sum;
 }
 
 } // namespace PHARE::core

@@ -138,7 +138,8 @@ The ideal term, built on the B nodes
   to the E edge:
   :math:`E_x = -P_{B_z\to E_x}(w_z P_{E_y\to B_z} G_y) + P_{B_y\to E_x}(w_y P_{E_z\to B_y} G_z)`,
   :math:`\mathbf{w} = \mathbf{B}/N`, cyclic for :math:`E_y, E_z`
-  (``Ohm::ideal_`` and its helper ``throughB_``, :src:`src/core/numerics/ohm/ohm.hpp#L171-L222`).
+  (``IdealTerm``, :src:`src/core/numerics/ohm/ideal_term.hpp`: the products of a patch are made
+  once, in a scratch buffer, and read by the E edges around).
 * :math:`P_{a\to b}` is ``GridLayout::project``: a 2-point average along each direction where
   a and b differ in centering. It also averages a product computed on the fly, which no field
   stores (``core::project``, :src:`src/core/data/grid/gridlayoutdefs.hpp#L57-L67`). N goes to the
@@ -160,10 +161,11 @@ Where each operator is
   drift term of ions of unequal charges (:src:`src/core/data/electrons/electrons.hpp`).
 * **Pressure term** — ``IsothermalPressureTerm``, called by the electron pressure closure
   (:src:`src/core/numerics/pressure_term/pressure_term.hpp#L24-L65`).
-* **Ohm** — ``Ohm::operator()(n, Ji, pressureTerm, B, J, E)`` refuses an ion current or pressure term
-  that is not E-centred (:src:`src/core/numerics/ohm/ohm.hpp#L95-L114`); one function per
-  term, ``ideal_``, ``resistive_``, ``hyperresistive_``
-  (:src:`src/core/numerics/ohm/ohm.hpp#L171-L299`). ``OhmLevelTransformer`` passes it the
+* **Ohm** — ``Ohm::operator()(n, Ji, pressureTerm, B, J, G, E)`` refuses an ion current or pressure
+  term that is not E-centred (:src:`src/core/numerics/ohm/ohm.hpp`). G is the drift term of ions of
+  unequal charges, ``nullptr`` without it. The ideal term is ``IdealTerm``
+  (:src:`src/core/numerics/ohm/ideal_term.hpp`); ``Ohm`` adds the pressure term, :math:`\eta J`,
+  :math:`\eta G` and :math:`-\nu\nabla^2 J`. ``OhmLevelTransformer`` passes it the
   ion charge density and ``ions.chargeFluxE()``
   (:src:`src/amr/solvers/solver_hybrid_field_evolvers.hpp#L29-L41`).
 
@@ -174,7 +176,7 @@ An ideal term that does no work on the electrons
    **Problem.** Averaging :math:`\mathbf{V}_e` and B separately to the E edge and multiplying
    there gives :math:`\sum\mathbf{G}\cdot\mathbf{E}\neq 0`: particle noise heats the plasma.
    **Fix.** Products on the B nodes, averaged back with the transposed average
-   (:src:`src/core/numerics/ohm/ohm.hpp#L171-L186`). :issue:`1577` (energy-conserving Ohm).
+   (:src:`src/core/numerics/ohm/ideal_term.hpp`). :issue:`1577` (energy-conserving Ohm).
 
 The ion current E works on
    **Problem.** The ions + B energy closes only if :math:`\mathbf{J}_i\cdot\mathbf{E}` is the
@@ -200,11 +202,11 @@ Electrons that stop at a planet
    **Problem.** The ideal term is 0 inside a planet with an interior. Set to 0 on the E edges
    only, it no longer gives the ions what it takes from the field.
    **Fix.** The product :math:`B V_e` is 0 on each B node that an E edge of the planet averages
-   (``PlanetOhm::stopsElectronsAt``, :src:`src/core/numerics/ohm/planet_ohm.hpp`): the
+   (``PlanetOhm::forEachNodeWhereElectronsStop``, :src:`src/core/numerics/ohm/planet_ohm.hpp`): the
    operator stays antisymmetric.
 
 Ohm reads one node beyond the box
-   **Problem.** ``ideal_`` averages :math:`\mathbf{J}_i`, J and N from one node outside the box E
+   **Problem.** ``IdealTerm`` averages :math:`\mathbf{J}_i`, J and N from one node outside the box E
    is computed on.
    **Fix.** Ampère and ``computeChargeFluxOnENodes`` fill J and :math:`\mathbf{J}_i` on the box
    grown by one. N and :math:`\mathbf{J}_i` there are complete after the border sums; on a refined
@@ -222,13 +224,21 @@ A pressure term whose curl is zero
 Dropping η or ν at no cost
    **Problem.** Testing ``eta > 0`` / ``nu > 0`` in every cell costs time.
    **Fix.** ``Constexprifier`` turns the two flags into template arguments once per call,
-   so the compiler builds one loop per combination (:src:`src/core/numerics/ohm/ohm.hpp#L110-L113`).
+   so the compiler builds one loop per combination (:src:`src/core/numerics/ohm/ohm.hpp`).
+
+The same bits on every patch that holds a node
+   **Problem.** With FMA instructions (``-march=native``), gcc chooses which product of a sum is
+   fused with the addition, and may choose otherwise in the vectorized loop, in its remainder, and
+   in the loop of a patch that no damping layer reaches. Two patches then hold E one rounding apart
+   on the nodes they share (:issue:`1611`).
+   **Fix.** Every product added to E goes through ``addProduct``, always fused the same way
+   (:src:`src/core/utilities/fixed_fma.hpp`).
 
 Hyper-resistivity that follows the mesh
    **Problem.** Constant ν damps grid noise four times more on each finer level; the
    older law ν|B|/n vanished at X points.
    **Fix.** ``hyper_mode="spatial"``: :math:`\nu\,(|\mathbf{B}|/(n+0.1)+1)/4^{\ell}`
-   (:src:`src/core/numerics/ohm/ohm.hpp#L269-L299`). :pr:`911` (safer hyper-resistivity).
+   (:src:`src/core/numerics/ohm/ohm.hpp`). :pr:`911` (safer hyper-resistivity).
    MHD has its own law, :math:`\nu\,\Delta x^2(|\mathbf{B}|/\rho+1)` (:doc:`/dev/mhd_solver`).
 
 Go deeper

@@ -53,6 +53,13 @@ T operator+(FixedProduct<T> const l, FixedProduct<T> const r)
 #endif
 }
 
+//! sum + a*b, rounded by that rule: to build a sum of any number of products one by one
+template<typename T>
+T addProduct(T const sum, T const a, T const b)
+{
+    return fixed_fma(T{1}) * fixed_fma(sum) + fixed_fma(a) * fixed_fma(b);
+}
+
 } // namespace PHARE::core
 
 #endif

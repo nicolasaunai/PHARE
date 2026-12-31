@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <stdexcept>
 #include <string>
 
@@ -57,15 +58,12 @@ public:
                            cppdict::get_value(dict, "hall_limiter_coefficient", 0.)};
     }
 
-    //! the limiter is on
-    NO_DISCARD bool dependsOnB() const { return C_ > 0.; }
-
-    //! only when not dependsOnB(): it ignores the limiter
-    NO_DISCARD double operator()(double const n) const { return densityFloor_.floored(n); }
-
-    NO_DISCARD double operator()(double const n, double const normOfB) const
+    //! normOfB() gives |B|, which costs more than the rest: only called when the limiter is on
+    NO_DISCARD double operator()(double const n, std::invocable auto const& normOfB) const
     {
-        return std::max(densityFloor_.floored(n), C_ * normOfB);
+        bool const isLimiterOn = C_ > 0.;
+        auto const flooredN    = densityFloor_.floored(n);
+        return isLimiterOn ? std::max(flooredN, C_ * normOfB()) : flooredN;
     }
 
 private:
