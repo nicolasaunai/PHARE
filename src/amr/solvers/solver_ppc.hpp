@@ -832,7 +832,9 @@ void SolverPPC<HybridModel, AMR_Types>::pushIons_(level_t& level, HybridModel& m
                  rm.enumerate(level, ions, electromagAvg_, ionPushField_, externalField))
             {
                 auto const& boxes = boxesOf_(*patch);
-                pushWith(ionPushField_.onPatch(boxes.layout, model, electromagAvg_, push), boxes);
+                pushWith(
+                    ionPushField_.fieldOfEachPopulation(boxes.layout, model, electromagAvg_, push),
+                    boxes);
             }
         }
         else
