@@ -38,7 +38,8 @@ namespace PHARE::core
  * Reads Ji, J and n one node beyond the box E is computed on.
  *
  * Several E points average the same product. The constructor makes those of the patch once, in a
- * scratch buffer: made again at each E point, the whole of Ohm's law takes 5 to 7 times longer.
+ * scratch buffer: made again at each E point, Ohm's law takes 5 to 7 times longer with neither eta
+ * nor nu, 2 times longer with both.
  */
 template<typename GridLayout>
 class IdealTerm
@@ -70,11 +71,11 @@ public:
     {
         using enum Component;
         if constexpr (component == X)
-            return -throughB_<Z, Y, X>(eNode) + throughB_<Y, Z, X>(eNode);
+            return -BtimesVeOnE_<Z, Y, X>(eNode) + BtimesVeOnE_<Y, Z, X>(eNode);
         if constexpr (component == Y)
-            return throughB_<Z, X, Y>(eNode) - throughB_<X, Z, Y>(eNode);
+            return BtimesVeOnE_<Z, X, Y>(eNode) - BtimesVeOnE_<X, Z, Y>(eNode);
         if constexpr (component == Z)
-            return -throughB_<Y, X, Z>(eNode) + throughB_<X, Y, Z>(eNode);
+            return -BtimesVeOnE_<Y, X, Z>(eNode) + BtimesVeOnE_<X, Y, Z>(eNode);
     }
 
 
@@ -82,7 +83,7 @@ private:
     // P_{B->E}(B Ve): the product of the B component along bAxis and of the electron velocity along
     // velocityAxis, averaged to the node of the E component along eAxis
     template<auto bAxis, auto velocityAxis, auto eAxis>
-    double throughB_(Index const& eNode) const
+    double BtimesVeOnE_(Index const& eNode) const
     {
         return GridLayout::template project<bQuantity_<bAxis>(), eQuantity_<eAxis>()>(
             product_<bAxis, velocityAxis>(), eNode);
@@ -100,11 +101,11 @@ private:
         constexpr auto velocityAxis      = nextAxis_(bAxis);
         constexpr auto otherVelocityAxis = nextAxis_(velocityAxis);
 
-        auto const& Bcomp        = B(bAxis);
-        auto const& product      = product_<bAxis, velocityAxis>();
-        auto const& otherProduct = product_<bAxis, otherVelocityAxis>();
+        auto const& Bcomp         = B(bAxis);
+        auto const& BtimesVe      = product_<bAxis, velocityAxis>();
+        auto const& BtimesOtherVe = product_<bAxis, otherVelocityAxis>();
 
-        layout.evalOnBiggerBox(Bcomp, nodesBeyondE_<bQty>(), [&](auto const&... ijk) {
+        layout.evalOnBiggerBox(Bcomp, nbrNodesBeyondDomain_<bQty>(), [&](auto const&... ijk) {
             Index const bNode{ijk...};
             auto const nOnB = GridLayout::template project<Scalar::rho, bQty>(n, bNode);
             auto const nHall
@@ -117,15 +118,15 @@ private:
             auto const hallFraction  = commonDensity / nHall;
             auto const BoverN        = Bcomp(bNode) / commonDensity;
 
-            product(bNode)
+            BtimesVe(bNode)
                 = BoverN * electronFluxOn_<bQty, velocityAxis>(Ji, J, hallFraction, bNode);
-            otherProduct(bNode)
+            BtimesOtherVe(bNode)
                 = BoverN * electronFluxOn_<bQty, otherVelocityAxis>(Ji, J, hallFraction, bNode);
         });
 
         planet.template forEachNodeWhereElectronsStop<bAxis>(E, Bcomp, [&](auto const& bNode) {
-            product(bNode)      = 0.;
-            otherProduct(bNode) = 0.;
+            BtimesVe(bNode)      = 0.;
+            BtimesOtherVe(bNode) = 0.;
         });
     }
 
@@ -147,10 +148,10 @@ private:
     }
 
 
-    // the nodes of a B component that the domain nodes of E average: one beyond the domain where
-    // the component is dual, for E is then primal
+    // how far beyond the domain the domain nodes of E average a B component: one node where the
+    // component is dual, for E is then primal
     template<auto bQty>
-    static auto nodesBeyondE_()
+    static auto nbrNodesBeyondDomain_()
     {
         Point<std::uint32_t, dimension> nbrNodes;
         for (std::size_t iDir = 0; iDir < dimension; ++iDir)

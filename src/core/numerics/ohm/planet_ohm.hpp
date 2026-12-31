@@ -113,11 +113,11 @@ private:
         });
     }
 
-    //! visit(point) for the points of the box, but for those that can be neither in the planet nor
-    //! one before a point in it
+    //! visit(point) for the points of the box that are in the planet or one before a point in it,
+    //! and for a few others near it
     void forEachPointNearPlanet_(auto const& localBox, auto const& visit) const
     {
-        auto const planetBox = grow(planet_->cellsAround(layout_.meshSize()), 1);
+        auto const planetBox = grow(planet_->boxOfItsCells(layout_.meshSize()), 1);
         if (auto const nearPlanet = layout_.localToAMR(localBox) * planetBox)
             for_each_point(layout_.AMRToLocal(*nearPlanet), visit);
     }

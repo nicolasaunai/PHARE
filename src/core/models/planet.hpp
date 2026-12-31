@@ -99,7 +99,7 @@ public:
 
     //! a box that holds the cells of the planet, one cell wider on each side: the rounding of the
     //! surface cannot put a point of the planet out of it
-    NO_DISCARD Box<int, dim> cellsAround(auto const& meshSize) const
+    NO_DISCARD Box<int, dim> boxOfItsCells(auto const& meshSize) const
     {
         auto const cellAt = [&](double const position, std::size_t const iDir) {
             return static_cast<int>(std::floor(position / meshSize[iDir]));

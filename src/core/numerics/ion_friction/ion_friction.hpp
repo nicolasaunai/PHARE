@@ -191,19 +191,16 @@ public:
     static void populationTerm(Pop const& pop, Ions const& ions, VecField& P,
                                FrictionPush const push)
     {
-        auto const& ns = pop.particleDensity();
-        auto const& ne = ions.chargeDensity();
-        auto const& Fs = pop.flux();
-        auto const& Fq = ions.chargeFlux();
-        for (std::size_t i = 0; i < ns.size(); ++i)
+        for (std::size_t i = 0; i < pop.particleDensity().size(); ++i)
         {
-            auto const w = IonDrift::weightAt(ions, i);
+            auto const w   = IonDrift::weightAt(ions, i);
+            auto const n_s = pop.particleDensity().data()[i];
+            auto const n_e = ions.chargeDensity().data()[i];
             for (std::size_t c = 0; c < 3; ++c)
             {
-                auto const ownDrift
-                    = ns.data()[i] > 0
-                          ? ne.data()[i] * Fs[c].data()[i] / ns.data()[i] - Fq[c].data()[i]
-                          : 0.;
+                auto const F_s      = pop.flux()[c].data()[i];
+                auto const F_q      = ions.chargeFlux()[c].data()[i];
+                auto const ownDrift = n_s > 0 ? n_e * F_s / n_s - F_q : 0.;
                 set_(P[c].data()[i], w * ownDrift, push);
             }
         }
