@@ -27,21 +27,20 @@ Add a boundary condition
    field refine patch strategy | fills physical ghost cells | /dev/ghost_cells
 
 * A **boundary type** is what users write: ``"open"``, ``"reflective"``,
-  ``"super-magnetofast-inflow"``. ``"none"`` is internal, for undeclared locations
+  ``"super-magnetofast-inflow"``, ``"super-magnetofast-hybrid-inflow"``. ``"none"`` is internal, for undeclared locations
   (:src:`pyphare/pyphare/pharein/boundary.py#L194-L215`). A type is a *recipe*: for each quantity, which
   **field condition** (``Dirichlet``, ``Neumann``, ``Symmetric``, ...) fills the
   :term:`ghost cells <ghost cell>`.
-* MHD only at this commit: Python refuses physical boundaries for hybrid
-  (:src:`pyphare/pyphare/pharein/boundary.py#L187-L192`); the hybrid model's ``BoundaryManager`` has no field
-  quantities (:src:`src/amr/physical_models/hybrid_model.hpp#L108-L117`); no particle boundary yet.
+* A type says which models take it: ``models`` of its Python class. In a hybrid run it also needs a
+  **particle condition** (``ParticleBoundaryConditionType``) for each population. That of
+  ``"reflective"`` is not written yet: the ions are lost at the wall.
 
 New boundary type:
 
 #. Add it at the end of ``enum class BoundaryType`` (:src:`src/core/boundary/boundary_defs.hpp#L16`).
 #. Expose it to Python: ``.value("my_name", ...)`` in :src:`src/python3/cpp_etc.cpp#L234-L238`.
 #. A ``Boundary`` dataclass with ``type = "my-name"`` in ``pharein/boundary.py``, declared *above*
-   ``_type_to_class`` (built from the classes defined before it,
-   :src:`pyphare/pyphare/pharein/boundary.py#L150-L156`).
+   ``_BOUNDARY_CLASSES`` (built from the classes defined before it).
 #. A ``case`` and a ``register_my_name_conditions_`` in ``BoundaryFactory::create``
    (:src:`src/core/boundary/boundary_factory.hpp#L76-L87`), registering a condition for *every* quantity:
    a missing one stops the run with ``Field boundary condition not found.``

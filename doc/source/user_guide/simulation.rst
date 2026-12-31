@@ -430,8 +430,7 @@ Miscellaneous
      - Default
    * - ``domain_boundaries``
      - Boundary condition per box side, see
-       :doc:`/user_guide/boundary_conditions`. Only MHD supports
-       non-periodic sides; the box is periodic otherwise.
+       :doc:`/user_guide/boundary_conditions`. The box is periodic otherwise.
      - periodic
    * - ``strict``
      - Turns some warnings into errors. For instance, a model profile that is

@@ -163,6 +163,8 @@ These two terms have their own limit on the time step. With
 finest level when the run starts (with the local factor of the ``"spatial"`` mode, see
 below, in the initial state): it stops if the number is above 2 everywhere and warns
 if it is above 1 somewhere.
+The damping layer of an open face counts too, for the warning only (see
+:doc:`hybrid_boundaries`).
 
 ``hyper_mode`` chooses how :math:`\nu` varies:
 
