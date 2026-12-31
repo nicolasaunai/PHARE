@@ -39,5 +39,8 @@ foreach(test planet_ohm ideal_term ohm_shared_nodes)
   add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 
-# what this test looks for exists with fused multiply-adds only
-target_compile_options(test-ohm-shared-nodes PRIVATE -march=native)
+# what this test looks for exists with fused multiply-adds only: ARM has them by default, x86 on demand.
+# Not -march=native: ccache does not see the processor in it, and CI machines share their cache
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  target_compile_options(test-ohm-shared-nodes PRIVATE -march=x86-64-v3)
+endif()
