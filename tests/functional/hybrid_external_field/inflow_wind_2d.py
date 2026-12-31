@@ -28,6 +28,7 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.pharesee.run import Run
 from pyphare.simulator.simulator import Simulator, startMPI
+from tests.functional.hybrid_inflow.inflow_common import finite
 
 ph.NO_GUI()
 
@@ -127,9 +128,10 @@ def departure_from_the_wind(diag_dir):
         for level in hierarchy.levels(final_time).values():
             for patch in level.patches:
                 for c, expected in zip("xyz", wind):
-                    pd = patch.patch_datas[f"{prefix}{c}"]
+                    name = f"{prefix}{c}"
+                    pd = patch.patch_datas[name]
                     inside = tuple(slice(g, -g) for g in pd.ghosts_nbr)
-                    difference = np.abs(pd.dataset[:][inside] - expected)
+                    difference = np.abs(finite(pd.dataset[:][inside], name) - expected)
                     largest = max(largest, np.max(difference))
     return largest
 

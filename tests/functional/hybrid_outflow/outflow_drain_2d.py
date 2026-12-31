@@ -25,17 +25,12 @@ a face node not completed shows as n ~ 0.25 instead of ~0.5 at the face.
 Usage:  mpirun -n 4 python3 outflow_drain_2d.py
 """
 
-import os
-import sys
-
 import numpy as np
 
 import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
-
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hybrid_inflow"))
-from inflow_common import profile_along, total_particles  # noqa: E402
+from tests.functional.hybrid_inflow.inflow_common import profile_along, total_particles
 
 ph.NO_GUI()
 

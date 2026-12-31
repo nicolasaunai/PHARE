@@ -256,7 +256,7 @@ class SurfaceTest(TaggedPlanetTest):
             if ilvl == 0:
                 under_the_fine_level = refined[tuple(ions.icell.T)]
                 speeds = speeds[~under_the_fine_level]
-            largest = max(largest, np.max(speeds, initial=0.0))
+            largest = np.maximum(largest, np.max(speeds, initial=0.0))  # keeps a NaN
         simulator.reset()
         self.assertFalse(refined.all())
         self.assertLess(largest, self.planet["mantle_resistivity"] * largest_J * fine_step)
@@ -315,9 +315,9 @@ class SurfaceTest(TaggedPlanetTest):
                 [np.roll(is_covered, shift, axis) for shift in (-1, 1) for axis in (0, 1)], axis=0
             )
             error = np.abs(coarse_Bz - mean_over_coarse_cells(reference_Bz))
-            on_the_border = max(on_the_border, error[next_to_covered & ~is_covered].max())
+            on_the_border = np.maximum(on_the_border, error[next_to_covered & ~is_covered].max())
             near = cells_near_planet(is_refined.shape, 0.5, self.centred_planet, MARGIN)
-            inside = max(inside, np.abs(fine_Bz - reference_Bz)[near].max())
+            inside = np.maximum(inside, np.abs(fine_Bz - reference_Bz)[near].max())
         self.assertLess(inside, on_the_border)
 
 

@@ -28,7 +28,7 @@ Usage:  mpirun -n 4 python3 inflow_profile_2d.py --case yprofile [--order 1|2|3]
 import argparse
 
 import numpy as np
-from inflow_common import profile_along, total_particles
+from inflow_common import finite, profile_along, total_particles
 
 import pyphare.pharein as ph
 from pyphare import cpp
@@ -141,7 +141,7 @@ def bands(hier, name, level, ratio):
     face (each node once), and the y of each band's centre."""
     sums, counts = np.zeros(CELLS[1] // 4), np.zeros(CELLS[1] // 4)
     for patch in hier.level(level).patches:
-        values = np.asarray(patch.patch_datas[name][patch.box])[:-1, :-1]
+        values = finite(np.asarray(patch.patch_datas[name][patch.box]), name)[:-1, :-1]
         x0, y0 = patch.box.lower
         for i in range(values.shape[0]):
             if (x0 + i) >= 10 * ratio:

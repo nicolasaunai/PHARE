@@ -189,9 +189,6 @@ def check(timestamps, diag_dir, normal, V):
             + f"   {worst_vt:.3f}   mean n (half) {half.mean():.4f}   max|divB| {divb:.2e}"
         )
 
-        if not np.all(np.isfinite(n)):
-            failures.append(f"t={t}: non-finite n")
-            continue
         if np.max(np.abs(near_n - 1.0)) > N_TOLERANCE:
             failures.append(f"t={t}: n next to the face = {near_n}, expected 1 +- {N_TOLERANCE}")
         if worst_vt > V_TOLERANCE:

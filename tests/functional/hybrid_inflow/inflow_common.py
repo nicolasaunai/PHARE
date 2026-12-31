@@ -1,13 +1,24 @@
 """
-Helpers shared by the hybrid inflow functional tests (2D, level 0 unless said otherwise).
+Helpers shared by the functional tests of the hybrid inflow and outflow faces (2D, level 0 unless said otherwise).
 
+    finite(values, name)                the values, once checked: all that is measured goes through it
     profile_along(hier, name, normal)   mean over the face direction, at each node along the normal
     max_div_b(run, t)                   max |div B| over the domain cells of every patch
     total_particles(run, t, pop)        number of physical particles in the domain: sum w dx dy
-    field_extrema(run, t)               max |E|, max |B|, max n, all finite or not
+    field_extrema(run, t)               max |E|, max |B|, max n
+    check_restarted_run(...)            the restarted run holds what the uninterrupted one does
 """
 
 import numpy as np
+
+FIELD_TOLERANCE = 1e-12
+PARTICLE_TOLERANCE = 1e-10
+
+
+def finite(values, name):
+    """max(0.0, nan) is 0.0 and nan > bound is False: a NaN would pass the checks made on the values."""
+    assert np.all(np.isfinite(values)), f"{name}: {np.count_nonzero(~np.isfinite(values))} values are not finite"
+    return values
 
 
 def profile_along(hier, name, normal=0, level=0):
@@ -17,7 +28,7 @@ def profile_along(hier, name, normal=0, level=0):
     left out so that each node counts once."""
     sums, counts = {}, {}
     for patch in hier.level(level).patches:
-        values = np.asarray(patch.patch_datas[name][patch.box])  # domain nodes, +1 per direction
+        values = finite(np.asarray(patch.patch_datas[name][patch.box]), name)  # domain nodes, +1 per direction
         if normal == 1:
             values = values.T
         i0 = patch.box.lower[normal]
@@ -46,7 +57,7 @@ def max_div_b(run, t, level=0):
         dx, dy = bx.dl[0], bx.dl[1]
         dbx = (Bx[gxb + 1 : gxb + nx + 1, gyb : gyb + ny] - Bx[gxb : gxb + nx, gyb : gyb + ny]) / dx
         dby = (By[gxy : gxy + nx, gyy + 1 : gyy + ny + 1] - By[gxy : gxy + nx, gyy : gyy + ny]) / dy
-        worst = max(worst, float(np.max(np.abs(dbx + dby))))
+        worst = max(worst, float(np.max(np.abs(finite(dbx + dby, "div B")))))
     return worst
 
 
@@ -58,14 +69,14 @@ def total_particles(run, t, pop="protons", level=0):
         for pd in patch.patch_datas.values():
             particles = pd.dataset
             # weights come as a column (N, 1): flatten, or the product broadcasts to (N, N)
-            weights = np.asarray(particles.weights).ravel()
+            weights = finite(np.asarray(particles.weights).ravel(), f"weights of the {pop}")
             total += float(np.sum(weights * np.prod(particles.dl, axis=1)))
     return total
 
 
 def field_extrema(run, t, level=0):
-    """max |E|, max |B| (over components and domain nodes), max n, and whether all are finite"""
-    out = {"finite": True}
+    """max |E|, max |B| (over components and domain nodes), max n"""
+    out = {}
     for key, hier, names in (
         ("E", run.GetE(t), ("x", "y", "z")),  # all primal: the components are x, y, z
         ("B", run.GetB(t), ("x", "y", "z")),
@@ -74,9 +85,57 @@ def field_extrema(run, t, level=0):
         worst = 0.0
         for patch in hier.level(level).patches:
             for name in names:
-                values = np.asarray(patch.patch_datas[name][patch.box])
-                if not np.all(np.isfinite(values)):
-                    out["finite"] = False
-                worst = max(worst, float(np.nanmax(np.abs(values))))
+                values = finite(np.asarray(patch.patch_datas[name][patch.box]), key)
+                worst = max(worst, float(np.max(np.abs(values))))
         out[key] = worst
     return out
+
+
+def sorted_particles(particles):
+    """one row per particle (cell, delta, v, weight), rows sorted: a restart stores them in another order"""
+    rows = np.column_stack(
+        [particles.iCells, particles.deltas, particles.v, particles.weights]
+    ).astype(float)
+    return rows[np.lexsort(rows.T[::-1])]
+
+
+def largest_difference(values, others, name):
+    """Ghost nodes included: PHARE leaves no NaN in the files of these runs"""
+    assert values.shape == others.shape, f"{name}: {len(values)} against {len(others)}"
+    return float(np.max(np.abs(finite(values, name) - finite(others, name)), initial=0.0))
+
+
+def check_restarted_run(uninterrupted_dir, restarted_dir, time, label):
+    """At this time: the same patches, as many particles, every value equal to round-off."""
+    from pyphare.pharesee.hierarchy.fromh5 import get_all_available_quantities_from_h5
+    from pyphare.pharesee.hierarchy.patchdata import ParticleData
+
+    uninterrupted, restarted = (
+        get_all_available_quantities_from_h5(directory, time)
+        for directory in (uninterrupted_dir, restarted_dir)
+    )
+    assert set(uninterrupted.quantities()) == set(restarted.quantities())
+
+    fields, particles = {}, {}
+    for patch, other in zip(uninterrupted.level(0).patches, restarted.level(0).patches, strict=True):
+        assert patch.box == other.box, f"patches differ: {patch.box} {other.box}"
+        for key, data in patch.patch_datas.items():
+            name, datasets = f"{key} {patch.box}", (data.dataset, other.patch_datas[key].dataset)
+            if isinstance(data, ParticleData):
+                particles[name] = largest_difference(*map(sorted_particles, datasets), name)
+            else:
+                fields[name] = largest_difference(*(dataset[:] for dataset in datasets), name)
+
+    differences = [*fields.values(), *particles.values()]
+    print(
+        f"[measured] restart ({label}): {len(differences)} patch datas at t = {time}, "
+        f"{differences.count(0.0)} bit for bit; max difference fields {max(fields.values()):.2e} "
+        f"(<= {FIELD_TOLERANCE}), particles {max(particles.values()):.2e} (<= {PARTICLE_TOLERANCE})"
+    )
+    failures = [
+        f"{name}: max difference {difference}"
+        for found, tolerance in ((fields, FIELD_TOLERANCE), (particles, PARTICLE_TOLERANCE))
+        for name, difference in found.items()
+        if difference > tolerance
+    ]
+    assert not failures, "the restarted run differs:\n" + "\n".join(failures)

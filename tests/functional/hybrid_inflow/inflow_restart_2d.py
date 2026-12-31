@@ -36,6 +36,8 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
 
+from inflow_common import check_restarted_run
+
 ph.NO_GUI()
 
 V0 = 0.5
@@ -45,10 +47,6 @@ N_STEPS = 40
 T_RESTART = TIME_STEP * N_STEPS / 2
 T_END = TIME_STEP * N_STEPS
 OUT = "phare_outputs/hybrid_inflow_restart_2d"
-
-
-FIELD_TOLERANCE = 1e-12
-PARTICLE_TOLERANCE = 1e-10
 
 
 LY = 32 * 0.2
@@ -127,54 +125,6 @@ def simulation(diag_dir, restart_options, periodic, functions=False, order=1):
     return sim
 
 
-def sorted_particles(particles):
-    """one row per particle (cell, delta, v, weight), rows sorted"""
-    rows = np.column_stack(
-        [particles.iCells, particles.deltas, particles.v, particles.weights]
-    ).astype(float)
-    return rows[np.lexsort(rows.T[::-1])]
-
-
-def compare(dir0, dir1, label):
-    from pyphare.pharesee.hierarchy.fromh5 import get_all_available_quantities_from_h5
-    from pyphare.pharesee.hierarchy.patchdata import ParticleData
-
-    h0 = get_all_available_quantities_from_h5(dir0, T_END)
-    h1 = get_all_available_quantities_from_h5(dir1, T_END)
-    assert set(h0.quantities()) == set(h1.quantities())
-
-    compared, bitwise, failures = 0, 0, []
-    worst_field = worst_particle = 0.0
-    for p0, p1 in zip(h0.level(0).patches, h1.level(0).patches):
-        assert p0.box == p1.box, f"patches differ: {p0.box} {p1.box}"
-        for key, pd0 in p0.patch_datas.items():
-            pd1 = p1.patch_datas[key]
-            compared += 1
-            if isinstance(pd0, ParticleData):
-                # the restart may store the particles in another order: compare sorted sets
-                a, b = sorted_particles(pd0.dataset), sorted_particles(pd1.dataset)
-                if a.shape != b.shape:
-                    failures.append(f"{key} {p0.box}: {len(a)} particles against {len(b)}")
-                    continue
-                diff = float(np.max(np.abs(a - b))) if a.size else 0.0
-                worst_particle = max(worst_particle, diff)
-                if diff > PARTICLE_TOLERANCE:
-                    failures.append(f"{key} {p0.box}: particles differ by {diff}")
-            else:
-                diff = float(np.nanmax(np.abs(pd0.dataset[:] - pd1.dataset[:])))
-                worst_field = max(worst_field, diff)
-                if diff > FIELD_TOLERANCE:
-                    failures.append(f"{key} {p0.box}: max difference {diff}")
-            bitwise += diff == 0.0
-    print(
-        f"[measured] C5 restart ({label}): {compared} patch datas at t = {T_END}, "
-        f"{bitwise} bit for bit; max difference fields {worst_field:.2e} (<= {FIELD_TOLERANCE}), "
-        f"particles {worst_particle:.2e} (<= {PARTICLE_TOLERANCE}), same particle counts: "
-        f"{not any('particles against' in f for f in failures)}"
-    )
-    assert not failures, "the restarted run differs:\n" + "\n".join(failures)
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--periodic", action="store_true")
@@ -204,7 +154,7 @@ def main():
     if cpp.mpi_rank() == 0:
         label = "periodic, no inflow" if args.periodic else "inflow x-lower"
         label += ", face as functions of y, t" if args.functions else ""
-        compare(dir0, dir1, label + (f", order {args.order}" if args.order > 1 else ""))
+        check_restarted_run(dir0, dir1, T_END, label + (f", order {args.order}" if args.order > 1 else ""))
 
 
 if __name__ == "__main__":

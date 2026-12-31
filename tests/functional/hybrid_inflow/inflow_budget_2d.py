@@ -165,8 +165,6 @@ def check_long(run, timestamps, B0):
         for key in ("n", "B", "E"):
             worst[key] = max(worst[key], ext[key])
         worst["divB"] = max(worst["divB"], divb)
-        if not ext["finite"]:
-            failures.append(f"t={t}: non-finite values")
         if ext["n"] > N_MAX or ext["B"] > 1.2 * B0 or ext["E"] > E_MAX:
             failures.append(f"t={t}: n {ext['n']}, |B| {ext['B']}, |E| {ext['E']} out of bounds")
         if divb > DIVB_TOLERANCE:

@@ -39,7 +39,7 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.simulator.simulator import Simulator, startMPI
 
-from inflow_common import profile_along
+from inflow_common import finite
 
 ph.NO_GUI()
 
@@ -110,7 +110,7 @@ def node_values(hier):
         values = np.asarray(p.patch_datas["value"][p.box])
         x0, y0 = p.box.lower
         n[x0 : x0 + values.shape[0], y0 : y0 + values.shape[1]] = values
-    return n
+    return finite(n, "n")
 
 
 def corner_check(timestamps, diag_dir, cells):
@@ -127,8 +127,8 @@ def corner_check(timestamps, diag_dir, cells):
     for ix in (0, nx):  # the two corners on the inflow face
         for k in range(2):  # the corner node and the next one along the face
             x = ix + (k if ix == 0 else -k)
-            wall = float(np.nanmean(mean[x, mid_y]))  # same distance to the wall, far from inflow
-            face = float(np.nanmean(mean[mid_x, 0]))  # on the inflow face, far from the walls
+            wall = float(np.mean(mean[x, mid_y]))  # same distance to the wall, far from inflow
+            face = float(np.mean(mean[mid_x, 0]))  # on the inflow face, far from the walls
             expected = wall * face
             measured = float(mean[x, 0])
             rows.append((x, measured, wall, face, expected))

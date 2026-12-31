@@ -7,6 +7,8 @@ if(NOT ${PHARE_PROJECT_DIR} STREQUAL ${CMAKE_BINARY_DIR})
   file(COPY ${PYFILES} DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
+add_no_mpi_python3_test(hybrid_inflow_common test_inflow_common.py ${CMAKE_CURRENT_BINARY_DIR})
+
 if(HighFive AND testMPI)
 
   ## These test use dump diagnostics so require HighFive!
