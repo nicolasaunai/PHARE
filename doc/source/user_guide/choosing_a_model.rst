@@ -60,7 +60,7 @@ Which one?
      - limited by the fast magnetosonic speed (and by whistlers with the
        Hall term)
    * - Boundaries
-     - periodic only
+     - periodic or not (:doc:`hybrid_boundaries`)
      - periodic or not (:doc:`boundary_conditions`)
    * - Input blocks
      - ``MaxwellianFluidModel`` + ``ElectronModel`` (:doc:`hybrid_inputs`)

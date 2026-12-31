@@ -4,10 +4,9 @@ By default, every direction of the simulation domain is periodic. A direction be
 as soon as one of its two boundaries is given in the `Simulation` kwarg `domain_boundaries`, which
 then sets the behavior of each domain boundary.
 
-```{note}
-Non-periodic domain boundaries are currently only supported by the MHD model
-(`model_options=["MHDModel"]`).
-```
+Both models take them, with different inflow faces. This page gives what is common and the faces of
+the MHD model. Those of the hybrid model, where ions cross the faces, are on
+{doc}`/user_guide/hybrid_boundaries`.
 
 ## Specifying boundaries
 
@@ -22,8 +21,7 @@ domain_boundaries={
 ```
 
 - `type` is required and selects one of the boundary types listed below;
-- the other keys are the parameters of that type: all of them are required, and keys that the type
-  does not take are rejected.
+- the other keys are the parameters of that type. Keys that the type does not take are rejected.
 
 The following rules are checked when the `Simulation` is created:
 
@@ -36,13 +34,16 @@ The resulting periodicity of each direction is available as the list of booleans
 
 ## Boundary types
 
-| `type`                     | Use case                  | Parameters                             |
-| -------------------------- | ------------------------- | -------------------------------------- |
-| `open`                     | outflow                   | none                                   |
-| `reflective`               | perfectly conducting wall | none                                   |
-| `super-magnetofast-inflow` | super-magnetofast inflow  | `density`, `pressure`, `velocity`, `B` |
+| `type`                            | Use case                  | Model       | Parameters                                            |
+| --------------------------------- | ------------------------- | ----------- | ----------------------------------------------------- |
+| `open`                            | outflow                   | both        | hybrid only, optional: `damping_layer`                |
+| `reflective`                      | perfectly conducting wall | MHD[^walls] | none                                                  |
+| `super-magnetofast-inflow`        | super-magnetofast inflow  | MHD         | `density`, `pressure`, `velocity`, `B`                |
+| `super-magnetofast-hybrid-inflow` | super-magnetofast inflow  | hybrid      | `B`, `populations`, `velocity`, optional `mask_layer` |
 
-Each boundary type is implemented by imposing domain boundary conditions on the conservative
+[^walls]: A hybrid run accepts it, but its ions are not reflected yet: they are lost at the wall.
+
+In what follows, the model is MHD. Each boundary type is implemented by imposing domain boundary conditions on the conservative
 variables, on the magnetic field and, for some types, on the tangential component of the electric
 field; see {doc}`/numerics/domain_boundary_conditions` for how these conditions are discretized.
 
@@ -155,13 +156,14 @@ required for the normal component of the magnetic field.
 
 ## Common mistakes
 
-- **Hybrid run with boundaries** (the default model is hybrid):
+- **The inflow of the other model** (the default model is hybrid):
 
   ```text
-  ValueError: non-periodic domain boundaries are only supported by the MHDModel; got model_options=['HybridModel']
+  ValueError: Boundary type 'super-magnetofast-inflow' at 'xlower' is only supported by ['MHDModel']; got model_options=['HybridModel']
   ```
 
-  Fix: add `model_options=["MHDModel"]` (see {doc}`/user_guide/mhd_inputs`), or remove `domain_boundaries`.
+  Fix: add `model_options=["MHDModel"]` (see {doc}`/user_guide/mhd_inputs`), or use the
+  {doc}`hybrid inflow </user_guide/hybrid_boundaries>`.
 
 - **Only one side of a direction given**:
 
@@ -178,7 +180,7 @@ required for the normal component of the magnetic field.
 - **Unknown type**, for example `"wall"`:
 
   ```text
-  ValueError: Boundary type wall is not valid: it should belong to ('open', 'reflective', 'super-magnetofast-inflow')
+  ValueError: Boundary type wall is not valid: it should belong to ('open', 'reflective', 'super-magnetofast-inflow', 'super-magnetofast-hybrid-inflow')
   ```
 
 - **No `type` key**:
@@ -190,7 +192,7 @@ required for the normal component of the magnetic field.
 - **A parameter the type does not take**, e.g. `density` on an `open` boundary:
 
   ```text
-  ValueError: Boundary type 'open' at 'xlower' does not take ['density']; expected keys: []
+  ValueError: Boundary type 'open' at 'xlower' does not take ['density']; expected keys: ['damping_layer']
   ```
 
 - **A missing inflow parameter** (here `B`):
@@ -202,13 +204,13 @@ required for the normal component of the magnetic field.
 - **Inflow velocity pointing out of the domain** (here `velocity=-2.0` at `xlower`):
 
   ```text
-  ValueError: 'velocity' at inflow boundary 'xlower' must point into the domain, i.e. have a positive x component (or be a positive scalar), got -2.0
+  ValueError: 'velocity' at inflow boundary 'xlower' must point into the domain, i.e. have a positive x component (or be a positive number), got (-2.0, 0.0, 0.0)
   ```
 
 - **Negative inflow pressure** (or density):
 
   ```text
-  ValueError: 'pressure' at inflow boundary 'xlower' must be a finite positive scalar, got -1.0
+  ValueError: 'pressure' at inflow boundary 'xlower' must be > 0, got -1.0
   ```
 
 - **Initial `bx` different from the inflow `B[0]`** (here `bx=0.5` with `B[0]=0.75`):

@@ -6,9 +6,9 @@ from pyphare import cpp
 from pyphare.core import phare_utilities
 from pyphare.core.box import Box
 from pyphare.core.gridlayout import HybridGridLayoutFor
+from pyphare.core.phare_utilities import is_finite_number
 from pyphare.pharein import global_vars
-from pyphare.pharein.boundary import (
-    _is_number,
+from pyphare.pharein.boundary_checks import (
     check_inflow_normal_b,
     check_wind_populations_exist,
 )
@@ -19,7 +19,7 @@ _REQUIRED_SOURCE_KEYS = ("rate", "vth", "weight")
 def _is_3_numbers(value):
     is_sequence = isinstance(value, (tuple, list)) or np.ndim(value) == 1
     return (
-        is_sequence and len(value) == 3 and all(_is_number(number) for number in value)
+        is_sequence and len(value) == 3 and all(is_finite_number(number) for number in value)
     )
 
 
@@ -44,11 +44,11 @@ def _check_source(population_name, source, seed):
 
     rate, vth, weight = source["rate"], source["vth"], source["weight"]
     velocity = source.get("velocity", (0.0, 0.0, 0.0))
-    if not (callable(rate) or _is_number(rate)):
+    if not (callable(rate) or is_finite_number(rate)):
         raise TypeError(f"{where}: 'rate' must be a function or a number, got {rate!r}")
-    if not _is_number(vth) or vth < 0:
+    if not is_finite_number(vth) or vth < 0:
         raise ValueError(f"{where}: 'vth' must be a finite number >= 0, got {vth!r}")
-    if not _is_number(weight) or weight <= 0:
+    if not is_finite_number(weight) or weight <= 0:
         raise ValueError(
             f"{where}: 'weight' must be a finite number > 0, got {weight!r}"
         )

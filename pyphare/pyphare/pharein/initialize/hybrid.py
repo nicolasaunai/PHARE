@@ -1,10 +1,6 @@
-from ..boundary import (
-    SuperMagnetofastHybridInflowBoundary,
-    _add_face_quantity,
-    _add_face_vector,
-    damping_layers,
-    mask_layers,
-)
+from ...core.phare_utilities import remembered
+from ..boundary import add_face_quantity, add_face_vector, hybrid_inflow_faces
+from ..boundary_layers import damping_layers, mask_layers
 from .dict_populator import DictPopulator
 
 
@@ -39,23 +35,25 @@ def populateDict(sim):
 def _populate_external_field_at_inflow_faces(dp, sim):
     """The external field B0 as functions of the position, for the inflow faces: their B is the
     evolved part of the wind's field, and their E = -V x B takes the total one."""
-    if sim.external_field is None or sim.domain_boundaries is None:
+    if sim.external_field is None:
         return
+
+    # C++ asks for a component at a time, and each evaluation gives the three
+    field = remembered(sim.external_field.field)
 
     def B0_component(i):
         # a face function also takes the time: B0 is static
-        return lambda *coords_and_time: sim.external_field.field(*coords_and_time[:-1])[i]
+        return lambda *coords_and_time: field(*coords_and_time[:-1])[i]
 
     B0 = [B0_component(i) for i in range(3)]
-    for location, boundary in sim.domain_boundaries.items():
-        if isinstance(boundary, SuperMagnetofastHybridInflowBoundary):
-            path = f"simulation/grid/domain_boundaries/{location}"
-            _add_face_vector(dp, path, "external_B", B0, sim.ndim)
+    for face, _ in hybrid_inflow_faces(sim.domain_boundaries):
+        path = f"simulation/grid/domain_boundaries/{face.location}"
+        add_face_vector(dp, path, "external_B", B0, sim.ndim)
 
 
 def _populate_damping_layers(dp, sim):
     """Layers near the faces where Ohm's law raises the resistivity and the hyper-resistivity
-    (see boundary.normalize_damping_layer). Nothing is written when no face asks for one."""
+    (see boundary_layers.read_damping_layer). Nothing is written when no face asks for one."""
     layers = damping_layers(sim)
     if not layers:
         return
@@ -70,7 +68,7 @@ def _populate_damping_layers(dp, sim):
 
 def _populate_mask_layers(dp, sim):
     """Layers near the hybrid inflow faces where the solver masks the tangential B - B0, and the
-    ions of the wind populations if asked (see boundary.normalize_mask_layer). Nothing is
+    ions of the wind populations if asked (see boundary_layers.read_mask_layer). Nothing is
     written when no face asks for one."""
     layers = mask_layers(sim)
     if not layers:
@@ -85,13 +83,12 @@ def _populate_mask_layers(dp, sim):
         for key in ("face", "thickness", "strength"):
             dp.add_double(f"{path}/{i}/{key}", layer[key])
         # B0 and the wind: numbers, or functions read at the masked point and time
-        _add_face_vector(dp, f"{path}/{i}", "B0", layer["B0"], sim.ndim)
-        winds = layer.get("winds", {})
-        dp.add_size_t(f"{path}/{i}/winds/count", len(winds))
-        for j, (name, wind) in enumerate(winds.items()):
+        add_face_vector(dp, f"{path}/{i}", "B0", layer["B0"], sim.ndim)
+        dp.add_size_t(f"{path}/{i}/winds/count", len(layer["winds"]))
+        for j, (name, wind) in enumerate(layer["winds"].items()):
             dp.add_string(f"{path}/{i}/winds/{j}/population", name)
-            _add_face_quantity(dp, f"{path}/{i}/winds/{j}/density", wind["density"], sim.ndim)
-            _add_face_vector(dp, f"{path}/{i}/winds/{j}", "velocity", wind["velocity"], sim.ndim)
+            add_face_quantity(dp, f"{path}/{i}/winds/{j}/density", wind["density"], sim.ndim)
+            add_face_vector(dp, f"{path}/{i}/winds/{j}", "velocity", wind["velocity"], sim.ndim)
 
 
 def _populate_populations(dp, sim):

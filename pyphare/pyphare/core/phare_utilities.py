@@ -1,4 +1,6 @@
 import math
+import numbers
+from functools import lru_cache
 
 import numpy as np
 
@@ -60,6 +62,12 @@ def is_scalar(arg):
     return isinstance(arg, str) or not hasattr(arg, "__len__")
 
 
+def is_finite_number(arg):
+    """A finite real number, not a bool."""
+    is_real_number = isinstance(arg, numbers.Real) and not isinstance(arg, bool)
+    return is_real_number and math.isfinite(arg)
+
+
 def is_nd_array(arg):
     return isinstance(arg, np.ndarray)
 
@@ -85,6 +93,19 @@ def not_in_keywords_list(kwd_list, **kwargs):
     return wrong_kwds
 
 
+def check_keys(owner, given, required=(), optional=()):
+    """
+    refuse a dict with a key its owner does not take, or without a required one
+    """
+    expected = [*required, *optional]
+    unexpected = [key for key in given if key not in expected]
+    if unexpected:
+        raise ValueError(f"{owner} does not take {unexpected}; expected keys: {expected}")
+    for key in required:
+        if key not in given:
+            raise KeyError(f"{owner} requires '{key}'")
+
+
 def check_mandatory_keywords(mandatory_kwd_list, **kwargs):
     """
     return those of mandatory_kwd_list not found in the kwargs keys
@@ -92,6 +113,28 @@ def check_mandatory_keywords(mandatory_kwd_list, **kwargs):
     keys = list(kwargs)
     check = [(mk, mk in keys) for mk in mandatory_kwd_list]
     return [mk[0] for mk in check if mk[1] is False]
+
+
+def remembered(steady_field, max_point_sets=1024):
+    """
+    the same function of the coordinates (one array per direction, all of the same shape), computed
+    once per set of points.
+    C++ asks for the fields of a face each time it fills ghosts, always on the nodes of the same
+    patches. The sets that are the least recently used are dropped: those of patches that are gone.
+    Not for a function that depends on anything else than the coordinates, as the time.
+    """
+
+    @lru_cache(maxsize=max_point_sets)
+    def at_point_set(shape, *coordinates_as_bytes):
+        values = steady_field(*(np.frombuffer(c).reshape(shape) for c in coordinates_as_bytes))
+        values.flags.writeable = False  # they are given again
+        return values
+
+    def at(*coordinates):
+        coordinates = [np.asarray(c, dtype=np.float64) for c in coordinates]  # as frombuffer reads
+        return at_point_set(coordinates[0].shape, *(c.tobytes() for c in coordinates))
+
+    return at
 
 
 def fp_equal(a, b, atol=1e-6):
