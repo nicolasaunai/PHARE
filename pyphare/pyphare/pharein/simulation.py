@@ -870,13 +870,6 @@ def checker(func):
         nu, hyper_mode = check_hyper_resistivity(**kwargs)
         kwargs["hyper_resistivity"] = nu
         kwargs["hyper_mode"] = hyper_mode
-        boundary_checks.warn_if_damping_layer_unstable(
-            kwargs["domain_boundaries"],
-            getattr(time_stepper, "time_step", None),
-            dl,
-            kwargs["resistivity"],
-            nu,
-        )
 
         kwargs["dry_run"] = kwargs.get(
             "dry_run", os.environ.get("PHARE_DRY_RUN", "0") == "1"

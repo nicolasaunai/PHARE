@@ -8,6 +8,7 @@ import pyphare.pharein as ph
 from pyphare.pharein import global_vars
 from pyphare.pharein.hybrid_time_step import (
     check_dissipation,
+    damping_layers_dissipation_number,
     dissipation_number_range,
 )
 from pyphare.simulator.simulator import Simulator
@@ -25,6 +26,16 @@ def declare_simulation(ndim=2, **kwargs):
         hyper_resistivity=0.0,
     )
     return ph.Simulation(**{**settings, **kwargs})
+
+
+NOVEMBER = dict(dl=(0.2, 0.2), time_step=0.005)
+
+
+def damped_outflow(**layer):
+    return {
+        "xlower": {"type": "open"},
+        "xupper": {"type": "open", "damping_layer": {"thickness": 5, **layer}},
+    }
 
 
 def limiter_coefficient(**kwargs):
@@ -174,6 +185,34 @@ class DissipationTest(unittest.TestCase):
         sim.model.model_dict["bx"] = never_read
         for number in dissipation_number_range(sim):
             self.assertAlmostEqual(number, 0.8)
+
+    @data(
+        (dict(resistivity=0.5), dict(eta_max=1.0), 0.4 + 0.8),
+        (dict(hyper_resistivity=0.001), dict(nu_max=0.002), 0.64 + 1.28),
+        (dict(hyper_resistivity=0.001), dict(eta_max=1.0, nu_max=0.002), 0.64 + 0.8 + 1.28),
+        # November 2026: blew up in 55 steps, and held 2000 with half of this nu or none of it
+        (dict(NOVEMBER, hyper_resistivity=0.01), dict(eta_max=0.5), 2.0 + 0.5),
+        (dict(NOVEMBER, hyper_resistivity=0.005), dict(eta_max=0.5), 1.0 + 0.5),
+        (dict(NOVEMBER), dict(eta_max=0.5), 0.5),
+    )
+    @unpack
+    def test_a_damping_layer_adds_to_the_plasma_at_its_face(self, deck, layer, expected):
+        sim = self.declare_run(**deck, domain_boundaries=damped_outflow(**layer))
+        self.assertAlmostEqual(damping_layers_dissipation_number(sim), expected)
+
+    def test_the_hyper_resistivity_of_a_damping_layer_takes_the_field_at_the_face(self):
+        """In mode 'spatial'. |B| = 1 at the damped face, 3 elsewhere"""
+        sim = self.declare_run(
+            b=(lambda x, y: np.where(x > 1.9, 1.0, 3.0), 0.0, 0.0),
+            populations={"protons": {"density": 0.9}},
+            hyper_mode="spatial",
+            domain_boundaries=damped_outflow(nu_max=0.001),
+        )
+        self.assertAlmostEqual(damping_layers_dissipation_number(sim), 0.64 * (1 / 1.0 + 1))
+
+    def test_a_damping_layer_above_the_boundary_warns_and_is_not_refused(self):
+        with self.assertWarnsRegex(UserWarning, "reaches 2.4,.*damping layer"):
+            check_dissipation(self.declare_run(domain_boundaries=damped_outflow(eta_max=3.0)))
 
     def test_warns_then_refuses_a_too_resistive_mantle(self):
         def run_with(number):

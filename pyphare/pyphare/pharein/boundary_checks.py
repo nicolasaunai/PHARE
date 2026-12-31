@@ -13,7 +13,7 @@ from .boundary import (
     SuperMagnetofastInflowBoundary,
     hybrid_inflow_faces,
 )
-from .boundary_layers import check_layers, faces_with
+from .boundary_layers import check_layers
 from .face import Face
 
 
@@ -168,56 +168,3 @@ def warn_hybrid_open_faces_need_super_fast_outflow(boundaries):
             f"near the face drops (20-40 % measured) and a thinning wave runs into the box",
             stacklevel=2,
         )
-
-
-def warn_if_damping_layer_unstable(
-    boundaries, time_step, dl, eta, nu, eta_limit=0.003, nu_limit=2.0
-):
-    """Warn when η or ν at a face with a damping layer (background + layer maximum) may make the
-    run unstable on level 0.
-
-    η: measured limit, not the diffusion estimate. A uniform η blew up a 2D periodic box (dx 0.2,
-    flow along B, ppc 100) at η dt/dx² = 0.0063 and was stable at 0.0031 (kaa, 2026-11-30), 40
-    times below the explicit diffusion limit: warn above
-
-        η dt / min(dx)²  >  0.003       (one 2D data set: a rough bound)
-
-    ν: explicit hyper-diffusion estimate for a forward-Euler-like step, only a necessary
-    condition (PHARE's predictor-corrector is not forward Euler; stable at 1.6 and 2 on kaa):
-
-        ν dt (Σ 4/dx²)²  >  2
-
-    Each finer level halves dx and dt: η gets 2 times closer to its limit, ν 8 times (4 times less
-    in hyper_mode "spatial", which divides ν by 4 per level). Returns True if it warned."""
-    if time_step is None:
-        return False
-    k2 = sum(4.0 / d**2 for d in dl)
-    warned = False
-    for face, _, layer in faces_with("damping_layer", boundaries):
-        eta_face = eta + layer["eta_max"]
-        nu_face = nu + layer["nu_max"]
-        for name, value, number, limit, what in (
-            (
-                "η",
-                eta_face,
-                eta_face * time_step / min(dl) ** 2,
-                eta_limit,
-                "η dt/dx² above the measured limit",
-            ),
-            (
-                "ν",
-                nu_face,
-                nu_face * time_step * k2 * k2,
-                nu_limit,
-                "ν dt (Σ4/dx²)² above the explicit hyper-diffusion estimate",
-            ),
-        ):
-            if number > limit:
-                warnings.warn(
-                    f"damping layer at '{face.location}': {name} = {value:g} at the face gives "
-                    f"{what}: {number:.2g} > {limit:g} (dt = {time_step:g}, dl = {list(dl)}). "
-                    f"The run may blow up: lower the maximum, or dt",
-                    stacklevel=2,
-                )
-                warned = True
-    return warned

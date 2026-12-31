@@ -89,28 +89,6 @@ class TestOpenFaces(unittest.TestCase):
         self.assertEqual([], self._open_face_warnings({}, ["HybridModel"]))
 
 
-class TestDampingLayerStability(unittest.TestCase):
-    def test_unstable_layer_warns(self):
-        def warned(layer, dt, dl, eta=0.0, nu=0.01):
-            face = resolve_face("xupper", {"type": "open", "damping_layer": layer})
-            with warnings.catch_warnings(record=True):
-                warnings.simplefilter("always")
-                return boundary_checks.warn_if_damping_layer_unstable(
-                    {"xupper": face}, dt, dl, eta, nu
-                )
-
-        # ν: dx 0.2, dt 0.005, 2D: 0.1 * 0.005 * 200² = 20 > 2
-        self.assertTrue(warned({"thickness": 10, "nu_max": 0.09}, 0.005, [0.2, 0.2]))
-        # ν: dx 1, dt 0.1 (Daughton T6): 0.1 * 0.1 * 8² = 0.64, fine
-        self.assertFalse(warned({"thickness": 5, "nu_max": 0.09}, 0.1, [1.0, 1.0]))
-        # η: the run that blew up in 40 iterations: 0.5 * 0.005 / 0.04 = 0.0625 > 0.003
-        self.assertTrue(warned({"thickness": 10, "eta_max": 0.5}, 0.005, [0.2, 0.2]))
-        # η: the stable layer run of kaa: 0.05 * 0.005 / 0.04 = 0.00625 > 0.003 (conservative)
-        self.assertTrue(warned({"thickness": 10, "eta_max": 0.05}, 0.005, [0.2, 0.2]))
-        # η: 0.5 at dt 0.0001: 0.00125, fine
-        self.assertFalse(warned({"thickness": 10, "eta_max": 0.5}, 0.0001, [0.2, 0.2]))
-
-
 class TestSimulationChecksItsFaces(unittest.TestCase):
     """With its time step, mesh and interpolation order."""
 
