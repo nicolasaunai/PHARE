@@ -125,12 +125,6 @@ namespace amr
         virtual void fillFluxBorders(IonsT& ions, level_t& level, double const fillTime)    = 0;
         virtual void fillDensityBorders(IonsT& ions, level_t& level, double const fillTime) = 0;
 
-        // apply the particle boundary conditions that act at this moment of the step
-        virtual void applyParticleBoundaryConditions(IonsT& ions, level_t& level,
-                                                     double const time,
-                                                     core::ParticleBoundaryStage const stage)
-            = 0;
-
         // ghost nodes of the total ion charge density and charge flux: same-level copies, coarse
         // values refined in space and time on level ghosts, boundary conditions beyond physical
         // faces. Then the flux is averaged to the E nodes, for Ohm (#1577)

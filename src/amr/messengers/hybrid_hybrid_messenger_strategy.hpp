@@ -18,6 +18,7 @@
 #include "amr/types/amr_types.hpp"
 #include "amr/messengers/messenger_info.hpp"
 #include "amr/resources_manager/amr_utils.hpp"
+#include "amr/resources_manager/level_ghost_ownerships.hpp"
 #include "amr/messengers/hybrid_messenger_info.hpp"
 #include "amr/messengers/hybrid_messenger_strategy.hpp"
 #include "amr/data/field/refine/magnetic_refine_patch_strategy.hpp"
@@ -31,7 +32,6 @@
 #include "amr/data/field/coarsening/default_field_coarsener.hpp"
 #include "amr/data/particles/particles_variable_fill_pattern.hpp"
 #include "amr/data/field/time_interpolate/field_linear_time_interpolate.hpp"
-#include "amr/data/particles/particle_boundary_patch_strategy.hpp"
 
 #include <SAMRAI/hier/IntVector.h>
 #include <SAMRAI/hier/Patch.h>
@@ -113,15 +113,17 @@ namespace amr
         static constexpr std::size_t rootLevelNumber = 0;
 
 
-        HybridHybridMessengerStrategy(std::shared_ptr<ResourcesManagerT> const& manager,
-                                      std::shared_ptr<BoundaryManagerT> const& boundaryManager,
-                                      int const firstLevel,
-                                      RefinementConfig const& refinementConfig = {})
+        HybridHybridMessengerStrategy(
+            std::shared_ptr<ResourcesManagerT> const& manager,
+            std::shared_ptr<BoundaryManagerT> const& boundaryManager,
+            std::shared_ptr<LevelGhostOwnerships<GridLayoutT> const> const& levelGhostOwnerships,
+            int const firstLevel, RefinementConfig const& refinementConfig = {})
 
             : HybridMessengerStrategy<HybridModel>{stratName}
             , resourcesManager_{manager}
             , boundaryManager_{boundaryManager}
             , firstLevel_{firstLevel}
+            , levelGhostOwnerships_{levelGhostOwnerships}
         {
             makeRefineOperators_(refinementConfig);
 
@@ -321,12 +323,6 @@ namespace amr
                 copyLevelGhostOldToPushable_(*level, model);
             }
 
-            // the new patches start without a stock (regrid only copies the domain particles,
-            // and a refined level's pushable level ghosts were just replaced), so draw it again
-            if (levelNumber != rootLevelNumber or isRegriddingL0)
-                applyParticleBoundaryConditions(hybridModel.state.ions, *level, initDataTime,
-                                                core::ParticleBoundaryStage::Init);
-
             // levelGhostNew will be refined in next firstStep
 
             // after filling the new level with the regrid schedule, some
@@ -385,10 +381,6 @@ namespace amr
             // levelGhostParticles will be pushed during the advance phase
             // they need to be identical to levelGhostParticlesOld before advance
             copyLevelGhostOldToPushable_(level, model);
-
-            // then the stock beyond the inflow faces is added to them
-            applyParticleBoundaryConditions(static_cast<HybridModel&>(model).state.ions, level,
-                                            initDataTime, core::ParticleBoundaryStage::Init);
         }
 
 
@@ -431,33 +423,6 @@ namespace amr
             for (auto patch : resourcesManager_->enumerate(level, ions))
                 for (auto& pop : ions)
                     pop.patchGhostParticles().clear();
-        }
-
-
-
-        /**
-         * @brief Apply the particle boundary conditions that act at this moment of the step, for
-         * every population, on every patch of @p level.
-         *
-         * On a refined level only the conditions that say so act (actsOnRefinedLevels): there,
-         * levelGhostParticles also holds the particles split from the coarser level, and an
-         * inflow stock lives beyond the face, where no split particle is.
-         */
-        void applyParticleBoundaryConditions(IonsT& ions, level_t& level, double const time,
-                                             core::ParticleBoundaryStage const stage) override
-        {
-            PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::applyParticleBoundaryConditions");
-
-            assert(partBoundaryStrats_.size() == ions.size());
-            auto const& ownership = levelGhostOwnership_.at(level.getLevelNumber());
-            for (auto& patch : level)
-                for (std::size_t i = 0; i < ions.size(); ++i)
-                {
-                    // the strategies were made in the order of the populations
-                    assert(partBoundaryStrats_[i]->populationName() == ions[i].name());
-                    partBoundaryStrats_[i]->apply(*patch, stage, time,
-                                                  ownership.at(patch->getGlobalId()));
-                }
         }
 
 
@@ -553,8 +518,7 @@ namespace amr
                     {
                         // levelGhostParticlesOld and New, those this patch owns, with (1-alpha)
                         // and alpha coefs, respectively
-                        auto const& ownership = levelGhostOwnership_.at(level.getLevelNumber())
-                                                    .at(patch->getGlobalId());
+                        auto const& ownership = levelGhostOwnerships_->of(*patch);
                         core::depositOwned(interpolate_, pop.levelGhostParticlesOld(),
                                            particleDensity, flux, layout, ownership, 1. - alpha);
                         core::depositOwned(interpolate_, pop.levelGhostParticlesNew(),
@@ -565,16 +529,14 @@ namespace amr
         }
 
 
-        // at level initialization, each patch deposits the levelGhostParticlesOld it owns, from
-        // the ownership built with the level's schedules
+        // at level initialization, each patch deposits the levelGhostParticlesOld it owns
         void depositLevelGhostParticlesOld(IonsT& ions, level_t& level) override
         {
-            auto const& ownership = levelGhostOwnership_.at(level.getLevelNumber());
             for (auto& patch : resourcesManager_->enumerate(level, ions))
             {
                 auto const layout = layoutFromPatch<GridLayoutT>(*patch);
                 core::depositParticles(ions, layout, interpolate_,
-                                       core::LevelGhostDeposit{ownership.at(patch->getGlobalId())});
+                                       core::LevelGhostDeposit{levelGhostOwnerships_->of(*patch)});
             }
         }
 
@@ -652,9 +614,9 @@ namespace amr
 
             // the copy dropped the stock beyond the inflow faces: draw it again. Same time as the
             // last Refill of the cycle, so the same particles (draws are keyed by time)
-            applyParticleBoundaryConditions(hybridModel.state.ions, level,
-                                            afterPushCoarseTime_[level.getLevelNumber()],
-                                            core::ParticleBoundaryStage::Refill);
+            hybridModel.applyParticleBoundaryConditions(
+                level, core::ParticleBoundaryStage::Refill,
+                afterPushCoarseTime_[level.getLevelNumber()]);
         }
 
 
@@ -719,10 +681,6 @@ namespace amr
             // values would leak into the interior.
             magMaxRootRefiners_.fill(B, levelNumber, initDataTime);
 
-            // first draw of the stock beyond the inflow faces
-            applyParticleBoundaryConditions(hybridModel.state.ions, level, initDataTime,
-                                            core::ParticleBoundaryStage::Init);
-
             // J ghosts need no filling here: J is computed locally by Ampere on
             // physical+1, exactly the layer the Ohm laplacian reads.
             //
@@ -782,13 +740,6 @@ namespace amr
         void buildSameLevelSchedules_(hierarchy_ptr const& hierarchy, int const levelNumber)
         {
             auto const level = hierarchy->getPatchLevel(levelNumber);
-
-            auto& ownership = levelGhostOwnership_[levelNumber];
-            ownership       = makeLevelGhostOwnershipOfLevel<GridLayoutT>(*hierarchy, levelNumber);
-            PHARE_DEBUG_DO(checkLevelGhostOwnership<GridLayoutT>(
-                               *hierarchy, *level, [&](auto const& patch) -> auto const& {
-                                   return ownership.at(patch.getGlobalId());
-                               });)
 
             magPatchGhostsRefineSchedules[levelNumber]
                 = BalgoPatchGhost.createSchedule(level, &magneticRefinePatchStrategy_);
@@ -880,7 +831,6 @@ namespace amr
         // what buildSameLevelSchedules_ made for a level other than the root
         void removeSameLevelSchedules_(int const levelNumber)
         {
-            levelGhostOwnership_.erase(levelNumber);
             magPatchGhostsRefineSchedules.erase(levelNumber);
             elecPatchGhostsRefineSchedules.erase(levelNumber);
             patchGhostRefluxedSchedules.erase(levelNumber);
@@ -991,7 +941,6 @@ namespace amr
                 info->modelIonChargeFlux, vecFieldRefineOp_, info->modelIonChargeFlux,
                 nonOverwriteInteriorTFfillPattern);
 
-            registerParticleBoundaryStrategies_(info);
         }
 
 
@@ -1025,39 +974,6 @@ namespace amr
             return patchStrat;
         }
 
-
-
-
-        /**
-         * @brief Create one ParticleBoundaryPatchStrategy per ion population.
-         *
-         * HybridModel fills info->patchGhostParticles (population names), info->sumBorderFields
-         * (their particle densities) and info->ghostFlux (their fluxes) in the same population
-         * order, so index i of the three lists is the same population.
-         *
-         * @param info the messenger info given by the model.
-         */
-        void registerParticleBoundaryStrategies_(std::unique_ptr<HybridMessengerInfo> const& info)
-        {
-            auto const& popNames = info->patchGhostParticles;
-            if (info->sumBorderFields.size() != popNames.size()
-                or info->ghostFlux.size() != popNames.size())
-                throw std::runtime_error("registerParticleBoundaryStrategies_: expected one "
-                                         "density and one flux per population");
-
-            partBoundaryStrats_.clear(); // registerQuantities must be idempotent
-            partBoundaryStrats_.reserve(popNames.size());
-            for (std::size_t i = 0; i < popNames.size(); ++i)
-            {
-                auto const [particlesId, densityId, fluxId] = resourcesManager_->getIDsList(
-                    popNames[i], info->sumBorderFields[i], info->ghostFlux[i]);
-
-                auto strat = std::make_shared<ParticleBoundaryPatchStrategyT>(*boundaryManager_,
-                                                                              popNames[i]);
-                strat->registerIDs(particlesId, densityId, fluxId);
-                partBoundaryStrats_.push_back(std::move(strat));
-            }
-        }
 
 
 
@@ -1400,11 +1316,8 @@ namespace amr
         RefOp_ptr levelGhostParticlesOldOp_{std::make_shared<CoarseToFineRefineOpOld>()};
         RefOp_ptr levelGhostParticlesNewOp_{std::make_shared<CoarseToFineRefineOpNew>()};
 
-        // per level and patch, the level ghost particles the patch deposits: split from the coarser
-        // level, or the stock beyond an inflow face (the only ones of the root level)
-        std::map<int, std::map<SAMRAI::hier::GlobalId,
-                               core::LevelGhostOwnership<GridLayoutT::dimension>>>
-            levelGhostOwnership_;
+        // the level ghost particles each patch deposits (those of the model)
+        std::shared_ptr<LevelGhostOwnerships<GridLayoutT> const> levelGhostOwnerships_;
 
 
         //! to grab particle leaving neighboring patches and inject into domain
@@ -1465,12 +1378,6 @@ namespace amr
         using FieldRefinePatchStrategyT = FieldRefinePatchStrategy<FieldDataT, BoundaryManagerT>;
         std::shared_ptr<FieldRefinePatchStrategyT> ionDensityPatchStrat_;
         std::shared_ptr<VectorFieldRefinePatchStrategyT> ionChargeFluxPatchStrat_;
-
-        using ParticleBoundaryPatchStrategyT
-            = ParticleBoundaryPatchStrategy<GridLayoutT, GridT, BoundaryManagerT>;
-        using ParticleBoundaryPatchStrategyList
-            = std::vector<std::shared_ptr<ParticleBoundaryPatchStrategyT>>;
-        ParticleBoundaryPatchStrategyList partBoundaryStrats_; //!< one per ion population
     };
 
 

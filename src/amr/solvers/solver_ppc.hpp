@@ -273,6 +273,7 @@ private:
             make_boxes(hierarchy, level, model);
             prepareIonBirths_(boxing[levelNumber], model.state.ions);
         }
+        model.levelGhostOwnerships->update(hierarchy, levelNumber);
         return *level;
     }
 
@@ -817,7 +818,7 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
     for (auto const stage : stages)
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::particleBC");
-        fromCoarser.applyParticleBoundaryConditions(ions, level, newTime, stage);
+        model.applyParticleBoundaryConditions(level, stage, newTime);
     }
     {
         PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::fillFluxBorders");
@@ -847,7 +848,7 @@ void SolverPPC<HybridModel, AMR_Types>::moveIons_(level_t& level, HybridModel& m
         {
             // must come before fillIonGhostParticles, which empties patchGhostParticles
             PHARE_LOG_SCOPE(1, "SolverPPC::moveIons::particleBC::Leavers");
-            fromCoarser.applyParticleBoundaryConditions(ions, level, newTime, Stage::Leavers);
+            model.applyParticleBoundaryConditions(level, Stage::Leavers, newTime);
         }
 
         fromCoarser.fillIonGhostParticles(ions, level, newTime);

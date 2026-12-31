@@ -62,6 +62,7 @@ namespace solver
 
             hybridModel.initializeExternalField(amr_types::getLevel(*hierarchy, levelNumber),
                                                 initDataTime);
+            hybridModel.levelGhostOwnerships->update(*hierarchy, levelNumber);
 
             if (isRootLevel(levelNumber))
             {
@@ -90,6 +91,7 @@ namespace solver
             auto& level = amr_types::getLevel(*hierarchy, 0);
             model.initialize(level);
             messenger.fillRootGhosts(model, level, time);
+            drawIonsBeyondInflowFaces_(level, model, time);
             keepOwnedParticles_(hierarchy, 0, level, model);
             model.removeIonsInsidePlanet(level);
             depositMoments_(0, level, model, messenger, time);
@@ -111,6 +113,7 @@ namespace solver
                                          "its old level");
             auto& level = amr_types::getLevel(*hierarchy, 0);
             messenger.regrid(hierarchy, 0, oldLevel, model, time);
+            drawIonsBeyondInflowFaces_(level, model, time);
             fillIonMomentGhosts_(hierarchy, level, model, messenger, time);
             keepOwnedParticles_(hierarchy, 0, level, model);
             computeJ_(level, model, time);
@@ -146,6 +149,7 @@ namespace solver
         void finishRefined_(hierarchy_ptr const& hierarchy, int const levelNumber, auto& level,
                             HybridModel& model, HybridMessenger& messenger, double const time)
         {
+            drawIonsBeyondInflowFaces_(level, model, time);
             keepOwnedParticles_(hierarchy, levelNumber, level, model);
             model.removeIonsInsidePlanet(level);
             depositMoments_(levelNumber, level, model, messenger, time);
@@ -153,6 +157,13 @@ namespace solver
             computeJ_(level, model, time);
             setElectricFieldInsidePlanet(level, model);
             messenger.prepareStep(model, level, time);
+        }
+
+        // the new patches have none: initLevel and regrid give the ions of the domain, and those
+        // split from the coarser level
+        void drawIonsBeyondInflowFaces_(auto& level, HybridModel& model, double const time)
+        {
+            model.applyParticleBoundaryConditions(level, core::ParticleBoundaryStage::Init, time);
         }
 
         // the level ghost particles complete the domain nodes, border included, but not the
@@ -206,8 +217,8 @@ namespace solver
             // add what the physical faces give to the moments (the stock beyond an inflow or
             // open face, the mirror of a reflective face), as the solver does after each push.
             // On a refined level, only the conditions that act there (actsOnRefinedLevels).
-            messenger.applyParticleBoundaryConditions(ions, level, time,
-                                                      core::ParticleBoundaryStage::Moments);
+            model.applyParticleBoundaryConditions(level, core::ParticleBoundaryStage::Moments,
+                                                  time);
 
             // nodes on ghost box overlaps lack the neighbours' contributions: += them
             messenger.fillFluxBorders(ions, level, time);

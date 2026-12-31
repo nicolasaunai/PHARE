@@ -61,26 +61,22 @@ public:
     using vecfield_data_type
         = TensorFieldData<1, GridLayoutT, GridT, typename boundary_type::physical_quantity_type>;
 
-    ParticleBoundaryPatchStrategy(BoundaryManagerT& boundaryManager, std::string populationName)
+    /**
+     * @param boundaryManager knows the condition of each boundary.
+     * @param populationName the population served.
+     * @param particlesId patch data id of the population's particles (ParticlesData).
+     * @param densityId patch data id of the population's particle density.
+     * @param fluxId patch data id of the population's flux.
+     */
+    ParticleBoundaryPatchStrategy(BoundaryManagerT& boundaryManager, std::string populationName,
+                                  int const particlesId, int const densityId, int const fluxId)
         : boundaryManager_{boundaryManager}
         , populationName_{std::move(populationName)}
+        , particlesId_{particlesId}
+        , densityId_{densityId}
+        , fluxId_{fluxId}
     {
     }
-
-    /**
-     * @brief Register the SAMRAI patch data ids of the population.
-     * @param particlesId id of the population's particles (ParticlesData).
-     * @param densityId id of the population's particle density.
-     * @param fluxId id of the population's flux.
-     */
-    void registerIDs(int const particlesId, int const densityId, int const fluxId)
-    {
-        particlesId_ = particlesId;
-        densityId_   = densityId;
-        fluxId_      = fluxId;
-    }
-
-    NO_DISCARD std::string const& populationName() const { return populationName_; }
 
     /**
      * @brief Apply, on @p patch, the boundary conditions that act at this moment of the step.
@@ -97,8 +93,6 @@ public:
     void apply(SAMRAI::hier::Patch const& patch, core::ParticleBoundaryStage const stage,
                double const time, core::LevelGhostOwnership<dimension> const& ghostOwnership)
     {
-        assertIDsSet_();
-
         forEachPhysicalBoundaryBox<dimension>(
             patch, ghostWidth_, boundaryManager_, [&](boundary_box_type const& boundaryBox) {
                 auto const condition      = getCondition_(boundaryBox);
@@ -125,12 +119,6 @@ public:
     }
 
 private:
-    void assertIDsSet_() const
-    {
-        assert(particlesId_ >= 0 && densityId_ >= 0 && fluxId_ >= 0
-               && "ParticleBoundaryPatchStrategy: IDs must be registered before use");
-    }
-
     /** @brief The particle boundary condition of the population on the boundary of
      *  @p boundaryBox. */
     std::shared_ptr<boundary_condition_type>
@@ -153,17 +141,16 @@ private:
         return *particles;
     }
 
-    BoundaryManagerT& boundaryManager_; //!< a reference to the boundary manager
-    std::string populationName_;        //!< the population this strategy serves
+    BoundaryManagerT& boundaryManager_;
+    std::string populationName_;
+    int particlesId_;
+    int densityId_;
+    int fluxId_;
 
     //! width of the particle ghost layer, the layer the boundary conditions act on
     SAMRAI::hier::IntVector const ghostWidth_{
         SAMRAI::tbox::Dimension{static_cast<unsigned short>(dimension)},
         static_cast<int>(GridLayoutT::options.particle_ghost_width)};
-
-    int particlesId_ = -1; //!< patch data id of the population's particles
-    int densityId_   = -1; //!< patch data id of the population's particle density
-    int fluxId_      = -1; //!< patch data id of the population's flux
 };
 
 } // namespace PHARE::amr

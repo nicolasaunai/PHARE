@@ -7,12 +7,14 @@
 #include "amr/physical_models/external_field_manager.hpp"
 #include "amr/physical_models/ion_tally_restart.hpp"
 #include "amr/physical_models/physical_model.hpp"
+#include "amr/resources_manager/level_ghost_ownerships.hpp"
 #include "amr/resources_manager/resources_manager.hpp"
 #include "amr/physical_models/hybrid_lazy_moments.hpp"
 
 #include "core/boundary/boundary_manager.hpp"
 #include "core/data/ions/particle_initializers/particle_initializer_factory.hpp"
 #include "core/def.hpp"
+#include "core/logger.hpp"
 #include "core/models/hybrid_state.hpp"
 #include "core/models/planet.hpp"
 
@@ -67,9 +69,14 @@ public:
     std::shared_ptr<resources_manager_type> resourcesManager;
     std::shared_ptr<boundary_manager_type> boundaryManager;
 
+    //! shared with the messenger that has this model as its coarse one
+    std::shared_ptr<amr::LevelGhostOwnerships<GridLayoutT>> levelGhostOwnerships
+        = std::make_shared<amr::LevelGhostOwnerships<GridLayoutT>>();
+
     // the ion moments of the outputs: the momentum tensors, which only they need, and the densities
     // and fluxes of redrawn ions
-    amr::HybridLazyMoments<resources_manager_type, Ions, GridLayoutT> lazyMoments;
+    amr::HybridLazyMoments<resources_manager_type, Ions, GridLayoutT> lazyMoments{
+        levelGhostOwnerships};
 
 
     void initialize(level_t& level) override;
@@ -160,19 +167,19 @@ public:
     }
 
     /**
-     * @brief Adds what the physical faces give to the density and flux of each population, once its
-     * particles are deposited and before the border sums, as the time loop does.
-     * @param ghostOwnership by patch, the ghost cells whose ions it deposits
+     * @brief Applies the conditions of the physical faces that act at this moment of the step on
+     * the particles, or the density and flux, of each population.
      */
-    void completeMomentsAtPhysicalFaces(level_t& level, double const time,
-                                        auto const& ghostOwnership)
+    void applyParticleBoundaryConditions(level_t& level, core::ParticleBoundaryStage const stage,
+                                         double const time)
     {
+        PHARE_LOG_SCOPE(1, "HybridModel::applyParticleBoundaryConditions");
+
         for (auto const& pop : state.ions)
         {
             auto faces = particleFacesOf_(pop);
             for (auto const& patch : level)
-                faces.apply(*patch, core::ParticleBoundaryStage::Moments, time,
-                            ghostOwnership.at(patch->getGlobalId()));
+                faces.apply(*patch, stage, time, levelGhostOwnerships->of(*patch));
         }
     }
 
@@ -230,10 +237,8 @@ private:
     {
         auto const [particlesId, densityId, fluxId] = resourcesManager->getIDsList(
             pop.name(), pop.particleDensity().name(), pop.flux().name());
-        amr::ParticleBoundaryPatchStrategy<GridLayoutT, Grid_t, boundary_manager_type> faces{
-            *boundaryManager, pop.name()};
-        faces.registerIDs(particlesId, densityId, fluxId);
-        return faces;
+        return amr::ParticleBoundaryPatchStrategy<GridLayoutT, Grid_t, boundary_manager_type>{
+            *boundaryManager, pop.name(), particlesId, densityId, fluxId};
     }
 
     std::unique_ptr<IonTallyRestart<Ions>> absorbedIonsRestart_; // with a planet only
