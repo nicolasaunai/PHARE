@@ -15,10 +15,12 @@ namespace PHARE::core
  * @brief Particle boundary condition for an outflow boundary (hybrid side of the "open" type):
  * particles leave, nothing comes back.
  *
- * Leavers. The condition does not touch the particles. The ion updater already does the work at
- * the real push: a domain particle that crosses the face lands in a ghost cell beyond it, which
- * is not in the non-level-ghost box (nothing beyond a physical face is), so it is erased with the
- * other particles that left the domain, and it is not deposited. Nothing is kept beyond the face.
+ * Leavers. The ion updater does the work at the real push: a domain particle that crosses the face
+ * lands in a ghost cell beyond it, which is not in the non-level-ghost box (nothing beyond a
+ * physical face is), so it is erased with the other particles that left the domain, and it is not
+ * deposited. One case is left to this condition: a stock particle of an inflow face next to this
+ * one, which drifts along that face and beyond this one. The updater keeps it, for it is still in a
+ * ghost cell. Refill erases it, or it could come back in. Nothing is kept beyond the face.
  *
  *              ghost │ domain
  *        erased  x <─┼── o     real push: the updater drops it (IonUpdater::updateAndDepositAll_)
@@ -47,8 +49,8 @@ namespace PHARE::core
  * On a refined level too: the face nodes are completed after the level ghost particles are
  * deposited (SolverPPC::moveIons_), so their part of a cut node is scaled as well.
  *
- * Not done here: the momentum tensor (deposited elsewhere, for diagnostics). The damping layer near the face is on the field
- * side: DampingLayer in core/numerics/ohm/ohm.hpp.
+ * Not done here: the momentum tensor (deposited elsewhere, for diagnostics). The damping layer near
+ * the face is on the field side: DampingLayer in core/numerics/ohm/ohm.hpp.
  */
 template<typename ParticleArrayT, typename FieldT, typename GridLayoutT>
 class ParticleBoundaryConditionOutflow
@@ -77,10 +79,11 @@ public:
     //! number of nodes, from the face, whose shape crosses the face
     static constexpr std::size_t cutNodes = interp_order == 1 ? 1 : 2;
 
-    /** @brief Outflow acts after each deposit: PredictedMoments and Moments. */
+    /** @brief Outflow acts after the real push, then after each deposit. */
     bool actsAt(ParticleBoundaryStage const stage) const override
     {
-        return stage == ParticleBoundaryStage::PredictedMoments
+        return stage == ParticleBoundaryStage::Refill
+               or stage == ParticleBoundaryStage::PredictedMoments
                or stage == ParticleBoundaryStage::Moments;
     }
 
@@ -95,6 +98,11 @@ public:
                BoundaryLocation const location, Box<int, dimension> const& ghostBox,
                GridLayoutT const& gridLayout, double const /*time*/) override
     {
+        if (stage == ParticleBoundaryStage::Refill)
+        {
+            data.levelGhostParticles.erase_in(ghostBox);
+            return;
+        }
         if (!actsAt(stage) or !isFaceBox(ghostBox, gridLayout.AMRBox()))
             return;
 

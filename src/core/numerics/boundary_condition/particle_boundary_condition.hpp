@@ -57,7 +57,7 @@ enum class ParticleBoundaryConditionType : int {
  *     PredictedRefill draw a temp stock at    -                       -
  *                     the new time
  *     PredictedMoments deposit the temp stock complete the face nodes make rho and F symmetric
- *     Refill          draw the stock (or take -                       -
+ *     Refill          draw the stock (or take erase the ions there    -
  *                     the temp one)
  *     Moments         deposit the stock       complete the face nodes make rho and F symmetric
  *     Leavers         erase the strays        -                       mirror leavers, give them
