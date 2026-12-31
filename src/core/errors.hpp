@@ -67,12 +67,16 @@ public:
 
     NO_DISCARD bool any() { return errors.size() > 0; }
 
+    //! the first one logged, the others may be its consequences. Empty if there is none
+    NO_DISCARD std::string const& first() const { return first_; }
 
     void log(std::string const key, std::string const val)
     {
         if (!errors.count(key))
         {
             std::cerr << key << " :" << val << std::endl;
+            if (!any())
+                first_ = key + " :" + val;
             errors.emplace(key, val);
             error_count.emplace(key, 0);
         }
@@ -82,6 +86,7 @@ public:
 
 
 private:
+    std::string first_;
     std::unordered_map<std::string, std::string> errors;
     std::unordered_map<std::string, std::size_t> error_count;
 };

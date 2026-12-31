@@ -321,7 +321,8 @@ private:
         }
         // a rate may be refused on one rank only: the others must not go on and wait for it
         if (mpi::any_errors())
-            throw std::runtime_error("SolverPPC: the rate of an ion source was refused");
+            throw std::runtime_error("SolverPPC: the rate of an ion source was refused: "
+                                     + mpi::first_error());
     }
 
 }; // end solverPPC
@@ -855,7 +856,8 @@ void SolverPPC<HybridModel, AMR_Types>::pushIons_(level_t& level, HybridModel& m
         PHARE_LOG_ERROR(ex());
     }
     if (mpi::any_errors())
-        throw core::DictionaryException{}("ID", "Updater::updatePopulations");
+        throw core::DictionaryException{}("ID", "Updater::updatePopulations")("reason",
+                                                                              mpi::first_error());
 }
 
 

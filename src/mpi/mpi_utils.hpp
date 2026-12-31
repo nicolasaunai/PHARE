@@ -33,6 +33,11 @@ NO_DISCARD double sum(double const local);
 
 NO_DISCARD bool any(bool);
 NO_DISCARD bool any_errors();
+
+// the same on every rank: the first error of the lowest rank that has one, empty if none has.
+// Collective
+NO_DISCARD std::string first_error();
+
 void log_error(std::string const key, std::string const val);
 
 NO_DISCARD int size();

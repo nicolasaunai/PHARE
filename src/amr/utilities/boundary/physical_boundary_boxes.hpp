@@ -54,8 +54,9 @@ struct PhysicalBoundaryBox
  * rules them.
  *
  * A condition may refuse what a user function returns, on the ranks that hold the face only. The
- * other ranks would then wait for their messages for ever: the error is logged, this rank goes on,
- * and all of them stop at the next mpi::any_errors(), in the push or at the end of the step.
+ * other ranks would then wait for their messages for ever, so the error is logged. In a build with
+ * exceptions (devMode) this rank goes on, and all of them stop at the next mpi::any_errors(), in
+ * the push or at the end of the step. In the others the log itself ends every rank (MPI_Abort).
  *
  * @tparam dim Dimension of the patch.
  * @param patch The patch. Nothing is called if it does not touch a non-periodic boundary.

@@ -57,11 +57,11 @@ What every rank must do together
    * - level 0 load gather (``auto`` only, when due)
      - ``tolerance_rebalance_check`` (:src:`src/amr/wrappers/integrator.hpp#L135-L141`), :doc:`load_balancing`
    * - ``mpi::any_errors`` (exception builds)
-     - after the particle push (:src:`src/amr/solvers/solver_ppc.hpp#L615-L616`), the MHD level advance
-       (:src:`src/amr/solvers/solver_mhd.hpp#L385-L386`), end of ``initialize`` and of each step
-       (:src:`src/simulator/simulator.hpp#L555`, :src:`src/simulator/simulator.hpp#L625`)
+     - after the particle push (:src:`src/amr/solvers/solver_ppc.hpp#L858-L860`), the MHD level advance
+       (:src:`src/amr/solvers/solver_mhd.hpp#L385-L387`), end of ``initialize`` and of each step
+       (:src:`src/simulator/simulator.hpp#L551`, :src:`src/simulator/simulator.hpp#L610`)
    * - wall-clock checks: rank 0's clock
-     - ``mpi::unix_timestamp_now`` (:src:`src/mpi/mpi_utils.cpp#L101-L104`)
+     - ``mpi::unix_timestamp_now`` (:src:`src/mpi/mpi_utils.cpp#L118-L121`)
    * - restart dump: barrier; diagnostics dump: HDF5 metadata
      - :src:`src/restarts/detail/h5writer.hpp#L62`, :doc:`diagnostics_restarts`
    * - Python data access
@@ -76,10 +76,11 @@ Errors across ranks
 -------------------
 
 * **Default build:** ``PHARE_LOG_ERROR`` prints ``MPI ABORT: PHARE ERROR: …`` and calls ``MPI_Abort``
-  (``mpi::log_error``, :src:`src/mpi/mpi_utils.cpp#L67-L73`); ``any_errors`` is always false.
+  (``mpi::log_error``, :src:`src/mpi/mpi_utils.cpp#L84-L92`); ``any_errors`` is always false.
 * **Exception builds** (``useExceptionsInsteadOfMPIAbort``, forced by ``devMode``, :src:`res/cmake/def.cmake#L25-L31`): the
   failing rank prints to standard error; at the next ``any_errors`` all ranks close diagnostics and throw
-  (:src:`src/simulator/simulator.hpp#L625-L631`); Python prints on rank 0 and exits with code 1 while
+  the first error of the lowest rank that has one (``mpi::first_error``, :src:`src/simulator/simulator.hpp#L631-L638`): the
+  reason may be known to a rank that is not rank 0. Python prints on rank 0 and exits with code 1 while
   ``exit_on_exception`` is true (the default, :src:`pyphare/pyphare/simulator/simulator.py#L344-L348`).
 
 Timers
@@ -103,7 +104,7 @@ Check for errors inside the step
    **Problem.** In exception builds a failing rank leaves its step; the others would wait at the next exchange.
 
    **Fix.** ``any_errors`` right after the parts that can fail, then throw everywhere
-   (:src:`src/amr/solvers/solver_ppc.hpp#L611-L616`).
+   (:src:`src/amr/solvers/solver_ppc.hpp#L854-L860`).
 
 Data layout and hot loops
 -------------------------
