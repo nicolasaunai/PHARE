@@ -1,5 +1,6 @@
 import unittest
 import warnings
+from unittest import mock
 
 import numpy as np
 from ddt import data, ddt, unpack
@@ -10,6 +11,7 @@ from pyphare.pharein.hybrid_time_step import (
     check_dissipation,
     damping_layers_dissipation_number,
     dissipation_number_range,
+    warn_if_dissipation_may_blow_up,
 )
 from pyphare.simulator.simulator import Simulator
 
@@ -211,8 +213,10 @@ class DissipationTest(unittest.TestCase):
         self.assertAlmostEqual(damping_layers_dissipation_number(sim), 0.64 * (1 / 1.0 + 1))
 
     def test_a_damping_layer_above_the_boundary_warns_and_is_not_refused(self):
+        sim = self.declare_run(domain_boundaries=damped_outflow(eta_max=3.0))
         with self.assertWarnsRegex(UserWarning, "reaches 2.4,.*damping layer"):
-            check_dissipation(self.declare_run(domain_boundaries=damped_outflow(eta_max=3.0)))
+            warn_if_dissipation_may_blow_up(sim)
+        check_dissipation(sim)
 
     def test_warns_then_refuses_a_too_resistive_mantle(self):
         def run_with(number):
@@ -222,20 +226,22 @@ class DissipationTest(unittest.TestCase):
             return sim
 
         with self.assertWarnsRegex(UserWarning, "1.99"):
-            check_dissipation(run_with(1.99))
+            warn_if_dissipation_may_blow_up(run_with(1.99))
+        check_dissipation(run_with(1.99))
         with self.assertRaisesRegex(ValueError, "2.01"):
             check_dissipation(run_with(2.01))
 
     def test_accepts_a_number_within_the_budget(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            check_dissipation(self.declare_run(resistivity=0.99 / (dt * self.S)))
+            warn_if_dissipation_may_blow_up(self.declare_run(resistivity=0.99 / (dt * self.S)))
 
     @data(1.01, 1.99)
     def test_warns_between_the_budget_and_the_boundary(self, number):
         sim = self.declare_run(resistivity=number / (dt * self.S))
         with self.assertWarnsRegex(UserWarning, f"{number:.3g}"):
-            check_dissipation(sim)
+            warn_if_dissipation_may_blow_up(sim)
+        check_dissipation(sim)
 
     def test_refuses_a_number_above_the_boundary(self):
         with self.assertRaisesRegex(ValueError, "2.01"):
@@ -244,11 +250,14 @@ class DissipationTest(unittest.TestCase):
     def test_round_off_does_not_refuse_a_number_on_the_boundary(self):
         sim = self.declare_run(resistivity=2.0 * (1 + 1e-14) / (dt * self.S))
         self.assertGreater(dissipation_number_range(sim)[0], 2.0)
-        with self.assertWarns(UserWarning):
-            check_dissipation(sim)
+        check_dissipation(sim)
 
     def test_accepts_a_run_of_no_step(self):
-        check_dissipation(self.declare_run(resistivity=100.0, time_step_nbr=0))
+        sim = self.declare_run(resistivity=100.0, time_step_nbr=0)
+        check_dissipation(sim)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            warn_if_dissipation_may_blow_up(sim)
 
     def test_is_done_before_the_run(self):
         """before anything compiled is loaded"""
@@ -256,6 +265,17 @@ class DissipationTest(unittest.TestCase):
         ph.ElectronModel(closure="isothermal")
         with self.assertRaisesRegex(ValueError, "would blow up"):
             Simulator(sim).run()
+
+    @data("run", "initialize", "advance", "cpp_initialize", "setup")
+    def test_warns_whichever_way_the_script_drives_the_run(self, first_call):
+        sim = self.declare_run(domain_boundaries=damped_outflow(eta_max=3.0))
+        ph.ElectronModel(closure="isothermal")
+        stop = mock.patch("pyphare.simulator.simulator.startMPI", side_effect=RuntimeError("stop"))
+        with stop, warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with self.assertRaisesRegex(ValueError, "Simulator.setup"):
+                getattr(Simulator(sim), first_call)()
+        self.assertEqual(sum("reaches 2.4" in str(w.message) for w in caught), 1)
 
 
 if __name__ == "__main__":

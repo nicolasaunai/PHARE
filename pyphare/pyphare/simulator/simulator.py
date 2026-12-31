@@ -12,7 +12,10 @@ import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.cpp import validate
 from pyphare.pharein import restarts
-from pyphare.pharein.hybrid_time_step import check_dissipation
+from pyphare.pharein.hybrid_time_step import (
+    check_dissipation,
+    warn_if_dissipation_may_blow_up,
+)
 
 from . import monitoring as mon
 
@@ -104,6 +107,8 @@ class Simulator:
 
     def setup(self):
         # mostly to detach C++ class construction/dict parsing from C++ Simulator::init
+        if self._is_hybrid():  # whichever way the script drives the run; only run() refuses it
+            warn_if_dissipation_may_blow_up(self.simulation)
         self._replace_live_simulator()  # can raise - errors to user
         try:
             startMPI()
@@ -188,8 +193,7 @@ class Simulator:
            (``python3 -m pip install phlop``); silently does nothing if it isn't installed.
         """
 
-        is_hybrid_run = self.simulation.electrons is not None
-        if is_hybrid_run:
+        if self._is_hybrid():
             check_dissipation(self.simulation)
 
         self._check_init()
@@ -316,6 +320,9 @@ class Simulator:
                 )
             live.reset()
         _simulator.obj = weakref.ref(self)
+
+    def _is_hybrid(self):
+        return self.simulation.electrons is not None
 
     def _finished(self):
         if self.cpp_sim is None or self.simulation.dry_run:

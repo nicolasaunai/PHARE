@@ -164,7 +164,8 @@ finest level when the run starts (with the local factor of the ``"spatial"`` mod
 below, in the initial state): it stops if the number is above 2 everywhere and warns
 if it is above 1 somewhere.
 The damping layer of an open face counts too, for the warning only (see
-:doc:`hybrid_boundaries`).
+:doc:`hybrid_boundaries`). A script that calls ``advance()`` itself, not ``run()``, is warned and never
+stopped.
 
 ``hyper_mode`` chooses how :math:`\nu` varies:
 

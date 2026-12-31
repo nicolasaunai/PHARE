@@ -137,32 +137,38 @@ def dissipation_number_range(sim):
     )
 
 
+_dissipation_number_in_words = "dt (resistivity S + hyper_resistivity f S^2)"
+_dissipation_advice = (
+    "with S = sum 4/dx^2, dt and dx those of level 0, and f the local factor of hyper_mode"
+    " 'spatial' (else 4 per finer level); at a face with a damping layer, eta_max and nu_max are added;"
+    " in the mantle of a planet, dt mantle_resistivity S. Lower the time step or the largest of"
+    " resistivity, hyper_resistivity, mantle_resistivity, eta_max and nu_max"
+)
+
+
 def check_dissipation(sim):
-    """Raises if the (hyper-)resistivity makes the run blow up for sure, warns if it may.
-    Nothing to check with an adaptive time step, which the solver refuses."""
+    """Refuse a run that would blow up for sure. Not for its damping layers, which may hold above the
+    boundary. Nothing to check with an adaptive time step, which the solver refuses."""
     if sim.time_stepper.fixed_time_step is None:
         return
-
-    smallest, largest = dissipation_number_range(sim)
-    # above the boundary a layer may hold
-    largest = max(largest, damping_layers_dissipation_number(sim))
-    number = "dt (resistivity S + hyper_resistivity f S^2)"
-    advice = (
-        "with S = sum 4/dx^2, dt and dx those of level 0, and f the local factor of hyper_mode"
-        " 'spatial' (else 4 per finer level); at a face with a damping layer, eta_max and nu_max are added;"
-        " in the mantle of a planet, dt mantle_resistivity S."
-        " Lower the time step or the (hyper-)resistivity that is the largest"
-    )
+    smallest, _ = dissipation_number_range(sim)
     # a run exactly on the boundary holds: round-off must not refuse it
     on_the_boundary = np.isclose(smallest, stability_boundary)
     if smallest > stability_boundary and not on_the_boundary:
         raise ValueError(
-            f"Error: the run would blow up: {number} = {smallest:.3g} is above"
-            f" {stability_boundary:g}, {advice}"
+            f"Error: the run would blow up: {_dissipation_number_in_words} = {smallest:.3g} is above"
+            f" {stability_boundary:g}, {_dissipation_advice}"
         )
+
+
+def warn_if_dissipation_may_blow_up(sim):
+    if sim.time_stepper.fixed_time_step is None:
+        return
+    _, largest = dissipation_number_range(sim)
+    largest = max(largest, damping_layers_dissipation_number(sim))
     if largest > stability_budget:
         warnings.warn(
-            f"{number} reaches {largest:.3g}, above {stability_budget:g} (a uniform plasma"
-            f" blows up above {stability_boundary:g}), {advice}",
+            f"{_dissipation_number_in_words} reaches {largest:.3g}, above {stability_budget:g} (a"
+            f" uniform plasma blows up above {stability_boundary:g}), {_dissipation_advice}",
             stacklevel=2,
         )
