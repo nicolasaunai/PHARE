@@ -58,8 +58,8 @@ enum class ParticleBoundaryConditionType : int {
  *     Moments         deposit the stock       complete the face nodes make rho and F symmetric
  *
  * The "stock" is the set of particles kept in the ghost cells beyond the face. Outflow keeps none:
- * the updater erases the particles that cross the face, and Outflow only completes the nodes the
- * face cuts.
+ * the updater erases the particles that cross the face, and Refill those of the stock of an inflow
+ * face that drift beyond this one.
  */
 enum class ParticleBoundaryStage : int {
     PredictedRefill,
@@ -98,9 +98,10 @@ struct ParticleBoundaryData
     FieldT& density;                     //!< particle density of the population
     VecFieldT& flux;                     //!< flux of the population
 
-    //! the ghost cells whose stock this patch deposits: every patch in reach of a cell holds its
-    //! stock, one of them deposits it. They hold the same particles (draws are keyed by cell),
-    //! another draw of the same plasma across a periodic seam (there the cell has two indices)
+    //! the ghost cells whose stock this patch deposits: every patch in reach of a cell holds a
+    //! stock there, one of them deposits its own, so the cell counts once. With a seed they hold
+    //! the same particles (draws are keyed by cell). Without one two ranks hold two draws of the
+    //! same plasma, and so do two patches across a periodic seam (the cell has two indices there)
     LevelGhostOwnership<ParticleArrayT::dimension> const& ghostOwnership;
 };
 

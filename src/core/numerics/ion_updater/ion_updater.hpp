@@ -229,8 +229,10 @@ struct UpdaterSelectionBoxing
 
     // the level ghost particles to keep after the real push: those still in a ghost cell that no
     // patch of the level covers, outside the level or beyond a physical face. One that enters the
-    // domain of a same-level neighbour is that neighbour's, which holds its own copy: split from
-    // the same coarse particle, or drawn beyond the face with the same key.
+    // domain of a same-level neighbour is dropped: a domain cell takes its incoming ions from the
+    // ghost cells of the patch that owns it, and from no other. The neighbour has this ion too if
+    // it was split from a coarse one, or drawn beyond a face with a seed. Without a seed another
+    // rank has another draw of the same plasma: the same flux on average.
     Selector_t const inLevelGhostLayer = [ghostBox = ghostBox, nonLevelGhostBox = nonLevelGhostBox,
                                           insidePlanet = insidePlanet](auto& particleRange) {
         return particleRange.array().partition(particleRange, [&](auto const& cell) {
@@ -306,7 +308,7 @@ void IonUpdater<Ions, Electromag, GridLayout>::updateAndDepositDomain_(Ions& ion
 
 
 /**
- * @brief IonUpdater<Ions, Electromag, GridLayout>::updateAndDepositDomain_
+ * @brief IonUpdater<Ions, Electromag, GridLayout>::updateAndDepositAll_
    evolves moments and particles from time n to n+1
  */
 template<typename Ions, typename Electromag, typename GridLayout>
