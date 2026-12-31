@@ -383,7 +383,7 @@ struct World
             apply(ip, stage, time);
     }
 
-    void init(double const time) { applyAll(Stage::Init, time); }
+    void init(double const time) { applyAll(Stage::Refill, time); }
 
     /** one step to @p newTime, as SolverPPC does it */
     void step(double const newTime)

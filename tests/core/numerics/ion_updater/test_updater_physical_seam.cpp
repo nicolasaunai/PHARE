@@ -323,7 +323,7 @@ TEST(StockParticleNearASeam, outflowLeaverIsErasedAndReachesNobody)
 
     // it acts only on the moments (face nodes), never at the particle stages
     Outflow_t const outflow;
-    for (auto const stage : {Stage::Init, Stage::PredictedRefill, Stage::Refill, Stage::Leavers})
+    for (auto const stage : {Stage::Refill, Stage::PredictedRefill, Stage::Refill, Stage::Leavers})
         EXPECT_FALSE(outflow.actsAt(stage));
 }
 

@@ -184,8 +184,8 @@ TYPED_TEST(OutflowFaceNodes, cornerBoxesAndOtherStagesChangeNothing)
 
     auto const lo = this->domainBox.lower, up = this->domainBox.upper;
     Box<int, 2> const xLowerFace{{lo[0] - 1, lo[1] - 1}, {lo[0] - 1, up[1] + 1}};
-    for (auto const stage : {ParticleBoundaryStage::Init, ParticleBoundaryStage::PredictedRefill,
-                             ParticleBoundaryStage::Refill, ParticleBoundaryStage::Leavers})
+    for (auto const stage : {ParticleBoundaryStage::PredictedRefill, ParticleBoundaryStage::Refill,
+                             ParticleBoundaryStage::Leavers})
         this->apply(BoundaryLocation::XLower, xLowerFace, stage);
 
     this->forEachPhysicalNode(

@@ -214,7 +214,7 @@ struct Patch
 TEST(InflowFlux, theFaceLetsInTheThermalFluxOfADriftingMaxwellian)
 {
     Patch P;
-    P.rule(Stage::Init, 0.);
+    P.rule(Stage::Refill, 0.);
 
     std::vector<std::size_t> enteredPerStep;
     for (std::size_t step = 1; step <= nSteps; ++step)
@@ -282,7 +282,7 @@ TEST(InflowFlux, theFaceLetsInTheThermalFluxOfADriftingMaxwellian)
 TEST(InflowFlux, theDomainFillsWithTheFreeStreamingProfile)
 {
     Patch P;
-    P.rule(Stage::Init, 0.);
+    P.rule(Stage::Refill, 0.);
     for (std::size_t step = 1; step <= nSteps; ++step)
         P.realStep(step * dt);
     double const t = nSteps * dt;

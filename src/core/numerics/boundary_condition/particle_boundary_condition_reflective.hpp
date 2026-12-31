@@ -50,7 +50,6 @@ public:
                 // TODO: mirror the particles that just left through the face, and move those
                 // that land in the patch back to domainParticles.
                 break;
-            case ParticleBoundaryStage::Init:
             case ParticleBoundaryStage::PredictedRefill:
             case ParticleBoundaryStage::Refill: break; // reflective does not act then
         }

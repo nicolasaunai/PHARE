@@ -16,10 +16,11 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <limits>
+#include <iterator>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace PHARE::core
@@ -35,12 +36,12 @@ namespace PHARE::core
  * the plasma is a number, or depends on the position and the time (FaceProfile): the stock of a
  * cell, drawn at time t, is the Maxwellian of the plasma at the centre of that cell at t.
  *
- *     Init              draw the stock in the box
  *     PredictedRefill   draw the stock of the new time in the box, in a temp stock (the real one
  *                       must stay at the start of the step for the real push), kept for Refill
  *     PredictedMoments  deposit the temp stock of the ghost cells the patch owns
- *     Refill            empty the box, fill it again (the push left a gap at the far edge): with
- *                       the temp stock if it is for this box and this time, else with a new draw
+ *     Refill            empty the box, fill it again (the push left a gap at the far edge, or the
+ *                       level is new): with the temp stock if it is for this box and this time,
+ *                       else with a new draw
  *     Moments           deposit the stock of the ghost cells the patch owns
  *
  * The two parts of the step match:
@@ -135,56 +136,15 @@ public:
 
         switch (stage)
         {
-            case ParticleBoundaryStage::Init:
-                // the level is new: a kept stock may be for a box gone elsewhere. The other
-                // levels used theirs already (a level is created between steps)
-                kept_.clear();
-                drawStock_(stock, ghostBox, gridLayout, time);
-                break;
             case ParticleBoundaryStage::PredictedRefill:
-            {
-                // the real stock is still at the start of the step: draw the one of the new time,
-                // in the whole box, in the temp stock, and keep it for the Refill at the same time
-                auto kept = findKept_(ghostBox, gridLayout);
-                if (kept == kept_.end())
-                    kept = kept_.insert(kept_.end(), Kept{ghostBox, gridLayout.levelNumber()});
-                kept->time = time;
-                kept->particles.clear();
-                drawStock_(kept->particles, ghostBox, gridLayout, time);
+                keepPredictedStock_(ghostBox, gridLayout, time);
                 break;
-            }
             case ParticleBoundaryStage::PredictedMoments:
-            {
-                auto const kept = findKept_(ghostBox, gridLayout);
-                if (kept == kept_.end() or kept->time != time)
-                    throw std::runtime_error(
-                        "Inflow boundary: PredictedMoments without a PredictedRefill before it.");
-
-                depositOwned(interpolator_, kept->particles, data.density, data.flux, gridLayout,
-                             data.ghostOwnership);
+                deposit_(predictedStock_(ghostBox, gridLayout, time), data, gridLayout);
                 break;
-            }
-            case ParticleBoundaryStage::Refill:
-            {
-                stock.erase_in(ghostBox); // visits only the cells of ghostBox
-                auto const kept = findKept_(ghostBox, gridLayout);
-                if (kept != kept_.end() and kept->time == time)
-                {
-                    stock.reserve(stock.size() + kept->particles.size());
-                    for (auto const& particle : kept->particles)
-                        stock.push_back(particle);
-                    kept->time = std::numeric_limits<double>::quiet_NaN(); // used: never again
-                }
-                else
-                    drawStock_(stock, ghostBox, gridLayout, time);
-                break;
-            }
+            case ParticleBoundaryStage::Refill: refill_(stock, ghostBox, gridLayout, time); break;
             case ParticleBoundaryStage::Moments:
-                // of levelGhostParticles, the stock is what lies in ghostBox
-                stockInBox_.clear();
-                stock.export_particles(ghostBox, stockInBox_, [](auto const& p) { return p; });
-                depositOwned(interpolator_, stockInBox_, data.density, data.flux, gridLayout,
-                             data.ghostOwnership);
+                deposit_(particlesIn_(stock, ghostBox), data, gridLayout);
                 break;
             case ParticleBoundaryStage::Leavers:
                 // refined level: the updater keeps no stray (a same-level neighbour's cells are
@@ -202,6 +162,58 @@ private:
     using particle_type = ParticleArrayT::value_type;
     using interpolator_type
         = Interpolator<Super::dimension, GridLayoutT::options.interp_order>;
+    using box_type = Box<int, Super::dimension>;
+
+    //! the real stock is still at the start of the step: the one of @p time is drawn apart
+    void keepPredictedStock_(box_type const& box, GridLayoutT const& gridLayout, double const time)
+    {
+        std::vector<particle_type> particles;
+        drawStock_(particles, box, gridLayout, time);
+        predictedStocks_.push_back({box, gridLayout.levelNumber(), time, std::move(particles)});
+    }
+
+    std::vector<particle_type> const&
+    predictedStock_(box_type const& box, GridLayoutT const& gridLayout, double const time) const
+    {
+        auto const predicted
+            = std::ranges::find_if(predictedStocks_, isFor_(box, gridLayout, time));
+        if (predicted == predictedStocks_.end())
+            throw std::runtime_error(
+                "Inflow boundary: PredictedMoments without a PredictedRefill before it.");
+        return predicted->particles;
+    }
+
+    //! empties the box, for the push left a gap at its far edge, and fills it with the predicted
+    //! stock, which is used up, or with a new draw
+    void refill_(ParticleArrayT& stock, box_type const& box, GridLayoutT const& gridLayout,
+                 double const time)
+    {
+        stock.erase_in(box); // visits only the cells of the box
+
+        auto const predicted
+            = std::ranges::find_if(predictedStocks_, isFor_(box, gridLayout, time));
+        if (predicted == predictedStocks_.end())
+            return drawStock_(stock, box, gridLayout, time);
+
+        stock.reserve(stock.size() + predicted->particles.size());
+        std::ranges::copy(predicted->particles, std::back_inserter(stock));
+        predictedStocks_.erase(predicted);
+    }
+
+    //! each ghost cell by the patch that owns it: the border sums then count it once
+    void deposit_(std::vector<particle_type> const& stock, data_type& data,
+                  GridLayoutT const& gridLayout)
+    {
+        depositOwned(interpolator_, stock, data.density, data.flux, gridLayout,
+                     data.ghostOwnership);
+    }
+
+    std::vector<particle_type> const& particlesIn_(ParticleArrayT const& stock, box_type const& box)
+    {
+        stockInBox_.clear();
+        stock.export_particles(box, stockInBox_, [](auto const& particle) { return particle; });
+        return stockInBox_;
+    }
 
     /** @brief Draw, in every cell of @p box, the Maxwellian of the inflow plasma there at
      * @p time, into @p stock (a ParticleArray or a std::vector of particles).
@@ -318,24 +330,23 @@ private:
     //! the particles the Moments stage deposits from, kept between calls to reuse its memory
     std::vector<particle_type> stockInBox_;
 
-    /** A temp stock drawn by PredictedRefill, deposited by PredictedMoments, used by the Refill
-     * of the same box at the same time. One condition serves every patch of its face on this
-     * rank (and a corner box it rules), so it keeps one per ghost box. Refill uses it once (its
-     * time becomes NaN, its memory stays for the next step); Init clears them all. */
-    struct Kept
+    /** Drawn by PredictedRefill, deposited by PredictedMoments, used up by the Refill of the same
+     * box at the same time. One condition serves every patch of its face on this rank (and a
+     * corner box it rules), so there is one per ghost box. */
+    struct PredictedStock
     {
-        Box<int, Super::dimension> box;
+        box_type box;
         int level; // boxes of two levels can have the same indices
-        double time = std::numeric_limits<double>::quiet_NaN();
-        std::vector<particle_type> particles{};
+        double time;
+        std::vector<particle_type> particles;
     };
-    std::vector<Kept> kept_; //!< a few entries: one per ghost box of this face on this rank
+    std::vector<PredictedStock> predictedStocks_; //!< a few entries, none between two steps
 
-    auto findKept_(Box<int, Super::dimension> const& box, GridLayoutT const& gridLayout)
+    static auto isFor_(box_type const& box, GridLayoutT const& gridLayout, double const time)
     {
-        return std::find_if(kept_.begin(), kept_.end(), [&](Kept const& k) {
-            return k.box == box and k.level == gridLayout.levelNumber();
-        });
+        return [&box, level = gridLayout.levelNumber(), time](PredictedStock const& predicted) {
+            return predicted.box == box and predicted.level == level and predicted.time == time;
+        };
     }
 
     interpolator_type interpolator_;

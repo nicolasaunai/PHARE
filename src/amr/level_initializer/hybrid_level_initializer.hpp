@@ -163,7 +163,7 @@ namespace solver
         // split from the coarser level
         void drawIonsBeyondInflowFaces_(auto& level, HybridModel& model, double const time)
         {
-            model.applyParticleBoundaryConditions(level, core::ParticleBoundaryStage::Init, time);
+            model.applyParticleBoundaryConditions(level, core::ParticleBoundaryStage::Refill, time);
         }
 
         // the level ghost particles complete the domain nodes, border included, but not the

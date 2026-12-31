@@ -34,7 +34,7 @@ enum class ParticleBoundaryConditionType : int {
  * Each condition acts at some of these moments only, and says which ones in actsAt(). At each
  * moment, only the conditions that act then are called. Order in a time step:
  *
- *     Init              when the root level is created, or regridded
+ *     Refill            when a level is created, or regridded
  *     Moments           then, once the domain particles are deposited
  *     ----              push of copies (domain_only, part 1 of the step)
  *     PredictedRefill   after it
@@ -54,14 +54,14 @@ enum class ParticleBoundaryConditionType : int {
  * What each condition does:
  *
  *                     Inflow                  Outflow                 Reflective
- *     Init            draw the stock          -                       -
  *     PredictedRefill draw a temp stock at    -                       -
  *                     the new time
  *     PredictedMoments deposit the temp stock complete the face nodes make rho and F symmetric
- *     Refill          redraw the stock (from  -                       -
- *                     the temp stock)
+ *     Refill          draw the stock (or take -                       -
+ *                     the temp one)
  *     Moments         deposit the stock       complete the face nodes make rho and F symmetric
- *     Leavers         erase the strays        -                       mirror leavers, give them back
+ *     Leavers         erase the strays        -                       mirror leavers, give them
+ * back
  *
  * The "stock" is the set of particles kept in the ghost cells beyond the face. The "strays" are
  * stock particles that the real push took into a neighbour's cells (see strayBoxes): for inflow,
@@ -69,7 +69,6 @@ enum class ParticleBoundaryConditionType : int {
  * particles that cross the face, and Outflow only completes the nodes the face cuts.
  */
 enum class ParticleBoundaryStage : int {
-    Init,
     PredictedRefill,
     PredictedMoments,
     Refill,

@@ -431,6 +431,8 @@ namespace amr
         // order on all of them (see field_border_sum.hpp)
         void fillFluxBorders(IonsT& ions, level_t& level, double const fillTime) override
         {
+            PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::fillFluxBorders");
+
             assert(popFluxBorderSumRefiners_.size() == ions.size());
             for (auto& refiner : popFluxBorderSumRefiners_)
                 refiner.fill(level.getLevelNumber(), fillTime);
@@ -438,6 +440,8 @@ namespace amr
 
         void fillDensityBorders(IonsT& ions, level_t& level, double const fillTime) override
         {
+            PHARE_LOG_SCOPE(1, "HybridHybridMessengerStrategy::fillDensityBorders");
+
             // one particle density per population, the charge density is computed from it
             assert(popDensityBorderSumRefiners_.size() == ions.size());
             for (auto& refiner : popDensityBorderSumRefiners_)
