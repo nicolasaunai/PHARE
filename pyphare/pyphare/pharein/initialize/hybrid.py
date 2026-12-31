@@ -1,3 +1,4 @@
+from ...core.phare_utilities import remembered
 from ..boundary import add_face_quantity, add_face_vector, hybrid_inflow_faces
 from ..boundary_layers import damping_layers, mask_layers
 from .dict_populator import DictPopulator
@@ -37,9 +38,12 @@ def _populate_external_field_at_inflow_faces(dp, sim):
     if sim.external_field is None:
         return
 
+    # C++ asks for a component at a time, and each evaluation gives the three
+    field = remembered(sim.external_field.field)
+
     def B0_component(i):
         # a face function also takes the time: B0 is static
-        return lambda *coords_and_time: sim.external_field.field(*coords_and_time[:-1])[i]
+        return lambda *coords_and_time: field(*coords_and_time[:-1])[i]
 
     B0 = [B0_component(i) for i in range(3)]
     for face, _ in hybrid_inflow_faces(sim.domain_boundaries):

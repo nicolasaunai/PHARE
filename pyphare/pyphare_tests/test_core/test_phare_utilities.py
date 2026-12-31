@@ -1,9 +1,10 @@
 import unittest
+from unittest.mock import Mock
 
 import numpy as np
 from ddt import data, ddt
 
-from pyphare.core.phare_utilities import is_scalar, on_step_grid
+from pyphare.core.phare_utilities import is_scalar, on_step_grid, remembered
 
 
 @ddt
@@ -15,6 +16,22 @@ class PhareUtilitiesTest(unittest.TestCase):
     @data([1], (1,), {"a": 1}, {1}, np.array([1]), np.array(1), range(1))
     def test_is_not_scalar(self, arg):
         self.assertFalse(is_scalar(arg))
+
+    def test_a_remembered_field_is_computed_once_per_set_of_points(self):
+        field = Mock(side_effect=lambda x, y: np.array([x + y, x - y]))
+        remembered_field = remembered(field, most_point_sets=2)
+        x, first, second, third = np.zeros(2), *(np.array([0.3, y]) for y in (1.0, 1.1, 1.2))
+
+        for _ in range(3):
+            for y in (first, second):
+                np.testing.assert_array_equal(remembered_field(x, y), [y, -y])
+        self.assertEqual(field.call_count, 2)
+
+        remembered_field(x, third)  # as after a regrid: drops the first set, used the longest ago
+        remembered_field(x, second)
+        self.assertEqual(field.call_count, 3)
+        np.testing.assert_array_equal(remembered_field(x, first), [first, -first])
+        self.assertEqual(field.call_count, 4)
 
     def test_on_step_grid_rejects_both_sides_of_a_step(self):
         self.assertFalse(on_step_grid([0.26], 0.0, 0.1))
