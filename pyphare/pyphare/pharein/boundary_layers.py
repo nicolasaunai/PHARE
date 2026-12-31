@@ -158,8 +158,9 @@ def damping_layers(sim):
 
 
 def mask_layers(sim):
-    """The mask layers of the hybrid inflow faces, as the hybrid solver reads them: _layer_geometry, the
-    strength, B0 (the face's B) and, when the ions are masked too, the wind of each population."""
+    """The mask layers of the hybrid inflow faces, as the hybrid solver reads them:
+    _layer_geometry, the strength, B0 (the face's B) and, when the ions are masked too, the
+    wind of each population."""
     return [
         {
             **_layer_geometry(sim, face, layer),

@@ -44,7 +44,7 @@ class TimeStepper(ABC):
 
     @property
     def fixed_time_step(self):
-        """The time step of all the steps. None if they have not the same, or if the run makes none."""
+        """The time step of all the steps. None if they differ, or if the run makes none."""
         return None
 
     def within_simulation_duration(self, time_period):

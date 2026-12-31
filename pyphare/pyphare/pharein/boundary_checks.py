@@ -31,7 +31,7 @@ def check_faces(boundaries, *, cells, dl, time_step, interp_order, model_options
 # ------------------------------------------------------------------------------ inflow faces
 
 
-# of GridLayout::ghostWidthForParticles, for each interpolation order: the thickness of the stock
+# of core::ghostWidthForParticles, for each interpolation order: the thickness of the stock
 # of particles beyond a hybrid inflow face
 _PARTICLE_GHOST_CELLS = {1: 1, 2: 2, 3: 2}
 _FASTEST_PARTICLE_IN_VTH = 3.0
@@ -50,18 +50,18 @@ def warn_if_particles_cross_the_ghost_layer(boundaries, time_step, cells, dl, in
     for face, inflow in hybrid_inflow_faces(boundaries):
         centres = face.cell_centres(cells, dl)
         ghost_cells = _PARTICLE_GHOST_CELLS[interp_order]
-        ghost_layer = ghost_cells * dl[face.normal]
+        ghost_layer_thickness = ghost_cells * dl[face.normal]
         for population, wind in inflow.populations.items():
             normal_speed = np.max(np.abs(_values_at_start(wind["velocity"][face.normal], centres)))
             normal_vth = np.max(_values_at_start(wind["vth"][face.normal], centres))
             distance = (normal_speed + _FASTEST_PARTICLE_IN_VTH * normal_vth) * time_step
-            if distance > ghost_layer:
+            if distance > ghost_layer_thickness:
                 warnings.warn(
                     f"inflow boundary '{face.location}', population '{population}': in one time "
                     f"step a particle moves up to (|V_n| + {_FASTEST_PARTICLE_IN_VTH:g} vth_n) dt "
                     f"= {distance:.6g}, more than the particle ghost layer ({ghost_cells} cell(s) "
-                    f"= {ghost_layer:.6g}). The faster particles are missing beyond the face: the "
-                    f"flux through it will be too low. Use a smaller time step, a larger cell, or "
+                    f"= {ghost_layer_thickness:.6g}). The faster particles are missing beyond the "
+                    f"face: the flux through it will be too low. Use a smaller time step, a larger cell, or "
                     f"a higher interpolation order.",
                     stacklevel=2,
                 )
@@ -158,7 +158,7 @@ def warn_hybrid_open_faces_need_super_fast_outflow(boundaries):
     its fast speed: n -19 to -23 % near the face. A damping layer does not cure it (it acts on
     the fields, the particles are missing)."""
     open_faces = [
-        location for location, face in boundaries.items() if isinstance(face, OpenBoundary)
+        location for location, boundary in boundaries.items() if isinstance(boundary, OpenBoundary)
     ]
     if open_faces:
         warnings.warn(

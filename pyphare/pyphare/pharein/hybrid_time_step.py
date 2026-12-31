@@ -50,7 +50,9 @@ def hall_limiter_coefficient(sim):
 def _cell_centers_by_plane(sim):
     """The positions of the cells of level 0, one array per direction, one plane x = constant at
     a time: a 3D domain does not fit in memory."""
-    centers = [(np.arange(nbr_cells) + 0.5) * dl for nbr_cells, dl in zip(sim.cells, sim.dl)]
+    centers = [
+        (np.arange(nbr_cells) + 0.5) * dl for nbr_cells, dl in zip(sim.cells, sim.dl)
+    ]
     in_plane = [c.ravel() for c in np.meshgrid(*centers[1:], indexing="ij")]
     nbr_points = in_plane[0].size if in_plane else 1
     for x in centers[0]:
@@ -79,7 +81,7 @@ def _hyper_resistivity_factor_range(sim):
     return min(smallest), max(largest)
 
 
-def _hyper_resistivity_factor_at(face, sim):
+def _hyper_resistivity_factor_at(sim, face):
     """The largest at the cell centres of a face."""
     if sim.hyper_mode == "spatial":
         return np.max(_hyper_resistivity_factor(sim, *face.cell_centres(sim.cells, sim.dl)))
@@ -112,7 +114,7 @@ def damping_layers_dissipation_number(sim):
                 sim,
                 eta=sim.resistivity + layer["eta_max"],
                 nu=sim.hyper_resistivity + layer["nu_max"],
-                factor=_hyper_resistivity_factor_at(face, sim),
+                factor=_hyper_resistivity_factor_at(sim, face),
             )
             for face, _, layer in faces_with("damping_layer", sim.domain_boundaries)
         ),

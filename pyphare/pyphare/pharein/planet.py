@@ -92,7 +92,7 @@ def _check_away_from_faces(center, radius, sim):
         )
 
 
-def _cells_near_planet(center, radius, mesh_size, nbr_cells):
+def _cells_near_planet(center, radius, *, mesh_size, nbr_cells):
     """Indices, one row per cell, of those of the domain within _MIN_CELLS_TO_LEVEL_BORDERS cells of the
     planet."""
     center = np.array(center)
@@ -118,9 +118,12 @@ def _check_away_from_level_borders(center, radius, sim):
     With tagging the refined levels cover the planet by themselves."""
     for level_key, boxes in (sim.refinement_boxes or {}).items():
         level = int(level_key[1:])
-        refinement = sim.refinement_ratio**level
+        cells_per_level0_cell = sim.refinement_ratio**level
         near_planet = _cells_near_planet(
-            center, radius, np.array(sim.dl) / refinement, np.array(sim.cells) * refinement
+            center,
+            radius,
+            mesh_size=np.array(sim.dl) / cells_per_level0_cell,
+            nbr_cells=np.array(sim.cells) * cells_per_level0_cell,
         )
         is_refined = _are_in_a_box(near_planet, boxes)
         border_is_too_close = is_refined.any() and not is_refined.all()

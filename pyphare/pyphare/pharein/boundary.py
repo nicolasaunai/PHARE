@@ -211,7 +211,7 @@ def _positive_number(location, key, value):
     return number
 
 
-def _number_not_negative(location, key, value):
+def _non_negative_number(location, key, value):
     number = _finite_number(location, key, value)
     if number < 0:
         raise ValueError(f"'{key}' at inflow boundary '{location}' must be >= 0, got {value!r}")
@@ -360,12 +360,13 @@ def _check_one_velocity_per_population(location, face_velocity, populations):
 def _read_population(location, name, population, face_velocity, ndim):
     """The wind of one population: {density, velocity, vth}."""
     read_density = _or_function(_positive_number, ndim)
-    read_vth_component = _or_function(_number_not_negative, ndim)
+    read_vth_component = _or_function(_non_negative_number, ndim)
+    velocity = face_velocity
+    if "velocity" in population:
+        velocity = _read_hybrid_velocity(location, population["velocity"], ndim)
     return {
         "density": read_density(location, f"{name}/density", population["density"]),
-        "velocity": _read_hybrid_velocity(location, population["velocity"], ndim)
-        if "velocity" in population
-        else face_velocity,
+        "velocity": velocity,
         "vth": _read_vector(location, f"{name}/vth", population["vth"], read_vth_component),
     }
 
@@ -403,31 +404,31 @@ def resolve_boundaries(ndim, **kwargs):
     """See the top of the file."""
     directions = "xyz"[:ndim]
     locations = [f"{direction}{side}" for side in _SIDES for direction in directions]
-    faces = kwargs.get("domain_boundaries", {})
-    _check_locations(faces, locations)
+    declarations = kwargs.get("domain_boundaries", {})
+    _check_locations(declarations, locations)
     model_options = listify(kwargs.get("model_options", "HybridModel"))
 
-    periodicities = [_is_periodic(direction, faces) for direction in directions]
+    periodicities = [_read_periodicity(direction, declarations) for direction in directions]
     boundaries = {
-        location: _read_boundary(location, faces[location], ndim, model_options)
-        if location in faces
+        location: _read_boundary(location, declarations[location], ndim, model_options)
+        if location in declarations
         else NoneBoundary()
         for location in locations
     }
     return periodicities, boundaries
 
 
-def _check_locations(faces, locations):
-    if not isinstance(faces, dict):
+def _check_locations(declarations, locations):
+    if not isinstance(declarations, dict):
         raise TypeError("A dict should be passed to argument 'domain_boundaries'")
-    for location in faces:
+    for location in declarations:
         if location not in locations:
             raise ValueError(f"Wrong boundary name {location}: should belong to {locations}")
 
 
-def _is_periodic(direction, faces):
-    """Without any face given. Both must be, or none."""
-    missing = [f"{direction}{side}" for side in _SIDES if f"{direction}{side}" not in faces]
+def _read_periodicity(direction, declarations):
+    """True if neither of its faces is declared. One alone is refused."""
+    missing = [f"{direction}{side}" for side in _SIDES if f"{direction}{side}" not in declarations]
     if len(missing) == 1:
         raise ValueError(
             f"Direction '{direction}' is physical since one of its boundaries is given in "
@@ -436,9 +437,9 @@ def _is_periodic(direction, faces):
     return bool(missing)
 
 
-def _read_boundary(location, face, ndim, model_options):
-    boundary_class = _boundary_class(location, face)
-    parameters = {key: value for key, value in face.items() if key != "type"}
+def _read_boundary(location, declaration, ndim, model_options):
+    boundary_class = _boundary_class(location, declaration)
+    parameters = {key: value for key, value in declaration.items() if key != "type"}
     _check_models(location, boundary_class, parameters, model_options)
     check_keys(
         f"Boundary type '{boundary_class.type}' at '{location}'",
@@ -449,20 +450,20 @@ def _read_boundary(location, face, ndim, model_options):
     return boundary_class(**parameters, location=location, ndim=ndim)
 
 
-def _boundary_class(location, face):
-    if not isinstance(face, dict):
+def _boundary_class(location, declaration):
+    if not isinstance(declaration, dict):
         raise TypeError(
             f"A dict should be passed to the boundary {location} for specifying a "
             f"boundary condition"
         )
-    if "type" not in face:
+    if "type" not in declaration:
         raise KeyError(f"No key 'type' found in the domain_boundaries dict passed to {location}")
-    if face["type"] not in _BOUNDARY_CLASSES:
+    if declaration["type"] not in _BOUNDARY_CLASSES:
         raise ValueError(
-            f"Boundary type {face['type']} is not valid: "
+            f"Boundary type {declaration['type']} is not valid: "
             f"it should belong to {tuple(_BOUNDARY_CLASSES)}"
         )
-    return _BOUNDARY_CLASSES[face["type"]]
+    return _BOUNDARY_CLASSES[declaration["type"]]
 
 
 def _check_models(location, boundary_class, parameters, model_options):
