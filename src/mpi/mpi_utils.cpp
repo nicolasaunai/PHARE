@@ -72,6 +72,15 @@ bool any_errors()
 }
 
 
+std::string first_error()
+{
+    for (auto const& error : collect(core::Errors::instance().first()))
+        if (!error.empty())
+            return error;
+    return {};
+}
+
+
 void log_error(std::string const key, std::string const val)
 {
 #if PHARE_ERRORS_USE_MPI_ABORT

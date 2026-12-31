@@ -209,6 +209,7 @@ private:
     void finalize_init(PHARE::initializer::PHAREDict const& dict);
 
     void handle_dictionary_exception(core::DictionaryException const& ex);
+    void throw_if_any_error();
 };
 
 
@@ -516,8 +517,6 @@ void Simulator<opts>::initialize()
     if (bool const needs_setup = multiphysInteg_ == nullptr; needs_setup)
         throw std::runtime_error("Simulator::initialize: setup() needs to be called first");
 
-    std::optional<std::string> error = std::nullopt;
-
     try
     {
         if (isInitialized)
@@ -538,27 +537,18 @@ void Simulator<opts>::initialize()
     catch (core::DictionaryException const& ex)
     {
         handle_dictionary_exception(ex);
-        error = std::string{"DICTIONARY EXCEPTION CAUGHT: "} + ex.what();
-        PHARE_LOG_ERROR(*error);
+        PHARE_LOG_ERROR(std::string{"DICTIONARY EXCEPTION CAUGHT: "} + ex.what());
     }
     catch (std::exception const& e)
     {
-        error = std::string{"EXCEPTION CAUGHT: "} + e.what();
-        PHARE_LOG_ERROR(*error);
+        PHARE_LOG_ERROR(std::string{"EXCEPTION CAUGHT: "} + e.what());
     }
     catch (...)
     {
-        error = "UNKNOWN EXCEPTION CAUGHT";
-        PHARE_LOG_ERROR(*error);
+        PHARE_LOG_ERROR("UNKNOWN EXCEPTION CAUGHT");
     }
 
-    if (mpi::any_errors())
-    {
-        this->dMan.reset(); // closes/flushes hdf5 files
-        if (error)
-            throw std::runtime_error(*error);
-        throw std::runtime_error("forcing error");
-    }
+    throw_if_any_error();
 
     isInitialized = true;
 
@@ -571,8 +561,6 @@ template<auto opts>
 double Simulator<opts>::advance()
 {
     PHARE_LOG_SCOPE(1, "Simulator::advance");
-
-    std::optional<std::string> error = std::nullopt;
 
     try
     {
@@ -608,27 +596,18 @@ double Simulator<opts>::advance()
     catch (core::DictionaryException const& ex)
     {
         handle_dictionary_exception(ex);
-        error = std::string{"DICTIONARY EXCEPTION CAUGHT: "} + ex.what();
-        PHARE_LOG_ERROR(*error);
+        PHARE_LOG_ERROR(std::string{"DICTIONARY EXCEPTION CAUGHT: "} + ex.what());
     }
     catch (std::exception const& e)
     {
-        error = std::string{"EXCEPTION CAUGHT: "} + e.what();
-        PHARE_LOG_ERROR(*error);
+        PHARE_LOG_ERROR(std::string{"EXCEPTION CAUGHT: "} + e.what());
     }
     catch (...)
     {
-        error = "UNKNOWN EXCEPTION CAUGHT";
-        PHARE_LOG_ERROR(*error);
+        PHARE_LOG_ERROR("UNKNOWN EXCEPTION CAUGHT");
     }
 
-    if (mpi::any_errors())
-    {
-        this->dMan.reset(); // closes/flushes hdf5 files
-        if (error)
-            throw std::runtime_error(*error);
-        throw std::runtime_error("forcing error");
-    }
+    throw_if_any_error();
 
     return dt_;
 }
@@ -644,6 +623,18 @@ void Simulator<opts>::handle_dictionary_exception(core::DictionaryException cons
             if (ex.id() == exception_id)
                 for (int ilvl = 0; ilvl < hierarchy_->getMaxNumberOfLevels(); ++ilvl)
                     this->dMan->dump_level(ilvl, currentTime_);
+}
+
+// collective. An error may be known to one rank only: every rank throws it, for the user reads what
+// rank 0 throws
+template<auto opts>
+void Simulator<opts>::throw_if_any_error()
+{
+    if (!mpi::any_errors())
+        return;
+
+    this->dMan.reset(); // closes/flushes hdf5 files
+    throw std::runtime_error(mpi::first_error());
 }
 
 template<auto opts>

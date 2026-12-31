@@ -75,7 +75,8 @@ public:
     //! the friction between populations
     void makeFrictionTerms(Ions const& ions)
     {
-        if (not ohmInfo_.isResistive or ions.size() < 2 or not frictionTerms_.empty())
+        bool const populationsShareTheFriction = ohmInfo_.isResistive and ions.size() > 1;
+        if (not populationsShareTheFriction or not frictionTerms_.empty())
             return;
 
         std::vector<VecFieldT> P;
@@ -91,29 +92,30 @@ public:
      *
      * Reads B average, without the external field, and the moments, before the push resets them.
      */
-    NO_DISCARD auto onPatch(GridLayout const& layout, HybridModel const& model,
-                            Electromag const& average, core::FrictionPush const push)
+    NO_DISCARD auto fieldOfEachPopulation(GridLayout const& layout, HybridModel const& model,
+                                          Electromag const& average, core::FrictionPush const push)
     {
         auto const& ions = model.state.ions;
         PlanetOhm_t const planetOhm{model.planet, layout};
-        // most patches, with a resistive planet in a plasma that is not
-        bool const nothingToRemove = not ohmInfo_.isResistive and not planetOhm.actsOnPatch();
+        auto const ohmInfo = ohmInfo_.onPatch(layout, GridLayout::options.field_ghost_width);
+        // false on most patches when only a planet or damping layers are resistive
+        bool const hasResistiveParts = ohmInfo.isResistive or planetOhm.actsOnPatch();
 
-        if (not nothingToRemove)
+        if (hasResistiveParts)
         {
             // on the ghost box shrunk by one: the ghosts of B average are filled
             core::Ampere<GridLayout, core::AmpereBox{core::AmpereMode::ShrinkedGhost, 1}>{layout}(
                 average.B, J_);
-            updateFrictionTerms_(ions, ohmFriction_(layout, planetOhm), push);
+            updateFrictionTerms_(ions, ohmFriction_(layout, ohmInfo, planetOhm), push);
         }
 
         return [=, this, &ions, &E = average.E](Population const& pop) -> VecFieldT const& {
-            if (nothingToRemove)
+            if (not hasResistiveParts)
                 return E;
             if (frictionTerms_.empty())
-                removeResistiveParts_(layout, planetOhm, E);
+                removeResistiveParts_(layout, ohmInfo, planetOhm, E);
             else
-                removeFriction_(pop, ions, layout, planetOhm, E);
+                removeFriction_(pop, ions, layout, ohmInfo, planetOhm, E);
             return E_;
         };
     }
@@ -128,37 +130,42 @@ public:
     NO_DISCARD auto const& getRunTimeResourcesViewList() const { return frictionTerms_; }
 
 private:
+    // the populations are held in a vector
+    static std::size_t indexOf_(Population const& pop, Ions const& ions)
+    {
+        return static_cast<std::size_t>(&pop - &*std::begin(ions));
+    }
+
     // nothing with a single population
     void updateFrictionTerms_(Ions const& ions, auto const& friction, core::FrictionPush const push)
     {
         for (auto& [W, P] : frictionTerms_)
         {
             friction.weight(ions, W, push);
-            auto populationTerm = std::begin(P);
             for (auto const& pop : ions)
-                friction.populationTerm(pop, ions, *populationTerm++, push);
+                friction.populationTerm(pop, ions, P[indexOf_(pop, ions)], push);
         }
     }
 
     // a single population: no moment is read
-    void removeResistiveParts_(GridLayout const& layout, PlanetOhm_t const& planetOhm,
-                               VecFieldT const& E)
+    void removeResistiveParts_(GridLayout const& layout, core::OhmInfo const& ohmInfo,
+                               PlanetOhm_t const& planetOhm, VecFieldT const& E)
     {
         auto const etaAt = [&](auto const& Ecomponent, auto const&... ijk) {
             return planetOhm.isInPlanet(Ecomponent, ijk...)
                        ? planetOhm.resistivityAt(Ecomponent, ijk...)
-                       : ohmEtaAt_(layout, Ecomponent, ijk...);
+                       : ohmEtaAt_(layout, ohmInfo, Ecomponent, ijk...);
         };
         core::IonFriction{layout, etaAt}.minusEtaJ(J_, E, E_);
     }
 
     void removeFriction_(Population const& pop, Ions const& ions, GridLayout const& layout,
-                         PlanetOhm_t const& planetOhm, VecFieldT const& E)
+                         core::OhmInfo const& ohmInfo, PlanetOhm_t const& planetOhm,
+                         VecFieldT const& E)
     {
-        auto const& [W, P]         = frictionTerms_.front();
-        auto const populationIndex = static_cast<std::size_t>(&pop - &*std::begin(ions));
-
-        ohmFriction_(layout, planetOhm).field(pop.charge(), W, P[populationIndex], J_, E, E_);
+        auto const& [W, P] = frictionTerms_.front();
+        ohmFriction_(layout, ohmInfo, planetOhm)
+            .field(pop.charge(), W, P[indexOf_(pop, ions)], J_, E, E_);
 
         if (not planetOhm.actsOnPatch())
             return;
@@ -172,24 +179,27 @@ private:
     }
 
     // not in the planet, where Ohm's law is not used
-    auto ohmFriction_(GridLayout const& layout, PlanetOhm_t const& planetOhm) const
+    static auto ohmFriction_(GridLayout const& layout, core::OhmInfo const& ohmInfo,
+                             PlanetOhm_t const& planetOhm)
     {
-        auto const etaAt = [=, this](auto const& Ecomponent, auto const&... ijk) {
-            return planetOhm.isInPlanet(Ecomponent, ijk...) ? 0.
-                                                            : ohmEtaAt_(layout, Ecomponent, ijk...);
+        auto const etaAt = [=](auto const& Ecomponent, auto const&... ijk) {
+            return planetOhm.isInPlanet(Ecomponent, ijk...)
+                       ? 0.
+                       : ohmEtaAt_(layout, ohmInfo, Ecomponent, ijk...);
         };
         return core::IonFriction{layout, etaAt};
     }
 
     // as Ohm's law reads it, with the damping layers: else the ions in a layer would feel
     // (eta(x) - eta) J
-    double ohmEtaAt_(GridLayout const& layout, auto const& Ecomponent, auto const&... ijk) const
+    static double ohmEtaAt_(GridLayout const& layout, core::OhmInfo const& ohmInfo,
+                            auto const& Ecomponent, auto const&... ijk)
     {
-        if (not ohmInfo_.hasLayers())
-            return ohmInfo_.eta;
+        if (not ohmInfo.hasLayers())
+            return ohmInfo.eta;
 
         auto const amrIndex = layout.localToAMR(core::Point{ijk...}.as_signed());
-        return ohmInfo_.etaNuAt(layout.fieldNodeCoordinates(Ecomponent, amrIndex)).first;
+        return ohmInfo.etaNuAt(layout.fieldNodeCoordinates(Ecomponent, amrIndex)).first;
     }
 
 

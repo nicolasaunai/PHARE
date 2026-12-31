@@ -383,7 +383,8 @@ void SolverMHD<MHDModel, AMR_Types, TimeIntegratorStrategy>::advanceLevel(
     mhdModel.updateExternalField(*level, newTime);
 
     if (mpi::any_errors())
-        throw core::DictionaryException{}("ID", "SolverMHD::advanceLevel");
+        throw core::DictionaryException{}("ID", "SolverMHD::advanceLevel")("reason",
+                                                                           mpi::first_error());
 }
 
 template<typename MHDModel, typename AMR_Types, typename TimeIntegratorStrategy>

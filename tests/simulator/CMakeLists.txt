@@ -35,6 +35,15 @@ if (useExceptionsInsteadOfMPIAbort)
   if(testMPI)
     phare_mpi_python3_exec(9 3 adaptive_dt_level0_shrink_guard test_adaptive_dt_level0_shrink_guard.py ${CMAKE_CURRENT_BINARY_DIR})
   endif()
+  phare_python3_exec(9 refused_boundary_value test_refused_boundary_value.py ${CMAKE_CURRENT_BINARY_DIR})
+  if(testMPI)
+    # two of the four ranks do not hold the face
+    phare_mpi_python3_exec(9 4 refused_boundary_value test_refused_boundary_value.py ${CMAKE_CURRENT_BINARY_DIR})
+    if(TEST py3_refused_boundary_value_mpi_n_4)
+      # 3 s. A rank left behind waits for ever
+      set_tests_properties(py3_refused_boundary_value_mpi_n_4 PROPERTIES TIMEOUT 120)
+    endif()
+  endif()
 endif()
 
 if(HighFive)

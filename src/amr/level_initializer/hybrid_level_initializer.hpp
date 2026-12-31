@@ -214,8 +214,8 @@ namespace solver
             if (!isRootLevel(levelNumber))
                 messenger.depositLevelGhostParticlesOld(ions, level);
 
-            // add what the physical faces give to the moments (the stock beyond an inflow or
-            // open face, the mirror of a reflective face), as the solver does after each push.
+            // add what the physical faces give to the moments (the stock beyond an inflow face, the
+            // nodes that an open face cuts), as the solver does after each push.
             // On a refined level, only the conditions that act there (actsOnRefinedLevels).
             model.applyParticleBoundaryConditions(level, core::ParticleBoundaryStage::Moments,
                                                   time);

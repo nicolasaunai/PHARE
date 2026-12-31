@@ -159,11 +159,19 @@ private:
         predictedStocks_.push_back({box, gridLayout.levelNumber(), time, std::move(particles)});
     }
 
+    auto findPredictedStock_(box_type const& box, GridLayoutT const& gridLayout,
+                             double const time) const
+    {
+        auto const isAsked = [&, level = gridLayout.levelNumber()](PredictedStock const& stock) {
+            return stock.box == box and stock.level == level and stock.time == time;
+        };
+        return std::ranges::find_if(predictedStocks_, isAsked);
+    }
+
     std::vector<particle_type> const&
     predictedStock_(box_type const& box, GridLayoutT const& gridLayout, double const time) const
     {
-        auto const predicted
-            = std::ranges::find_if(predictedStocks_, isFor_(box, gridLayout, time));
+        auto const predicted = findPredictedStock_(box, gridLayout, time);
         if (predicted == predictedStocks_.end())
             throw std::runtime_error(
                 "Inflow boundary: PredictedMoments without a PredictedRefill before it.");
@@ -177,8 +185,7 @@ private:
     {
         stock.erase_in(box); // visits only the cells of the box
 
-        auto const predicted
-            = std::ranges::find_if(predictedStocks_, isFor_(box, gridLayout, time));
+        auto const predicted = findPredictedStock_(box, gridLayout, time);
         if (predicted == predictedStocks_.end())
             return drawStock_(stock, box, gridLayout, time);
 
@@ -328,13 +335,6 @@ private:
         std::vector<particle_type> particles;
     };
     std::vector<PredictedStock> predictedStocks_; //!< a few entries, none between two steps
-
-    static auto isFor_(box_type const& box, GridLayoutT const& gridLayout, double const time)
-    {
-        return [&box, level = gridLayout.levelNumber(), time](PredictedStock const& predicted) {
-            return predicted.box == box and predicted.level == level and predicted.time == time;
-        };
-    }
 
     interpolator_type interpolator_;
 };

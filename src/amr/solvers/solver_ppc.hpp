@@ -178,6 +178,8 @@ private:
     void completeAtPhysicalFaces_(level_t& level, HybridModel& model, double const newTime,
                                   core::UpdaterMode mode);
 
+    void checkDomainIonsAreOwned_(level_t& level, HybridModel& model) const;
+
     void exchangeLeavingIons_(level_t& level, HybridModel& model, Messenger& fromCoarser,
                               double const newTime);
 
@@ -319,11 +321,9 @@ private:
         }
         // a rate may be refused on one rank only: the others must not go on and wait for it
         if (mpi::any_errors())
-            throw std::runtime_error("SolverPPC: the rate of an ion source was refused");
+            throw std::runtime_error("SolverPPC: the rate of an ion source was refused: "
+                                     + mpi::first_error());
     }
-
-
-
 
 }; // end solverPPC
 
@@ -779,6 +779,19 @@ void SolverPPC<HybridModel, AMR_Types>::completeAtPhysicalFaces_(level_t& level,
 
 
 template<typename HybridModel, typename AMR_Types>
+void SolverPPC<HybridModel, AMR_Types>::checkDomainIonsAreOwned_(level_t& level,
+                                                                 HybridModel& model) const
+{
+    auto& ions = model.state.ions;
+    for (auto& patch : model.resourcesManager->enumerate(level, ions))
+        for (auto const& pop : ions)
+            for (auto const& particle : pop.domainParticles())
+                if (!boxesOf_(*patch).isOwned(particle.iCell))
+                    throw std::runtime_error("domain particle outside owned cells");
+}
+
+
+template<typename HybridModel, typename AMR_Types>
 void SolverPPC<HybridModel, AMR_Types>::exchangeLeavingIons_(level_t& level, HybridModel& model,
                                                              Messenger& fromCoarser,
                                                              double const newTime)
@@ -789,13 +802,7 @@ void SolverPPC<HybridModel, AMR_Types>::exchangeLeavingIons_(level_t& level, Hyb
     auto& ions = model.state.ions;
 
     // the filter below is exact only if the updater kept owned domain particles only
-    PHARE_DEBUG_DO({
-        for (auto& patch : rm.enumerate(level, ions))
-            for (auto const& pop : ions)
-                for (auto const& particle : pop.domainParticles())
-                    if (!boxesOf_(*patch).isOwned(particle.iCell))
-                        throw std::runtime_error("domain particle outside owned cells");
-    })
+    PHARE_DEBUG_DO(checkDomainIonsAreOwned_(level, model);)
 
     fromCoarser.fillIonGhostParticles(ions, level, newTime);
 
@@ -832,7 +839,9 @@ void SolverPPC<HybridModel, AMR_Types>::pushIons_(level_t& level, HybridModel& m
                  rm.enumerate(level, ions, electromagAvg_, ionPushField_, externalField))
             {
                 auto const& boxes = boxesOf_(*patch);
-                pushWith(ionPushField_.onPatch(boxes.layout, model, electromagAvg_, push), boxes);
+                pushWith(
+                    ionPushField_.fieldOfEachPopulation(boxes.layout, model, electromagAvg_, push),
+                    boxes);
             }
         }
         else
@@ -847,7 +856,8 @@ void SolverPPC<HybridModel, AMR_Types>::pushIons_(level_t& level, HybridModel& m
         PHARE_LOG_ERROR(ex());
     }
     if (mpi::any_errors())
-        throw core::DictionaryException{}("ID", "Updater::updatePopulations");
+        throw core::DictionaryException{}("ID", "Updater::updatePopulations")("reason",
+                                                                              mpi::first_error());
 }
 
 

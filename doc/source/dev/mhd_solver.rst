@@ -148,7 +148,7 @@ What the solver does not do
    No density or pressure floor (clamp commented out,
    :src:`src/core/numerics/primite_conservative_converter/to_primitive_converter.hpp#L24-L32`);
    no whistler speed in the Riemann solvers (:src:`src/core/numerics/riemann_solvers/rusanov.hpp#L52-L61`);
-   ``nu > 0`` needs ``hall=True`` (:src:`src/core/numerics/ohm/ohm.hpp#L60-L63`).
+   ``nu > 0`` needs ``hall=True`` (:src:`src/core/numerics/ohm/ohm.hpp#L188-L191`).
 
 Go deeper
 ---------

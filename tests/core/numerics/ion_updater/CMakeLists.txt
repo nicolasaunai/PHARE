@@ -51,4 +51,6 @@ add_executable(${target} test_updater_inflow_known_gaps.cpp)
 target_include_directories(${target} PRIVATE ${GTEST_INCLUDE_DIRS} ${PHARE_PROJECT_DIR})
 target_link_libraries(${target} PRIVATE phare_core phare_simulator ${GTEST_LIBS})
 add_no_mpi_phare_test(${target} ${CMAKE_CURRENT_BINARY_DIR})
-set_tests_properties(${target} PROPERTIES LABELS "inflow_known_gaps")
+if(TEST ${target}) # not registered with -DtestMPI=ON
+  set_tests_properties(${target} PROPERTIES LABELS "inflow_known_gaps")
+endif()
