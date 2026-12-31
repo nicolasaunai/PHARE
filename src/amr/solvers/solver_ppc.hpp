@@ -178,6 +178,8 @@ private:
     void completeAtPhysicalFaces_(level_t& level, HybridModel& model, double const newTime,
                                   core::UpdaterMode mode);
 
+    void checkDomainIonsAreOwned_(level_t& level, HybridModel& model) const;
+
     void exchangeLeavingIons_(level_t& level, HybridModel& model, Messenger& fromCoarser,
                               double const newTime);
 
@@ -321,9 +323,6 @@ private:
         if (mpi::any_errors())
             throw std::runtime_error("SolverPPC: the rate of an ion source was refused");
     }
-
-
-
 
 }; // end solverPPC
 
@@ -779,6 +778,19 @@ void SolverPPC<HybridModel, AMR_Types>::completeAtPhysicalFaces_(level_t& level,
 
 
 template<typename HybridModel, typename AMR_Types>
+void SolverPPC<HybridModel, AMR_Types>::checkDomainIonsAreOwned_(level_t& level,
+                                                                 HybridModel& model) const
+{
+    auto& ions = model.state.ions;
+    for (auto& patch : model.resourcesManager->enumerate(level, ions))
+        for (auto const& pop : ions)
+            for (auto const& particle : pop.domainParticles())
+                if (!boxesOf_(*patch).isOwned(particle.iCell))
+                    throw std::runtime_error("domain particle outside owned cells");
+}
+
+
+template<typename HybridModel, typename AMR_Types>
 void SolverPPC<HybridModel, AMR_Types>::exchangeLeavingIons_(level_t& level, HybridModel& model,
                                                              Messenger& fromCoarser,
                                                              double const newTime)
@@ -789,13 +801,7 @@ void SolverPPC<HybridModel, AMR_Types>::exchangeLeavingIons_(level_t& level, Hyb
     auto& ions = model.state.ions;
 
     // the filter below is exact only if the updater kept owned domain particles only
-    PHARE_DEBUG_DO({
-        for (auto& patch : rm.enumerate(level, ions))
-            for (auto const& pop : ions)
-                for (auto const& particle : pop.domainParticles())
-                    if (!boxesOf_(*patch).isOwned(particle.iCell))
-                        throw std::runtime_error("domain particle outside owned cells");
-    })
+    PHARE_DEBUG_DO(checkDomainIonsAreOwned_(level, model);)
 
     fromCoarser.fillIonGhostParticles(ions, level, newTime);
 

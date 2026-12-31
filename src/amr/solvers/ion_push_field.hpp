@@ -75,7 +75,8 @@ public:
     //! the friction between populations
     void makeFrictionTerms(Ions const& ions)
     {
-        if (not ohmInfo_.isResistive or ions.size() < 2 or not frictionTerms_.empty())
+        bool const populationsShareTheFriction = ohmInfo_.isResistive and ions.size() > 1;
+        if (not populationsShareTheFriction or not frictionTerms_.empty())
             return;
 
         std::vector<VecFieldT> P;
@@ -129,15 +130,20 @@ public:
     NO_DISCARD auto const& getRunTimeResourcesViewList() const { return frictionTerms_; }
 
 private:
+    // the populations are held in a vector
+    static std::size_t indexOf_(Population const& pop, Ions const& ions)
+    {
+        return static_cast<std::size_t>(&pop - &*std::begin(ions));
+    }
+
     // nothing with a single population
     void updateFrictionTerms_(Ions const& ions, auto const& friction, core::FrictionPush const push)
     {
         for (auto& [W, P] : frictionTerms_)
         {
             friction.weight(ions, W, push);
-            auto populationTerm = std::begin(P);
             for (auto const& pop : ions)
-                friction.populationTerm(pop, ions, *populationTerm++, push);
+                friction.populationTerm(pop, ions, P[indexOf_(pop, ions)], push);
         }
     }
 
@@ -157,11 +163,9 @@ private:
                          core::OhmInfo const& ohmInfo, PlanetOhm_t const& planetOhm,
                          VecFieldT const& E)
     {
-        auto const& [W, P]         = frictionTerms_.front();
-        auto const populationIndex = static_cast<std::size_t>(&pop - &*std::begin(ions));
-
+        auto const& [W, P] = frictionTerms_.front();
         ohmFriction_(layout, ohmInfo, planetOhm)
-            .field(pop.charge(), W, P[populationIndex], J_, E, E_);
+            .field(pop.charge(), W, P[indexOf_(pop, ions)], J_, E, E_);
 
         if (not planetOhm.actsOnPatch())
             return;
