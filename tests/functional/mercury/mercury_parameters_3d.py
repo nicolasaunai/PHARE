@@ -2,7 +2,7 @@
 The parameters of the 3D runs of Mercury's magnetosphere, and what follows from them.
 
     Mercury3D   everything a run is made of, frozen; no PHARE in it
-    CASES       smoke3d, small3d, small3d_south
+    CASES       smoke3d, small3d, small3d_south, small3d_spiral
 
 What they share with the 2D runs is in mercury_run.py. Frame: wind along +x, north along +z. The box and the refined
 level are in d_i, for the dipole of the run: they do not follow another one.
@@ -27,7 +27,7 @@ from mercury_run import (
     variant,
 )
 
-__all__ = ["CASES", "SMALL3D", "SMALL3D_SOUTH", "SMOKE3D", "Block", "Mercury3D", "variant"]
+__all__ = ["CASES", "SMALL3D", "SMALL3D_SOUTH", "SMALL3D_SPIRAL", "SMOKE3D", "Block", "Mercury3D", "variant"]
 
 # 200 nT over the 20 nT of the wind: in 3D a scaled planet keeps it, and with it the standoff in planetary radii
 EQUATORIAL_SURFACE_FIELD = units.equatorial_surface_field(

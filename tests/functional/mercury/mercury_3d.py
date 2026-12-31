@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
 3D Mercury in a hybrid PIC + AMR run: a southward dipole, an absorbing planet with a resistive mantle over a
-conducting core, a super-fast wind whose field is along the dipole's axis. Aizawa et al. 2021 case (a), with a planet
+conducting core, a super-fast wind. Aizawa et al. 2021 case (a), with a planet
 of 8 d_i.
 
-                     prescribed wind (B along z)
+                     prescribed wind            
             +--------------------------------------+
      wind   |     +-- . -------+                   |
      n = 1  | --> |  . shock   | L1            :   |
      V = 5  | --> | .   ( )    |               :   | outflow, behind
-     B = +-z| --> |  .         |               :   | a damping layer
+     |B| = 1| --> |  .         |               :   | a damping layer
             |     +-- . -------+                   |        z, north
             +--------------------------------------+        |
                      prescribed wind                        +-- x, along the wind; y likewise
@@ -18,6 +18,7 @@ of 8 d_i.
     mpirun -n 8 python3 -u mercury_3d.py --case smoke3d           the first run
     mpirun -n 192 python3 -u mercury_3d.py --case small3d         northward field
     mpirun -n 192 python3 -u mercury_3d.py --case small3d_south   southward field
+    mpirun -n 192 python3 -u mercury_3d.py --case small3d_spiral  field along the Parker spiral
 
 Every number comes from mercury_parameters_3d.py, which says where it comes from. The run refuses to start if a budget
 of mercury_budget_3d.py is broken. The modules for 3D, order 1, 6 refined particles are needed.

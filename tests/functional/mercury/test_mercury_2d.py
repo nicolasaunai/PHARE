@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
-Checks of the 2D deck that need no run: python3 test_mercury_2d.py, a few seconds, one core.
+Checks of the 2D deck that need no run: python3 test_mercury_2d.py, half a minute, one core.
 
-Needs pyphare in the PYTHONPATH (<repo>/pyphare), no compiled module. What only a run can show is
-listed in README.md, "To check at the first run".
+Needs pyphare in the PYTHONPATH (<repo>/pyphare), no compiled module.
 """
 
 import contextlib
