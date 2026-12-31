@@ -23,11 +23,12 @@ See ImageDipoleStart, and derive_start_field.py for the sympy version.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
 from math import pi, prod, sqrt
 from typing import Optional
 
 import numpy as np
+
+from pyphare.core.phare_utilities import remembered
 
 # ---------------------------------------------------------------------------- the planet's dipole
 
@@ -270,7 +271,8 @@ class ImageDipoleStart:
         the same, since the total field there is the IMF. On a side face too if the start has
         'sides'. Without them the normal field there is the dipole's and its image's."""
         normal = "xyz".index(location[0])
-        across, along = _remembered(self._B1), _remembered(self._wind_minus_B0)
+        # asked at each fill of the ghosts: it took three quarters of a step of 'smoke3d'
+        across, along = remembered(self._B1), remembered(self._wind_minus_B0)
         return tuple(
             user_function(self.ndim, across if component == normal else along, component)
             for component in range(3)
@@ -479,23 +481,3 @@ def user_function(ndim, field: Callable, component=None):
     if ndim == 2:
         return lambda x, y: value(x, y)
     return lambda x, y, z: value(x, y, z)
-
-
-# A few per patch on a face. The least recently used are dropped: those of patches that are gone
-MOST_POINT_SETS = 4096
-
-
-def _remembered(field):
-    """The same steady field, computed once per set of points. PHARE asks for the B of a face each time it fills
-    ghosts, always on the nodes of the same patches: it took three quarters of a step of 'smoke3d'."""
-
-    @lru_cache(maxsize=MOST_POINT_SETS)
-    def at_point_set(shape, *coordinates_as_bytes):
-        coordinates = (np.frombuffer(one).reshape(shape) for one in coordinates_as_bytes)
-        values = field(*coordinates)
-        values.flags.writeable = False  # they are given again
-        return values
-
-    return lambda *coordinates: at_point_set(
-        coordinates[0].shape, *(one.tobytes() for one in coordinates)
-    )

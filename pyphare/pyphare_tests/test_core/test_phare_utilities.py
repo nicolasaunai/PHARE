@@ -38,6 +38,15 @@ class PhareUtilitiesTest(unittest.TestCase):
         x, y = np.array([[1, 2]], dtype=number_type), np.array([[3, 5]], dtype=number_type)
         np.testing.assert_array_equal(remembered(lambda x, y: x + y)(x, y), [[4.0, 7.0]])
 
+    def test_a_remembered_field_tells_shapes_apart_and_cannot_be_changed(self):
+        remembered_field = remembered(lambda x, y: np.stack([x, y]))
+        x, y = np.array([1.0, 2.0]), np.array([3.0, 5.0])
+
+        self.assertEqual(remembered_field(x, y).shape, (2, 2))
+        self.assertEqual(remembered_field(x[:, None], y[:, None]).shape, (2, 2, 1))
+        with self.assertRaises(ValueError):
+            remembered_field(x, y)[0] = 0.0
+
     def test_on_step_grid_rejects_both_sides_of_a_step(self):
         self.assertFalse(on_step_grid([0.26], 0.0, 0.1))
         self.assertFalse(on_step_grid([0.34], 0.0, 0.1))
