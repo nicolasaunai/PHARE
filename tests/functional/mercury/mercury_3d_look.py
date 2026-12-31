@@ -29,8 +29,7 @@ import mercury_references as references
 import numpy as np
 from mercury_3d import DECK
 from mercury_run import WIND
-
-from pyphare.pharesee.run import Run
+from mercury_run_in_parts import RunInParts
 
 # Seven sectors, the middle one along the wind. In each the profiles are means over its rays and over the slab, against
 # the noise: the magnetopause is 0.3 % farther 6 degrees away from its nose
@@ -175,30 +174,6 @@ def shock_from_axis(run, parameters, times, angles):
 
 
 # -------------------------------------------------------------------------------------- command
-
-
-class RunInParts:
-    """A run and its restarts, which write in <run>/from_<time>. Each time is read in the last part that has it."""
-
-    def __init__(self, directory):
-        restarts = sorted(Path(directory).glob("from_*"), key=lambda part: float(part.name.removeprefix("from_")))
-        with_dumps = [part for part in (directory, *restarts) if (Path(part) / "ions_charge_density.h5").exists()]
-        self._part_with = {}
-        for part in map(Run, map(str, with_dumps)):
-            self._part_with.update(dict.fromkeys(part.times("Ni"), part))
-
-    @property
-    def times(self):
-        return np.array(sorted(self._part_with))
-
-    def GetNi(self, time):
-        return self._part_with[time].GetNi(time)
-
-    def GetJ(self, time):
-        return self._part_with[time].GetJ(time)
-
-    def GetB1(self, time):
-        return self._part_with[time].GetB1(time)
 
 
 def print_window(history, parameters, window):

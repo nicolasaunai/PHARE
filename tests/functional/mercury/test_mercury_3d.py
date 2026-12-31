@@ -25,12 +25,21 @@ import mercury_level_edges as level_edges
 import mercury_references as references
 import mercury_units as units
 import numpy as np
-from made_up_run import MadeUpRun
+from made_up_run import MadeUpRun, made_up_run_in_parts
 from mercury_3d import DECK
 from mercury_budget import BudgetError
 from mercury_budget_3d import Budget3D
 from mercury_fields import MagnetosphereSides, centred_curl
-from mercury_parameters_3d import CASES, SMALL3D, SMALL3D_SOUTH, SMALL3D_SPIRAL, SMOKE3D, Block, variant
+from mercury_parameters_3d import (
+    CASES,
+    SMALL3D,
+    SMALL3D_SOUTH,
+    SMALL3D_SPIRAL,
+    SMOKE3D,
+    Block,
+    variant,
+)
+from mercury_run_in_parts import RunInParts
 
 import pyphare.pharein as ph
 from pyphare.pharein.hybrid_time_step import dissipation_number_range
@@ -534,19 +543,11 @@ class LookTest(unittest.TestCase):
 
 
 class RestartedRunTest(unittest.TestCase):
-    """Dumps at 0, 1, 2, 3, killed; restarted from 2, dumps at 2, 3, 4, 5 with a shock elsewhere; a last part without
-    any dump yet."""
-
     def test_each_time_is_read_in_the_last_part_that_has_it(self):
-        class Restart(MadeUpRun):
-            times = (2.0, 3.0, 4.0, 5.0)
-
         small = replace(SMOKE3D, half_width=36.0)
         with tempfile.TemporaryDirectory() as directory:
-            MadeUpRun(directory, small, shock_distance=20.0)
-            Restart(Path(directory) / "from_2", small, shock_distance=16.0)
-            (Path(directory) / "from_5").mkdir()
-            run = look.RunInParts(directory)
+            made_up_run_in_parts(directory, small, shock_distances=(20.0, 16.0))
+            run = RunInParts(directory)
             np.testing.assert_allclose(run.times, np.arange(6.0))
             history = look.equatorial_history(run, small, run.times)
         for window, expected in (((0.0, 1.0), 20.0), ((2.0, 5.0), 16.0)):

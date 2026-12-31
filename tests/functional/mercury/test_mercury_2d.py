@@ -6,6 +6,8 @@ Needs pyphare in the PYTHONPATH (<repo>/pyphare), no compiled module. What only 
 listed in README.md, "To check at the first run".
 """
 
+import contextlib
+import io
 import os
 import shutil
 import sys
@@ -27,7 +29,7 @@ import mercury_deck as deck
 import mercury_level_edges as level_edges
 import mercury_references as references
 import numpy as np
-from made_up_run import MadeUpRun
+from made_up_run import MadeUpRun, made_up_run_in_parts
 from mercury_2d import DECK
 from mercury_budget import Budget, BudgetError
 from mercury_fields import MagnetosphereSides
@@ -47,6 +49,7 @@ from mercury_parameters import (
     Stair,
     variant,
 )
+from mercury_run_in_parts import RunInParts
 
 import pyphare.pharein as ph
 from pyphare.pharein.hybrid_time_step import dissipation_number_range
@@ -878,6 +881,41 @@ class LookTest(unittest.TestCase):
         self.assertEqual(len(list((pictures / "movie").glob("*.png"))), len(MadeUpRun.times))
         if keep := os.environ.get("MERCURY_KEEP_PICTURES"):
             shutil.copytree(pictures, keep, dirs_exist_ok=True)
+
+
+class RestartedRunTest(unittest.TestCase):
+    """The scripts read a run and what '--restart' added to it, each time in the last part that has it."""
+
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.path = Path(directory.name)
+        made_up_run_in_parts(cls.path, SCAN, shock_distances=(62.0, 50.0))
+
+    def test_first_look(self):
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            look.look(self.path)
+        self.assertIn("t = 3.75 to 5,", printed.getvalue())  # the last quarter of the two parts
+
+    def test_the_shock_moves_at_the_restart(self):
+        run = RunInParts(self.path)
+        history = look.subsolar_history(run, SCAN, run.times)
+        for window, expected in (((0.0, 1.0), 62.0), ((2.0, 5.0), 50.0)):
+            shock, _ = look.boundaries(history, SCAN, window)
+            self.assertAlmostEqual(shock.distance, expected, delta=0.1)
+
+    def test_what_the_planet_absorbs_goes_on(self):
+        absorbed = RunInParts(self.path).GetAbsorbedIons("protons")
+        np.testing.assert_allclose(absorbed.times, np.arange(6.0))
+        np.testing.assert_allclose(absorbed.mass, MadeUpRun.absorbed_per_time * absorbed.times)
+        self.assertEqual(absorbed.momentum.shape, (6, 3))
+
+    def test_borders(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            seen = borders.look(self.path, (0.0, np.inf), every=1)
+        for dumps in seen.values():
+            self.assertEqual([time for time, _, _ in dumps], [0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
 
 
 class CommandLineTest(unittest.TestCase):

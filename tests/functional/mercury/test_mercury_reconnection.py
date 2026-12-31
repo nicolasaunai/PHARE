@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 
 os.environ.setdefault("MPLBACKEND", "Agg")
@@ -16,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import mercury_reconnection as reconnection
 import numpy as np
-from made_up_run import MadeUpRun
+from made_up_run import MadeUpRun, made_up_run_in_parts
 from mercury_parameters import SCAN, WIND, variant
 from test_mercury_2d import x_faces, y_faces
 
@@ -187,6 +188,15 @@ class BudgetTest(unittest.TestCase):
         area = np.prod([cells + 1 for cells in SOUTHWARD.cells])
         self.assertAlmostEqual(in_planet, 0.25 * np.pi * 15.0**2, delta=5.0)
         self.assertAlmostEqual(in_planet + outside, 0.25 * area)
+
+
+class RestartedRunTest(unittest.TestCase):
+    def test_the_history_goes_on_in_what_the_restart_wrote(self):
+        no_power = unittest.mock.patch.object(reconnection, "magnetic_power", return_value=(0.0, 0.0))  # it reads E
+        with tempfile.TemporaryDirectory() as directory, no_power:
+            made_up_run_in_parts(directory, SCAN, shock_distances=(62.0, 50.0))
+            found = reconnection.look(directory)
+        np.testing.assert_allclose(found.times, np.arange(6.0))
 
 
 class StartTest(unittest.TestCase):
