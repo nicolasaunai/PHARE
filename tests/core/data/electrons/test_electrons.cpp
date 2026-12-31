@@ -838,8 +838,7 @@ struct TwoPopulationElectronsTest : public ::testing::Test
         , chargeFlux{"chargeFlux", layout, HybridQuantity::Vector::V}
         , chargeFluxE{"chargeFluxE", layout, HybridQuantity::Vector::J}
         , pressureTerm{"pressureTerm", layout, HybridQuantity::Vector::E}
-        , driftTerm{"StandardHybridElectronFluxComputer_driftTerm", layout,
-                    HybridQuantity::Vector::V}
+        , driftTerm{"electronDriftTerm", layout, HybridQuantity::Vector::V}
         , ionTensor{"momentumTensor", layout, HybridQuantity::Tensor::M}
         , ionChargeDensity{"chargeDensity", HybridQuantity::Scalar::rho,
                            layout.allocSize(HybridQuantity::Scalar::rho)}
@@ -851,9 +850,8 @@ struct TwoPopulationElectronsTest : public ::testing::Test
         , electrons{dict["electrons"], ions}
     {
         auto&& emm = std::get<0>(electrons.getCompileTimeResourcesViewList());
-        auto&& fc  = std::get<0>(emm.getCompileTimeResourcesViewList());
         // charges 1 and 2: the electrons hold the field of Ohm's drift term
-        auto& drift = fc.getRunTimeResourcesViewList();
+        auto& drift = emm.getRunTimeResourcesViewList();
         assert(drift.size() == 1);
         driftTerm.set_on(drift[0]);
 

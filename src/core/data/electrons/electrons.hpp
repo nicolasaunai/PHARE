@@ -20,96 +20,6 @@ namespace PHARE::core
 
 
 template<typename Ions>
-class StandardHybridElectronFluxComputer
-{
-public:
-    using VecField   = Ions::vecfield_type;
-    using Field      = Ions::field_type;
-    using GridLayout = Ions::gridlayout_type;
-
-    StandardHybridElectronFluxComputer(Ions& ions, HallDensity const& hallDensity)
-        : hallDensity_{hallDensity}
-        , ions_{ions}
-    {
-        // the differential drift term of Ohm's law is zero unless the charges differ: its field
-        // exists, and is allocated, only then
-        if (IonDrift::hasMixedCharges(ions_))
-            driftTerm_.emplace_back("StandardHybridElectronFluxComputer_driftTerm",
-                                    HybridQuantity::Vector::V);
-    }
-
-    //-------------------------------------------------------------------------
-    //                  start the ResourcesUser interface
-    //-------------------------------------------------------------------------
-
-
-    NO_DISCARD bool isUsable() const
-    {
-        return ions_.isUsable()
-               && core::all(driftTerm_, [](auto const& G) { return G.isUsable(); });
-    }
-
-    NO_DISCARD bool isSettable() const
-    {
-        return ions_.isSettable()
-               && core::all(driftTerm_, [](auto const& G) { return G.isSettable(); });
-    }
-
-    NO_DISCARD auto getCompileTimeResourcesViewList() const { return std::forward_as_tuple(ions_); }
-
-    NO_DISCARD auto getCompileTimeResourcesViewList() { return std::forward_as_tuple(ions_); }
-
-    // the drift term field, when there is one
-    NO_DISCARD std::vector<VecField>& getRunTimeResourcesViewList() { return driftTerm_; }
-    NO_DISCARD std::vector<VecField> const& getRunTimeResourcesViewList() const
-    {
-        return driftTerm_;
-    }
-
-    //-------------------------------------------------------------------------
-    //                  ends the ResourcesUser interface
-    //-------------------------------------------------------------------------
-
-
-
-
-    NO_DISCARD Field const& density() const { return ions_.chargeDensity(); }
-
-    NO_DISCARD Field& density() { return ions_.chargeDensity(); }
-
-
-    // the density under the Hall current: Ve = Ji / n - J / nHall
-    NO_DISCARD HallDensity const& hallDensity() const { return hallDensity_; }
-
-
-    void computeDensity() {}
-
-
-    // G of the differential drift term D = eta G of Ohm's law (IonDrift in ion_friction.hpp),
-    // from the ion moments. Nothing to do when the charges are all equal (D = 0)
-    void computeDriftTerm()
-    {
-        if (!driftTerm_.empty())
-            IonDrift::drift(ions_, driftTerm_[0]);
-    }
-
-    // nullptr when the charges are all equal
-    NO_DISCARD VecField const* driftTerm() const
-    {
-        return driftTerm_.empty() ? nullptr : &driftTerm_[0];
-    }
-
-    auto& getIons() const { return ions_; }
-
-private:
-    HallDensity hallDensity_;
-    Ions ions_;
-    std::vector<VecField> driftTerm_; // empty, or the G of the drift term
-};
-
-
-
-template<typename Ions>
 class IsothermalElectronPressureClosure
 {
     using GridLayout = Ions::gridlayout_type;
@@ -205,17 +115,20 @@ private:
 template<typename Ions>
 class ElectronMomentModel
 {
-    using VecField     = Ions::vecfield_type;
-    using Field        = Ions::field_type;
-    using GridLayout   = Ions::gridlayout_type;
-    using FluxComputer = StandardHybridElectronFluxComputer<Ions>;
+    using VecField   = Ions::vecfield_type;
+    using Field      = Ions::field_type;
+    using GridLayout = Ions::gridlayout_type;
 
 public:
     ElectronMomentModel(PHARE::initializer::PHAREDict const& dict, Ions& ions)
-        : fluxComput_{ions, HallDensity::FROM(dict)}
-        , pressureClosure_{dict["pressure_closure"], fluxComput_.getIons(),
-                           ElectronDensityFloor::FROM(dict)}
+        : ions_{ions}
+        , hallDensity_{HallDensity::FROM(dict)}
+        , pressureClosure_{dict["pressure_closure"], ions_, ElectronDensityFloor::FROM(dict)}
     {
+        // the differential drift term of Ohm's law is zero unless the charges differ: its field
+        // exists, and is allocated, only then
+        if (IonDrift::hasMixedCharges(ions_))
+            driftTerm_.emplace_back("electronDriftTerm", HybridQuantity::Vector::V);
     }
 
     //-------------------------------------------------------------------------
@@ -224,19 +137,31 @@ public:
 
     NO_DISCARD bool isUsable() const
     {
-        return fluxComput_.isUsable() and pressureClosure_.isUsable();
+        return ions_.isUsable() and pressureClosure_.isUsable()
+               and core::all(driftTerm_, [](auto const& G) { return G.isUsable(); });
     }
 
-    NO_DISCARD bool isSettable() const { return fluxComput_.isSettable(); }
+    NO_DISCARD bool isSettable() const
+    {
+        return ions_.isSettable()
+               and core::all(driftTerm_, [](auto const& G) { return G.isSettable(); });
+    }
 
     NO_DISCARD auto getCompileTimeResourcesViewList() const
     {
-        return std::forward_as_tuple(fluxComput_, pressureClosure_);
+        return std::forward_as_tuple(ions_, pressureClosure_);
     }
 
     NO_DISCARD auto getCompileTimeResourcesViewList()
     {
-        return std::forward_as_tuple(fluxComput_, pressureClosure_);
+        return std::forward_as_tuple(ions_, pressureClosure_);
+    }
+
+    // the drift term field, when there is one
+    NO_DISCARD std::vector<VecField>& getRunTimeResourcesViewList() { return driftTerm_; }
+    NO_DISCARD std::vector<VecField> const& getRunTimeResourcesViewList() const
+    {
+        return driftTerm_;
     }
 
     //-------------------------------------------------------------------------
@@ -244,21 +169,26 @@ public:
     //-------------------------------------------------------------------------
 
 
-    NO_DISCARD Field const& density() const { return fluxComput_.density(); }
+    NO_DISCARD Field const& density() const { return ions_.chargeDensity(); }
+    NO_DISCARD Field& density() { return ions_.chargeDensity(); }
 
-    NO_DISCARD Field& density() { return fluxComput_.density(); }
 
-
-    NO_DISCARD HallDensity const& hallDensity() const { return fluxComput_.hallDensity(); }
+    // the density under the Hall current: Ve = Ji / n - J / nHall
+    NO_DISCARD HallDensity const& hallDensity() const { return hallDensity_; }
 
 
     NO_DISCARD Field const& pressure() const { return pressureClosure_.pressure(); }
     NO_DISCARD Field& pressure() { return pressureClosure_.pressure(); }
 
 
+    // G of the differential drift term D = eta G of Ohm's law (IonDrift in ion_friction.hpp),
+    // from the ion moments. Nothing to do when the charges are all equal (D = 0)
+    void computeDriftTerm()
+    {
+        if (!driftTerm_.empty())
+            IonDrift::drift(ions_, driftTerm_[0]);
+    }
 
-    void computeDensity() { fluxComput_.computeDensity(); }
-    void computeDriftTerm() { fluxComput_.computeDriftTerm(); }
     void computePressure(GridLayout const& layout) { pressureClosure_.computePressure(layout); }
 
     void computePressureTerm(GridLayout const& layout)
@@ -268,11 +198,17 @@ public:
 
     NO_DISCARD VecField const& pressureTerm() const { return pressureClosure_.pressureTerm(); }
 
-    NO_DISCARD VecField const* driftTerm() const { return fluxComput_.driftTerm(); }
+    // nullptr when the charges are all equal
+    NO_DISCARD VecField const* driftTerm() const
+    {
+        return driftTerm_.empty() ? nullptr : &driftTerm_[0];
+    }
 
 private:
-    FluxComputer fluxComput_;
+    Ions ions_;
+    HallDensity hallDensity_;
     IsothermalElectronPressureClosure<Ions> pressureClosure_;
+    std::vector<VecField> driftTerm_; // empty, or the G of the drift term
 };
 
 
@@ -296,7 +232,6 @@ public:
         if (!isUsable())
             throw std::runtime_error("Error - Electron is not usable");
 
-        momentModel_.computeDensity();
         momentModel_.computeDriftTerm();
         momentModel_.computePressure(layout);
         momentModel_.computePressureTerm(layout);
