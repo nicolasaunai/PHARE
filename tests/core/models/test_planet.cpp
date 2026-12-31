@@ -60,6 +60,13 @@ TEST(Planet, reachesABoxWhenItHoldsAPointOfIt)
     EXPECT_FALSE(planet.reaches(Box<int, 2>{{0, 0}, {7, 7}}, dx));
 }
 
+TEST(Planet, isInTheBoxOfItsCells)
+{
+    Planet<2> const planet{{5., 6.2}, 1.};
+    // from 4 to 6 and from 5.2 to 7.2 in cells of 0.5, and one more cell on each side
+    EXPECT_EQ(planet.cellsAround(std::array{0.5, 0.5}), (Box<int, 2>{{7, 9}, {13, 15}}));
+}
+
 TEST(Planet, isReadFromTheSimulationIfDeclared)
 {
     EXPECT_FALSE(Planet<2>::FROM(PHARE::initializer::PHAREDict{}));
