@@ -24,7 +24,7 @@ namespace PHARE::amr
  * Hence the invariant: the region a magnetic prolongation runs over must be a union of whole
  * coarse cells, so that every touch-up input is in the region and was written. SAMRAI fill
  * boxes do not satisfy it: a recursive schedule's coarse-interpolation temporary plus its ring of
- * d_max_stencil_width = 1 cell always cuts a coarse cell in half.
+ * d_max_stencil_width cells can cut a coarse cell in half.
  *
  * A cell box is a union of whole coarse cells in a direction iff its lower index is even and its
  * upper index is odd. The corresponding field box, per direction, is

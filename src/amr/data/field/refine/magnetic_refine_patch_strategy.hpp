@@ -178,13 +178,13 @@ public:
      *
      * The touch-up reaches exactly one coarse cell, so it is self-consistent only over a union of
      * whole coarse cells (coarse_cell_round_out.hpp). SAMRAI fill boxes are not: a recursive
-     * schedule's coarse-interpolation temporary plus its one-cell ring always cuts a coarse cell
+     * schedule's coarse-interpolation temporary plus its ring can cut a coarse cell
      * in half, leaving the far shared faces unwritten. Stage 1 fills them from the coarse level,
      * except where a copy of same-level data already did (copiesWholeCoarseCells).
      *
      * Round-out grows each edge by one index, so the region stays inside the allocation iff
-     * field_ghost_width >= fill_ring + 1. That holds everywhere we support, but with zero slack:
-     * the ring is 1 and field_ghost_width (ghost_width_calculator.hpp) bottoms out at exactly 2.
+     * field_ghost_width >= fill_ring + 1. That holds everywhere we support, but with zero slack at
+     * field_ghost_width 2: MagneticRefiner::coarseStencilWidth keeps the ring below that width.
      * If the clip ever bit it would halve a coarse cell, and a half-covered cell has no well-posed
      * reconstruction — some of its inputs are faces nothing ever wrote — hence the throw.
      */

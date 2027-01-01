@@ -17,7 +17,7 @@ from ddt import data, ddt
 import pyphare.pharein as ph
 from pyphare import cpp
 from pyphare.core import box as boxm
-from pyphare.core.box import Box2D
+from pyphare.core.box import Box, Box2D
 from pyphare.pharesee.geometry import hierarchy_overlaps
 from pyphare.pharesee.hierarchy import hierarchy_from
 from pyphare.simulator.simulator import Simulator, startMPI
@@ -32,6 +32,13 @@ time_step_nbr = 2
 # level 1 spans level-1 cells [20, 59], level 2 one cell less on each side
 refinement_boxes = {"L0": {"B0": Box2D(10, 29)}, "L1": {"B0": Box2D(21, 58)}}
 
+face_adjacent_boxes = {
+    "L0": {"B0": Box((8, 4), (15, 19)), "B1": Box((16, 13), (23, 19))},
+    "L1": {"B0": Box((20, 12), (30, 21)), "B1": Box((20, 22), (30, 31))},
+}
+
+linear = {"reconstruction": "Linear", "limiter": "VanLeer"}
+
 
 # x stays periodic, and so does the Orszag-Tang profile along it
 y_boundaries = {"ylower": {"type": "reflective"}, "yupper": {"type": "open"}}
@@ -44,16 +51,23 @@ CASES = [
     {"domain_boundaries": y_boundaries},
     {"refinement_limiter": "mc_gate"},
     {"refinement_limiter": "minmod"},
+    {"refinement_boxes": face_adjacent_boxes},
+    {"refinement_boxes": face_adjacent_boxes, **linear},
 ]
 
 
 def config(simulation, **kwargs):
+    options = {
+        "refinement_boxes": refinement_boxes,
+        "reconstruction": "WENOZ",
+        "limiter": "None",
+        **kwargs,
+    }
     sim = simulation(
         time_step=time_step,
         time_step_nbr=time_step_nbr,
         cells=cells,
         dl=(1.0 / cells[0], 1.0 / cells[1]),
-        refinement_boxes=refinement_boxes,
         smallest_patch_size=6,
         largest_patch_size=10,
         nesting_buffer=1,
@@ -62,8 +76,6 @@ def config(simulation, **kwargs):
         eta=0.0,
         nu=0.0,
         gamma=5.0 / 3.0,
-        reconstruction="WENOZ",
-        limiter="None",
         riemann="Rusanov",
         mhd_timestepper="TVDRK3",
         hall=False,
@@ -73,7 +85,7 @@ def config(simulation, **kwargs):
             "format": "phareh5",
             "options": {"dir": "phare_outputs/mhd_shared_faces", "mode": "overwrite"},
         },
-        **kwargs,
+        **options,
     )
 
     # Orszag-Tang

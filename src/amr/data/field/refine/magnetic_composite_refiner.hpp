@@ -15,6 +15,7 @@
 #include <SAMRAI/hier/Box.h>
 #include <SAMRAI/hier/IntVector.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <memory>
@@ -62,7 +63,11 @@ public:
                            destFieldBox, sourceFieldBox, ratio);
     }
 
-    int coarseStencilWidth() const override { return stage1_->coarseStencilWidth(); }
+    int coarseStencilWidth() const override
+    {
+        constexpr int widestRing = static_cast<int>(GridLayoutT::options.field_ghost_width) - 1;
+        return std::min(stage1_->coarseStencilWidth() + 1, widestRing);
+    }
 
 private:
     /**
