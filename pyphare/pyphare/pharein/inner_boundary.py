@@ -147,12 +147,24 @@ def _resolve_hall_cutoff(cutoff):
     )
 
 
+def _is_outside_domain(center, radius, domain_size):
+    nearest_in_domain = [min(max(c, 0.0), size) for c, size in zip(center, domain_size)]
+    return math.dist(center, nearest_in_domain) >= radius
+
+
 def resolve_inner_boundary(ndim, **kwargs):
     ib = kwargs.get("inner_boundary")
     if ib is None:
         return None
     if not isinstance(ib, dict):
         raise TypeError("Error: inner_boundary must be a dict")
+
+    model_options = phare_utilities.listify(kwargs.get("model_options", "HybridModel"))
+    if "MHDModel" not in model_options:
+        raise ValueError(
+            "Error: inner_boundary is only supported by the MHDModel; "
+            f"got model_options={model_options}"
+        )
 
     unknown = set(ib) - _keys - {"inactive_safe_state"}
     if unknown:
@@ -208,11 +220,18 @@ def resolve_inner_boundary(ndim, **kwargs):
         raise ValueError(
             f"Error: inner_boundary center must have {ndim} coordinates, got {len(center)}"
         )
+    radius = _positive("radius", ib["radius"])
+    domain_size = [n * dl for n, dl in zip(kwargs["cells"], kwargs["dl"])]
+    if _is_outside_domain(center, radius, domain_size):
+        raise ValueError(
+            f"Error: inner_boundary is outside the domain: center {center}, radius {radius}, "
+            f"domain size {domain_size}"
+        )
 
     return InnerBoundary(
         name=str(ib["name"]),
         center=center,
-        radius=_positive("radius", ib["radius"]),
+        radius=radius,
         density=_positive("density", ib["density"]),
         pressure=_positive("pressure", ib["pressure"]) if "pressure" in ib else None,
         safe_state=_resolve_safe_state(ib.get("inactive_safe_state", {})),

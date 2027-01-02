@@ -832,8 +832,19 @@ class TestInnerBoundary(unittest.TestCase):
         return ib
 
     def simulation(self, **kwargs):
+        mhd = {
+            "model_options": ["MHDModel"],
+            "reconstruction": "Linear",
+            "limiter": "VanLeer",
+            "riemann": "Rusanov",
+            "mhd_timestepper": "TVDRK2",
+        }
         return simulation.Simulation(
-            time_step=0.001, time_step_nbr=10, cells=(20, 20), dl=(0.1, 0.1), **kwargs
+            time_step=0.001,
+            time_step_nbr=10,
+            cells=(20, 20),
+            dl=(0.1, 0.1),
+            **{**mhd, **kwargs},
         )
 
     def test_inner_boundary_fixed_state_is_accepted(self):
@@ -1062,6 +1073,22 @@ class TestInnerBoundary(unittest.TestCase):
     def test_inner_boundary_center_must_match_dimension(self):
         with self.assertRaisesRegex(ValueError, "center"):
             self.simulation(inner_boundary=self.body(center=(1.0, 2.0, 3.0)))
+
+    def test_inner_boundary_requires_mhd(self):
+        with self.assertRaisesRegex(ValueError, "only supported by the MHDModel"):
+            self.simulation(
+                inner_boundary=self.body(),
+                model_options=["HybridModel"],
+                interp_order=1,
+            )
+
+    def test_inner_boundary_rejects_a_body_outside_the_domain(self):
+        # the domain is 2 x 2 and the radius 0.5. body() itself is cut by the upper border,
+        # which stays accepted
+        for center in ((-0.6, 1.0), (1.0, 2.6), (-0.4, -0.4)):
+            with self.subTest(center=center):
+                with self.assertRaisesRegex(ValueError, "outside the domain"):
+                    self.simulation(inner_boundary=self.body(center=center))
 
     def test_inner_boundary_rejects_unknown_safe_state_key(self):
         with self.assertRaisesRegex(ValueError, "inactive_safe_state"):
