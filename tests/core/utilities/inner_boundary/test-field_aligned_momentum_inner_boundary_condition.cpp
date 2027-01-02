@@ -284,7 +284,7 @@ TEST(FieldAlignedMomentumInnerBoundaryCondition, withoutB0B1IsReadAtTheMirror)
     }
 }
 
-TEST(FieldAlignedMomentumInnerBoundaryCondition, mirrorReplacesTheSurfacePointOnlyBeyondTheLastNode)
+TEST(FieldAlignedMomentumInnerBoundaryCondition, surfacePointOutsidePatchUsesMirror)
 {
     Fixture fix;
     // the last cell-centred node of the patch is at x = 7.5
