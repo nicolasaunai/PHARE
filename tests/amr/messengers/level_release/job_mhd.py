@@ -27,6 +27,17 @@ ph.Simulation(
     hall=False,
     model_options=["MHDModel"],
     max_mhd_level=3,
+    # this body needs every exchange of an inner boundary, so that all their schedules are built
+    inner_boundary={
+        "name": "body",
+        "shape": "sphere",
+        "center": (0.5, 0.5),
+        "radius": 0.1,
+        "condition_type": "field-aligned",
+        "electric_field": "antisymmetric",
+        "density": 0.22,
+        "pressure": 0.13,
+    },
 )
 
 # Orszag-Tang

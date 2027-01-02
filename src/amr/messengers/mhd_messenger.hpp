@@ -314,7 +314,7 @@ namespace amr
             sameLevelBuiltOn_.erase(levelNumber);
             interLevelBuiltOn_.erase(levelNumber);
             removeInterLevelSchedules_(levelNumber);
-            patchGhostRefluxedSchedules_.erase(levelNumber);
+            removeSameLevelSchedules_(levelNumber);
             pendingGhostRefills_.erase(levelNumber);
         }
 
@@ -637,6 +637,15 @@ namespace amr
             }
             if (ibElecExchange_)
                 elecPatchGhostRefiners_.registerLevel(hierarchy, level);
+        }
+
+        // the schedules that exist on the root level only are left out: the root is never removed
+        void removeSameLevelSchedules_(int const levelNumber)
+        {
+            patchGhostRefluxedSchedules_.erase(levelNumber);
+            ibScalarFillRefiners_.removeLevel(levelNumber);
+            ibMomentumFillRefiners_.removeLevel(levelNumber);
+            elecPatchGhostRefiners_.removeLevel(levelNumber);
         }
 
 
