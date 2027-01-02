@@ -19,6 +19,7 @@ time_step = 1e-3
 time_step_nbr = 10
 timestamps = [time_step * i for i in range(time_step_nbr + 1)]
 pressure_floor = 1e-3
+gamma = 5.0 / 3.0
 refinement_box = ((8, 8), (23, 23))
 
 
@@ -53,7 +54,7 @@ def config(diag_dir, with_body):
         strict=True,
         eta=0.0,
         nu=0.0,
-        gamma=5.0 / 3.0,
+        gamma=gamma,
         reconstruction="Linear",
         limiter="VanLeer",
         riemann="Rusanov",
@@ -116,6 +117,24 @@ def level_arrays(h5, key, time):
             ] = interior
         arrays[ilvl] = global_array
     return arrays
+
+
+def synchronized_quantities(diag_dir, time):
+    """What a covered coarse cell takes as the mean of its fine cells: mass, momentum, and the
+    internal plus kinetic energy P / (gamma - 1) + |rhoV|^2 / (2 rho)."""
+
+    def levels_of(qty, key):
+        return level_arrays(os.path.join(diag_dir, f"mhd_{qty}.h5"), key, time)
+
+    rho, P = levels_of("rho", "mhdRho"), levels_of("P", "mhdP")
+    rhoV = {key: levels_of("rhoV", key) for key in ("mhdRhoVx", "mhdRhoVy", "mhdRhoVz")}
+
+    fluid_energy = {"fp32": rho["fp32"]}
+    for ilvl in (0, 1):
+        momentum_squared = sum(component[ilvl] ** 2 for component in rhoV.values())
+        fluid_energy[ilvl] = P[ilvl] / (gamma - 1) + momentum_squared / (2 * rho[ilvl])
+
+    return {"rho": rho, **rhoV, "fluid energy": fluid_energy}
 
 
 def children(a):
@@ -190,33 +209,26 @@ class MHDSyncAverageTest(SimulatorTest):
         compared_cut = 0
         compared_ghost = 0
         for time in timestamps[1:]:
-            for qty, keys in (
-                ("rho", ["mhdRho"]),
-                ("rhoV", ["mhdRhoVx", "mhdRhoVy", "mhdRhoVz"]),
-                ("P", ["mhdP"]),
-            ):
-                for key in keys:
-                    levels = level_arrays(
-                        os.path.join(diag_dir, f"mhd_{qty}.h5"), key, time
-                    )
-                    self.assertEqual(len(levels), 3)
-                    rtol = 1e-6 if levels["fp32"] else 1e-10
-                    coarse, mean = levels[0], active_mean(levels[1], fine_active)
-                    covered = np.isfinite(mean)
-                    if with_body:
-                        covered &= evolved
-                    self.assertTrue(np.all(np.isfinite(coarse)), f"{key} not finite")
-                    np.testing.assert_allclose(
-                        coarse[covered],
-                        mean[covered],
-                        rtol=rtol,
-                        atol=rtol * np.abs(mean[covered]).max(),
-                        err_msg=f"{key} t={time}",
-                    )
-                    compared += covered.sum()
-                    if with_body:
-                        compared_cut += (covered & cut).sum()
-                        compared_ghost += (covered & ghost_children).sum()
+            quantities = synchronized_quantities(diag_dir, time)
+            for name, levels in quantities.items():
+                self.assertEqual(len(levels), 3)
+                rtol = 1e-6 if levels["fp32"] else 1e-10
+                coarse, mean = levels[0], active_mean(levels[1], fine_active)
+                covered = np.isfinite(mean)
+                if with_body:
+                    covered &= evolved
+                self.assertTrue(np.all(np.isfinite(coarse)), f"{name} not finite")
+                np.testing.assert_allclose(
+                    coarse[covered],
+                    mean[covered],
+                    rtol=rtol,
+                    atol=rtol * np.abs(mean[covered]).max(),
+                    err_msg=f"{name} t={time}",
+                )
+                compared += covered.sum()
+                if with_body:
+                    compared_cut += (covered & cut).sum()
+                    compared_ghost += (covered & ghost_children).sum()
 
             P = level_arrays(os.path.join(diag_dir, "mhd_P.h5"), "mhdP", time)[0]
             self.assertTrue(np.all(np.isfinite(P)))

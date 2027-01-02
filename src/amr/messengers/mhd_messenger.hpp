@@ -108,12 +108,13 @@ namespace amr
 
             resourcesManager_->registerResources(syncRho_);
             resourcesManager_->registerResources(syncRhoV_);
-            resourcesManager_->registerResources(syncP_);
+            resourcesManager_->registerResources(syncFluidEnergy_);
             resourcesManager_->registerResources(syncActive_);
 
             conservedSynchronizers_.add(syncRho_.name(), conservativeCellCoarseningOp_, "rho");
             conservedSynchronizers_.add(syncRhoV_.name(), conservativeVecCellCoarseningOp_, "rhoV");
-            conservedSynchronizers_.add(syncP_.name(), conservativeCellCoarseningOp_, "P");
+            conservedSynchronizers_.add(syncFluidEnergy_.name(), conservativeCellCoarseningOp_,
+                                        "fluidEnergy");
             activeSynchronizers_.add(syncActive_.name(), conservativeCellCoarseningOp_, "active");
 
             // also magnetic fluxes ? or should we use static refiners instead ?
@@ -132,7 +133,7 @@ namespace amr
 
             resourcesManager_->allocate(syncRho_, patch, allocateTime);
             resourcesManager_->allocate(syncRhoV_, patch, allocateTime);
-            resourcesManager_->allocate(syncP_, patch, allocateTime);
+            resourcesManager_->allocate(syncFluidEnergy_, patch, allocateTime);
             resourcesManager_->allocate(syncActive_, patch, allocateTime);
         }
 
@@ -424,13 +425,15 @@ namespace amr
             double constexpr notCovered = -1.;
 
             for (auto& patch :
-                 rm.enumerate(fineLevel, state, syncRho_, syncRhoV_, syncP_, syncActive_))
+                 rm.enumerate(fineLevel, state, syncRho_, syncRhoV_, syncFluidEnergy_, syncActive_))
             {
                 auto const layout = layoutFromPatch<GridLayoutT>(*patch);
                 syncRho_.copyData(state.rho);
                 syncRhoV_.copyData(state.rhoV);
-                core::ToPrimitiveConverter<GridLayoutT>{layout}.eosEtot1ToPOnGhostBox(
-                    mhdModel.gamma_, state.rho, state.rhoV, state.B1, state.Etot1, syncP_);
+                layout.evalOnGhostBox(syncFluidEnergy_, [&](auto&... args) {
+                    syncFluidEnergy_(args...)
+                        = state.Etot1(args...) - magneticEnergyAtCenter_(state.B1, {args...});
+                });
                 layout.evalOnGhostBox(syncActive_,
                                       [&](auto&... args) { syncActive_(args...) = 1.; });
             }
@@ -439,17 +442,17 @@ namespace amr
             {
                 PHARE_LOG_SCOPE(1, "IB.postSync.activeMask");
                 auto& ibm = *mhdModel.innerBoundaryManager;
-                for (auto& patch :
-                     rm.enumerate(fineLevel, syncRho_, syncRhoV_, syncP_, syncActive_, ibm))
+                for (auto& patch : rm.enumerate(fineLevel, syncRho_, syncRhoV_, syncFluidEnergy_,
+                                                syncActive_, ibm))
                 {
                     auto const layout      = layoutFromPatch<GridLayoutT>(*patch);
                     auto const& cellStatus = ibm.getMeshData().cellStatusField();
                     layout.evalOnGhostBox(syncActive_, [&](auto&... args) {
                         if (cellStatus(args...) != core::toDouble(core::ElemStatus::Inactive))
                             return;
-                        syncActive_(args...) = 0.;
-                        syncRho_(args...)    = 0.;
-                        syncP_(args...)      = 0.;
+                        syncActive_(args...)      = 0.;
+                        syncRho_(args...)         = 0.;
+                        syncFluidEnergy_(args...) = 0.;
                         for (auto const c :
                              {core::Component::X, core::Component::Y, core::Component::Z})
                             syncRhoV_(c)(args...) = 0.;
@@ -483,28 +486,16 @@ namespace amr
                     for (auto const c :
                          {core::Component::X, core::Component::Y, core::Component::Z})
                         state.rhoV(c)(idx) = syncRhoV_(c)(idx) / fraction;
-                    auto const [vx, vy, vz] = core::rhoVToV(
-                        state.rho(idx), state.rhoV(core::Component::X)(idx),
-                        state.rhoV(core::Component::Y)(idx), state.rhoV(core::Component::Z)(idx));
-                    auto const b1x = GridLayoutT::template project<core::MHDQuantity::Scalar::Bx,
-                                                                   core::MHDQuantity::Scalar::rho>(
-                        state.B1(core::Component::X), idx);
-                    auto const b1y = GridLayoutT::template project<core::MHDQuantity::Scalar::By,
-                                                                   core::MHDQuantity::Scalar::rho>(
-                        state.B1(core::Component::Y), idx);
-                    auto const b1z = GridLayoutT::template project<core::MHDQuantity::Scalar::Bz,
-                                                                   core::MHDQuantity::Scalar::rho>(
-                        state.B1(core::Component::Z), idx);
-                    state.Etot1(idx) = core::eosPToEtot1(mhdModel.gamma_, state.rho(idx), vx, vy,
-                                                         vz, b1x, b1y, b1z, syncP_(idx) / fraction);
+                    state.Etot1(idx)
+                        = syncFluidEnergy_(idx) / fraction + magneticEnergyAtCenter_(state.B1, idx);
                 });
             };
 
             if (hasBody)
             {
                 auto& ibm = *mhdModel.innerBoundaryManager;
-                for (auto& patch : rm.enumerate(coarseLevel, state, syncRho_, syncRhoV_, syncP_,
-                                                syncActive_, ibm))
+                for (auto& patch : rm.enumerate(coarseLevel, state, syncRho_, syncRhoV_,
+                                                syncFluidEnergy_, syncActive_, ibm))
                 {
                     auto const& cellStatus = ibm.getMeshData().cellStatusField();
                     copyCovered(layoutFromPatch<GridLayoutT>(*patch),
@@ -512,8 +503,8 @@ namespace amr
                 }
             }
             else
-                for (auto& patch :
-                     rm.enumerate(coarseLevel, state, syncRho_, syncRhoV_, syncP_, syncActive_))
+                for (auto& patch : rm.enumerate(coarseLevel, state, syncRho_, syncRhoV_,
+                                                syncFluidEnergy_, syncActive_))
                     copyCovered(layoutFromPatch<GridLayoutT>(*patch),
                                 [](auto const&) { return true; });
 
@@ -795,6 +786,17 @@ namespace amr
                 *rhoId, *rhoVId);
         }
 
+        static double magneticEnergyAtCenter_(VecFieldT const& B1,
+                                              core::MeshIndex<dimension> const& cell)
+        {
+            using Scalar                = core::MHDQuantity::Scalar;
+            auto const& [B1x, B1y, B1z] = B1();
+            return core::magneticEnergy(
+                GridLayoutT::template project<Scalar::Bx, Scalar::rho>(B1x, cell),
+                GridLayoutT::template project<Scalar::By, Scalar::rho>(B1y, cell),
+                GridLayoutT::template project<Scalar::Bz, Scalar::rho>(B1z, cell));
+        }
+
         CompositeRefinePatchStrategy::strategy_ptr
         makeInternalEnergyStrategy_(std::string const& rhoName, std::string const& rhoVName,
                                     std::string const& BName, std::string const& EtotName,
@@ -1048,7 +1050,12 @@ namespace amr
 
         FieldT syncRho_{stratName + "syncRho", core::MHDQuantity::Scalar::rho};
         VecFieldT syncRhoV_{stratName + "syncRhoV", core::MHDQuantity::Vector::rhoV};
-        FieldT syncP_{stratName + "syncP", core::MHDQuantity::Scalar::P};
+        // Internal plus kinetic energy. Merging fine cells loses the kinetic energy of their
+        // velocity differences; averaging this sum turns that loss into heat, so the energy of the
+        // fluid is conserved. The magnetic energy is left out: its value at the coarse center can
+        // exceed the fine mean by more than the heat, which would make the coarse pressure
+        // negative.
+        FieldT syncFluidEnergy_{stratName + "syncFluidEnergy", core::MHDQuantity::Scalar::Etot1};
         FieldT syncActive_{stratName + "syncActive", core::MHDQuantity::Scalar::rho};
         hierarchy_ptr hierarchy_;
 
