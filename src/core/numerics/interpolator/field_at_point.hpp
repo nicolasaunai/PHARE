@@ -1,7 +1,9 @@
 #ifndef PHARE_CORE_NUMERICS_INTERPOLATOR_FIELD_AT_POINT_HPP
 #define PHARE_CORE_NUMERICS_INTERPOLATOR_FIELD_AT_POINT_HPP
 
+#include "core/data/grid/gridlayoutdefs.hpp"
 #include "core/numerics/interpolator/interpolator.hpp"
+#include "core/utilities/box/box.hpp"
 #include "core/utilities/point/point.hpp"
 
 #include <array>
@@ -18,19 +20,19 @@ class FieldAtPoint : private Interpolator<dim, interpOrder>
     using Base = Interpolator<dim, interpOrder>;
 
 public:
+    //! whether the ghost box of a field of these centerings has every node the interpolation reads
     template<typename GridLayout>
     static bool pointIsInterpolable(GridLayout const& layout, Point<double, dim> const& point,
                                     std::array<QtyCentering, dim> const& centerings)
     {
-        auto const& dx     = layout.meshSize();
-        auto const& amrBox = layout.AMRBox();
-        auto const nGhosts = static_cast<int>(GridLayout::options.field_ghost_width);
+        auto const& dx      = layout.meshSize();
+        auto const nGhosts  = static_cast<int>(GridLayout::options.field_ghost_width);
+        auto const ghostBox = grow(toCenteredBox(layout.AMRBox(), centerings), nGhosts);
         for (auto d = 0u; d < dim; ++d)
         {
-            int const margin = (centerings[d] == QtyCentering::dual) ? 1 : 0;
-            int const iCell  = static_cast<int>(std::floor(point[d] / dx[d]));
-            if (iCell < amrBox.lower[d] - nGhosts + margin
-                || iCell > amrBox.upper[d] + nGhosts - margin)
+            int const firstNodeRead = firstNodeRead_(point[d] / dx[d], centerings[d]);
+            int const lastNodeRead  = firstNodeRead + nbrPointsSupport(interpOrder) - 1;
+            if (firstNodeRead < ghostBox.lower[d] or lastNodeRead > ghostBox.upper[d])
                 return false;
         }
         return true;
@@ -126,6 +128,18 @@ public:
                         fieldAtPoint += field(s0 + i0, s1 + i1, s2 + i2) * w0[i0] * w1[i1] * w2[i2];
             return fieldAtPoint;
         }
+    }
+
+private:
+    // AMR index of the first node read, with the shift of Interpolator::indexAndWeights_
+    static int firstNodeRead_(double const normalizedPos, QtyCentering const centering)
+    {
+        using enum QtyCentering;
+        int const iCell    = static_cast<int>(std::floor(normalizedPos));
+        double const delta = normalizedPos - iCell;
+        if (centering == primal)
+            return iCell - Base::template computeStartLeftShift<QtyCentering, primal>(delta);
+        return iCell - Base::template computeStartLeftShift<QtyCentering, dual>(delta);
     }
 };
 

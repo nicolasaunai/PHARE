@@ -284,14 +284,21 @@ TEST(FieldAlignedMomentumInnerBoundaryCondition, withoutB0B1IsReadAtTheMirror)
     }
 }
 
-TEST(FieldAlignedMomentumInnerBoundaryCondition, surfacePointOutsidePatchUsesMirror)
+TEST(FieldAlignedMomentumInnerBoundaryCondition, mirrorReplacesTheSurfacePointOnlyBeyondTheLastNode)
 {
     Fixture fix;
+    // the last cell-centred node of the patch is at x = 7.5
+    Point<double, 2> const ghostBeyond{8.6, 1.5};
+    Point<double, 2> const mirror{7.0, 1.5};
+    auto const sampleBeyond = BC::fieldSamplePoint(fix.layout, ghostBeyond, mirror);
+    EXPECT_DOUBLE_EQ(sampleBeyond[0], mirror[0]);
+    EXPECT_DOUBLE_EQ(sampleBeyond[1], mirror[1]);
+
     Point<double, 2> const ghostInRing{7.6, 1.5};
-    Point<double, 2> const mirror{6.6, 1.5};
-    auto const ringSample = BC::fieldSamplePoint(fix.layout, ghostInRing, mirror);
-    EXPECT_DOUBLE_EQ(ringSample[0], mirror[0]);
-    EXPECT_DOUBLE_EQ(ringSample[1], mirror[1]);
+    Point<double, 2> const mirrorInRing{6.6, 1.5};
+    auto const surfaceInRing = BC::fieldSamplePoint(fix.layout, ghostInRing, mirrorInRing);
+    EXPECT_DOUBLE_EQ(surfaceInRing[0], 7.1);
+    EXPECT_DOUBLE_EQ(surfaceInRing[1], 1.5);
 
     Point<double, 2> const ghostInside{-1.5, 1.5};
     Point<double, 2> const mirrorInside{2.1, 1.5};
